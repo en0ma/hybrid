@@ -119,15 +119,9 @@ pub(super) fn verify_claim(
         );
     }
     let depth = usize::from(data[93]);
-    if depth > MAX_MERKLE_DEPTH || data.len() != CLAIM_PREFIX_BYTES + depth * 32 {
+    let (siblings, remainder) = data[CLAIM_PREFIX_BYTES..].as_chunks::<32>();
+    if depth > MAX_MERKLE_DEPTH || siblings.len() != depth || !remainder.is_empty() {
         return Err(ProgramError::InvalidInstructionData);
-    }
-    let mut siblings = Vec::with_capacity(depth);
-    for i in 0..depth {
-        let offset = CLAIM_PREFIX_BYTES + i * 32;
-        let mut sibling = [0u8; 32];
-        sibling.copy_from_slice(&data[offset..offset + 32]);
-        siblings.push(sibling);
     }
     // Use Solana's SHA-256 syscall rather than linking the host-side
     // sha2 verification crate into the executable; preserve byte-for-byte
@@ -161,24 +155,7 @@ pub(super) fn verify_claim(
     {
         return Err(ProgramError::InvalidArgument);
     }
-    let maker_bytes = maker.key.to_bytes();
-    let seat_bytes = seat.to_le_bytes();
-    let weight_bytes = weight.to_le_bytes();
-    let atom_bytes = amounts.map(u64::to_le_bytes);
-    let mut hash = solana_program::hash::hashv(&[
-        b"HYBRID_MAKER_PUBKEY_CLAIM_V1\0",
-        &epoch.header.commitment,
-        &seat_bytes,
-        &maker_bytes,
-        &weight_bytes,
-        &atom_bytes[0],
-        &atom_bytes[1],
-        &atom_bytes[2],
-        &atom_bytes[3],
-        &atom_bytes[4],
-        &atom_bytes[5],
-    ])
-    .to_bytes();
+    let mut hash = claim_leaf_hash(&epoch.header.commitment, maker.key, data);
     let mut node_count = epoch.header.maker_count;
     let mut index = seat;
     let mut used = 0usize;
@@ -209,4 +186,74 @@ pub(super) fn verify_claim(
         epoch,
         balance,
     })
+}
+
+/// The caller has validated the fixed claim prefix. SHA-256 hashes the
+/// concatenation of the slices, so the existing little-endian wire bytes
+/// are identical to the previously decoded and re-encoded leaf fields.
+fn claim_leaf_hash(commitment: &[u8; 32], maker: &Pubkey, data: &[u8]) -> [u8; 32] {
+    solana_program::hash::hashv(&[
+        b"HYBRID_MAKER_PUBKEY_CLAIM_V1\0",
+        commitment,
+        &data[33..37],
+        maker.as_ref(),
+        &data[37..93],
+    ])
+    .to_bytes()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wire_leaf_matches_legacy_field_hash() {
+        for seed in 0u32..128 {
+            let commitment = [seed as u8; 32];
+            let maker = Pubkey::new_from_array([255 - seed as u8; 32]);
+            let seat = match seed {
+                0 => 0,
+                1 => u32::MAX,
+                _ => seed.wrapping_mul(0x9e37_79b9),
+            };
+            let weight = match seed {
+                0 => 0,
+                1 => u64::MAX,
+                _ => u64::from(seed).wrapping_mul(0x9e37_79b9_7f4a_7c15),
+            };
+            let amounts: [u64; 6] = core::array::from_fn(|i| {
+                weight.rotate_left((i * 11) as u32) ^ (i as u64)
+            });
+            let seat_bytes = seat.to_le_bytes();
+            let maker_bytes = maker.to_bytes();
+            let weight_bytes = weight.to_le_bytes();
+            let atom_bytes = amounts.map(u64::to_le_bytes);
+            let mut data = [0u8; CLAIM_PREFIX_BYTES];
+            data[0] = 40;
+            data[33..37].copy_from_slice(&seat_bytes);
+            data[37..45].copy_from_slice(&weight_bytes);
+            for (i, bytes) in atom_bytes.iter().enumerate() {
+                data[45 + 8 * i..53 + 8 * i].copy_from_slice(bytes);
+            }
+            let expected = solana_program::hash::hashv(&[
+                b"HYBRID_MAKER_PUBKEY_CLAIM_V1\0",
+                &commitment,
+                &seat_bytes,
+                &maker_bytes,
+                &weight_bytes,
+                &atom_bytes[0],
+                &atom_bytes[1],
+                &atom_bytes[2],
+                &atom_bytes[3],
+                &atom_bytes[4],
+                &atom_bytes[5],
+            ])
+            .to_bytes();
+            assert_eq!(claim_leaf_hash(&commitment, &maker, &data), expected);
+            // Instruction mode and proof depth are not part of the leaf.
+            data[0] = 38;
+            data[93] = 12;
+            assert_eq!(claim_leaf_hash(&commitment, &maker, &data), expected);
+        }
+    }
 }
