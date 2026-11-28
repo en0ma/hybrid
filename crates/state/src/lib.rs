@@ -40,7 +40,11 @@ pub fn compact_page_capacity(live: usize) -> Result<usize, StateError> {
     if live > ASKS_PER_PAGE {
         return Err(StateError::Full);
     }
-    Ok(if live == 0 { 0 } else { live.next_power_of_two() })
+    Ok(if live == 0 {
+        0
+    } else {
+        live.next_power_of_two()
+    })
 }
 
 fn stored_page_capacity(bytes: usize, entry_bytes: usize) -> Result<usize, StateError> {
@@ -58,10 +62,7 @@ fn stored_page_capacity(bytes: usize, entry_bytes: usize) -> Result<usize, State
 }
 
 /// Order page and owner sidecar must have the same physical capacity.
-pub fn compact_book_capacity(
-    order_bytes: usize,
-    owner_bytes: usize,
-) -> Result<usize, StateError> {
+pub fn compact_book_capacity(order_bytes: usize, owner_bytes: usize) -> Result<usize, StateError> {
     let orders = stored_page_capacity(order_bytes, ASK_ENTRY_BYTES)?;
     let owners = stored_page_capacity(owner_bytes, ASK_OWNER_BYTES)?;
     if orders != owners {
@@ -778,7 +779,10 @@ impl AskPage {
         if self.len() > capacity {
             return Err(StateError::BufferSize);
         }
-        if self.entries[self.len()..].iter().any(|entry| *entry != AskEntry::EMPTY) {
+        if self.entries[self.len()..]
+            .iter()
+            .any(|entry| *entry != AskEntry::EMPTY)
+        {
             return Err(StateError::Corrupt);
         }
         out.fill(0);
@@ -979,7 +983,10 @@ impl AskOwnerPage {
         if self.len() > capacity {
             return Err(StateError::BufferSize);
         }
-        if self.owners[self.len()..].iter().any(|entry| *entry != [0; ASK_OWNER_BYTES]) {
+        if self.owners[self.len()..]
+            .iter()
+            .any(|entry| *entry != [0; ASK_OWNER_BYTES])
+        {
             return Err(StateError::Corrupt);
         }
         out.fill(0);
@@ -1248,7 +1255,10 @@ impl BidPage {
         if self.len() > capacity {
             return Err(StateError::BufferSize);
         }
-        if self.entries[self.len()..].iter().any(|entry| *entry != BidEntry::EMPTY) {
+        if self.entries[self.len()..]
+            .iter()
+            .any(|entry| *entry != BidEntry::EMPTY)
+        {
             return Err(StateError::Corrupt);
         }
         out.fill(0);
@@ -1888,7 +1898,9 @@ mod tests {
                 let entry = ask(Q64, 1, count as u64 + 1);
                 asks.insert(entry).unwrap();
                 bids.insert(entry).unwrap();
-                owners.insert_at(count, [count as u8 + 1; ASK_OWNER_BYTES]).unwrap();
+                owners
+                    .insert_at(count, [count as u8 + 1; ASK_OWNER_BYTES])
+                    .unwrap();
             }
         }
         // Reusing a full scratch page must not leak omitted entries.

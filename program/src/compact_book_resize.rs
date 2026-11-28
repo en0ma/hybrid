@@ -70,7 +70,10 @@ fn top_up<'a>(
         ],
         data,
     };
-    invoke(&instruction, &[payer.clone(), target.clone(), system.clone()])
+    invoke(
+        &instruction,
+        &[payer.clone(), target.clone(), system.clone()],
+    )
 }
 
 /// Resize an authenticated standalone head pair without changing any live
@@ -107,7 +110,10 @@ pub(super) fn resize_signed_head<'a>(
         return Err(ProgramError::InvalidAccountData);
     }
     for (i, account) in accounts.iter().enumerate() {
-        if accounts[i + 1..].iter().any(|other| account.key == other.key) {
+        if accounts[i + 1..]
+            .iter()
+            .any(|other| account.key == other.key)
+        {
             return Err(ProgramError::InvalidAccountData);
         }
     }
@@ -144,8 +150,14 @@ pub(super) fn resize_signed_head<'a>(
     if requested_live < live {
         return Err(ProgramError::InvalidArgument);
     }
-    let plan = BookResizePlan::new(page.data_len(), owners.data_len(), live, requested_live, policy)
-        .map_err(|_| ProgramError::InvalidAccountData)?;
+    let plan = BookResizePlan::new(
+        page.data_len(),
+        owners.data_len(),
+        live,
+        requested_live,
+        policy,
+    )
+    .map_err(|_| ProgramError::InvalidAccountData)?;
     let rent = Rent::get()?;
     let targets = [(page, plan.order_bytes), (owners, plan.owner_bytes)];
     let mut changes = Vec::with_capacity(2);
@@ -186,9 +198,7 @@ pub(super) fn resize_signed_head<'a>(
         }
         // CPI may only credit the exact required top-up; do not silently
         // overwrite unexpected balances before moving released rent.
-        if account.lamports().checked_sub(change.market_credit)
-            != Some(change.remaining_lamports)
-        {
+        if account.lamports().checked_sub(change.market_credit) != Some(change.remaining_lamports) {
             return Err(ProgramError::InvalidAccountData);
         }
         **account.try_borrow_mut_lamports()? = change.remaining_lamports;

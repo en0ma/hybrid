@@ -152,7 +152,12 @@ mod tests {
         assert_eq!(shrink.top_up, 0);
         assert_eq!(shrink.market_credit, 50);
         assert_eq!(shrink.remaining_lamports, 125);
-        assert_eq!(plan_rent_change(16, 16, 125, 100, 100).unwrap().remaining_lamports, 125);
+        assert_eq!(
+            plan_rent_change(16, 16, 125, 100, 100)
+                .unwrap()
+                .remaining_lamports,
+            125
+        );
         assert_eq!(plan_rent_change(16, 64, 200, 100, 150).unwrap().top_up, 0);
     }
 
