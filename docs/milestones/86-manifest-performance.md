@@ -228,3 +228,24 @@ Stage internal ASK/BID placement variants with existing five accounts plus conse
 ## Increment 29 staged: compact standalone cancellation and replacement semantics
 
 Extend internal compact ASK/BID variants to accept cancellation on exactly the five ordinary maker accounts, without a payer or market signature. Placement remains seven accounts with consenting rent payer/system. Extract reusable canonical standalone head authentication from resize helper; compact placement/cancellation require program ownership, writable distinct accounts, exact head PDA and canonical owner PDA, market sidecar binding, authenticated count, links, nonzero owners, paired capacity and strict decodes. Existing maker signer, balance ownership, order owner, checked collateral unlock and slot removal reused. Cancellation preserves physical capacity (zeroes removed tail), no rent transfer or shrinking. Replacement remains cancel then place in one atomic transaction, using existing opcodes internally once activated; no separate replace instruction or claim of public compatibility. This candidate remains undispatched; compact execution, linked pages, initializer, client/RPC integration and funded negative/rollback tests still required. Stacked on e947bb2; active formatting-only e39973c must be incorporated before promotion. No local compile or test claim.
+
+## Increment 30 staged: compact standalone lazy settlement
+
+Add internal, undispatched compact variants of opcode 41 ASK and 42 BID
+that share all existing execution planning, authenticated maker roster,
+liability accounting, epoch sealing, SPL CPI, reserve and rollback paths.
+Compact mode requires authenticated canonical standalone head/owner binding,
+full strict compact decodes and matched physical capacity. Existing execution
+compaction only removes/reduces orders in the standalone page, so encode
+both resulting pages within their original capacity without realloc, rent
+transfer or a smaller logical order limit. Legacy opcode dispatch still
+uses strict fixed-size readers/writers. Compact placement/cancel variants
+from increments 28–29 remain undispatched. Multipage compaction can move
+surviving orders between differently sized accounts and needs explicit
+destination capacity planning and funded growth before writes; do not
+blindly substitute compact encoding or silently reject otherwise valid
+trades. Compact eager, passive, linked lifecycle, SDK/RPC, initialization,
+activation and funded negative/rollback tests remain outstanding. Active
+e39973c Main Verification formatting gate passed, clean review, five of
+eight workflows green at staging. No local build/tests or measured
+compact-book improvements; integrate formatting correction before promotion.
