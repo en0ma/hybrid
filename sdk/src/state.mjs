@@ -50,14 +50,29 @@ function parseEntry(b, start) {
     sequence:b.readBigUInt64LE(start+40),
   };
 }
+const CAPACITIES=[0,1,2,4,8,16,32];
+function compactCapacity(data,stride,name){
+  if(!(data instanceof Uint8Array))throw new TypeError("Expected binary "+name);
+  const capacity=(data.length-16)/stride;
+  if(!CAPACITIES.includes(capacity))throw new RangeError("Invalid compact "+name+" capacity");
+  return capacity;
+}
 export function decodeOrderPage(data, side) {
+  return decodeOrderEntries(asBuffer(data,1552,"order page"),side,32);
+}
+// Explicit candidate layout: only use after authenticated market policy,
+// owner and address checks. Existing legacy readers remain strict.
+export function decodeCompactOrderPage(data,side){
+  const capacity=compactCapacity(data,48,"order page");
+  return {...decodeOrderEntries(Buffer.from(data),side,capacity),capacity};
+}
+function decodeOrderEntries(b,side,capacity){
   if (side!=="ask" && side!=="bid") throw new RangeError("Invalid side");
-  const b=asBuffer(data,1552,"order page");
   const len=b.readUInt16LE(0);
-  if(len>32)throw new Error("Invalid page length");
+  if(len>capacity)throw new Error("Invalid page length");
   const entries=[];
   const sequences=new Set();
-  for(let i=0;i<32;i++){
+  for(let i=0;i<capacity;i++){
     const e=parseEntry(b,16+i*48);
     if(i>=len){
       if(Object.values(e).some(v=>v!==0n))throw new Error("Nonzero trailing order");
@@ -91,15 +106,27 @@ export function decodeOrderPage(data, side) {
   return {side,links:links(b),entries};
 }
 export function decodeOwnerPage(data, expectedOrderPage) {
-  const b=asBuffer(data,1040,"owner page");
+  return decodeOwners(asBuffer(data,1040,"owner page"),expectedOrderPage,32);
+}
+export function decodeCompactOwnerPage(data,expectedOrderPage){
+  const capacity=compactCapacity(data,32,"owner page");
+  if(capacity!==expectedOrderPage?.capacity)throw new Error("Owner/page capacity mismatch");
+  return decodeOwners(Buffer.from(data),expectedOrderPage,capacity);
+}
+export function decodeCompactBook(orderData,ownerData,side){
+  const page=decodeCompactOrderPage(orderData,side);
+  return {...page,entries:decodeCompactOwnerPage(ownerData,page)};
+}
+function decodeOwners(b,expectedOrderPage,capacity){
   const len=b.readUInt16LE(0);
+  if(len>capacity)throw new Error("Invalid owner page length");
   if(len!==expectedOrderPage.entries.length)throw new Error("Owner/page length mismatch");
   const pageLinks=links(b);
   if(JSON.stringify(pageLinks)!==JSON.stringify(expectedOrderPage.links)){
     throw new Error("Owner/page link mismatch");
   }
   const owners=[];
-  for(let i=0;i<32;i++){
+  for(let i=0;i<capacity;i++){
     const owner=Buffer.from(b.subarray(16+i*32,16+(i+1)*32));
     if(i<len){
       if(owner.every(x=>x===0))throw new Error("Empty owner");
