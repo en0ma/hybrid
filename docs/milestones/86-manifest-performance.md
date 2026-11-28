@@ -258,3 +258,21 @@ verified head, preserve state rustfmt changes, reapply resize formatting
 and fix stale post-resize count reference to authenticated pre-resize live
 count. Candidate paths remain undispatched. Fresh exact-head CI required;
 no local compile/test claim, no compact book activation or savings claim.
+
+## Increment 32 staged: compact two-page lazy settlement growth
+
+Add undispatched compact variants for existing atomic 44/45 BID/ASK
+settlement. Authenticate canonical head and tail page/sidecar PDAs;
+validate paired compact capacity and decode into existing heap-backed
+scratch. Reuse all existing linked fill/compaction, custody, reserve,
+maker authentication and epoch logic. After authenticated fill and vault
+floor checks, derive destination live counts from the existing compaction
+result, plan all four grow-only rent changes before any CPI, require the
+existing consenting payer, resize and zero new tails before epoch creation,
+and encode both resulting pages with matched capacity. No shrink or rent
+release; no smaller logical limit, no market signer. Existing fixed-size
+dispatch unchanged. Any failure (including later epoch/SPL CPI) must roll
+back growth and rent atomically. Existing planner exhaustive tests cover
+capacity transitions; dedicated funded compact multipage tests still
+required. Staged separately atop 4d81a91 pending exact-head CI; no local
+build/test claim, public dispatch, or measured book performance.

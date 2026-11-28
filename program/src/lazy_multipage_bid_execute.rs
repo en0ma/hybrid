@@ -24,6 +24,7 @@ fn load_multipage_bid_pairs<'a>(
     owner_0: &AccountInfo<'a>,
     page_1: &AccountInfo<'a>,
     owner_1: &AccountInfo<'a>,
+    compact: bool,
 ) -> Result<(Vec<hybrid_state::BidPage>, Vec<hybrid_state::BidOwnerPage>), ProgramError> {
     let mut pages = Vec::with_capacity(2);
     let mut owners = Vec::with_capacity(2);
@@ -31,10 +32,22 @@ fn load_multipage_bid_pairs<'a>(
         pages.resize_with(pages.len() + 1, hybrid_state::BidPage::default);
         owners.resize_with(owners.len() + 1, hybrid_state::BidOwnerPage::default);
         let index = pages.len() - 1;
-        hybrid_state::BidPage::decode_into(&page.try_borrow_data()?, &mut pages[index])
+        if compact {
+            hybrid_state::compact_book_capacity(page.data_len(), owner.data_len())
+                .map_err(|_| ProgramError::InvalidAccountData)?;
+            hybrid_state::BidPage::decode_compact_into(&page.try_borrow_data()?, &mut pages[index])
+                .map_err(|_| ProgramError::InvalidAccountData)?;
+            hybrid_state::BidOwnerPage::decode_compact_into(
+                &owner.try_borrow_data()?,
+                &mut owners[index],
+            )
             .map_err(|_| ProgramError::InvalidAccountData)?;
-        hybrid_state::BidOwnerPage::decode_into(&owner.try_borrow_data()?, &mut owners[index])
-            .map_err(|_| ProgramError::InvalidAccountData)?;
+        } else {
+            hybrid_state::BidPage::decode_into(&page.try_borrow_data()?, &mut pages[index])
+                .map_err(|_| ProgramError::InvalidAccountData)?;
+            hybrid_state::BidOwnerPage::decode_into(&owner.try_borrow_data()?, &mut owners[index])
+                .map_err(|_| ProgramError::InvalidAccountData)?;
+        }
     }
     Ok((pages, owners))
 }
@@ -49,12 +62,28 @@ fn store_multipage_bid_updates<'a>(
     owner_1: &AccountInfo<'a>,
     pages: &[hybrid_state::BidPage],
     owners: &[hybrid_state::BidOwnerPage],
+    compact: bool,
 ) -> ProgramResult {
     for (index, (page_account, owner_account)) in
         [(page_0, owner_0), (page_1, owner_1)].iter().enumerate()
     {
-        multipage_sell::store_bid_data_page(page_account, index, pages.get(index))?;
-        multipage_sell::store_bid_owner_page(owner_account, index, owners.get(index))?;
+        if compact {
+            // Two-page maker ABI is preserved by linked fill compaction.
+            // Require both precomputed destination pages and matching sidecars.
+            let page = pages.get(index).ok_or(ProgramError::InvalidAccountData)?;
+            let owner = owners.get(index).ok_or(ProgramError::InvalidAccountData)?;
+            if page.len() != owner.len() || page.links() != owner.links() {
+                return Err(ProgramError::InvalidAccountData);
+            }
+            page.encode_compact_into(&mut page_account.try_borrow_mut_data()?)
+                .map_err(|_| ProgramError::InvalidAccountData)?;
+            owner
+                .encode_compact_into(&mut owner_account.try_borrow_mut_data()?)
+                .map_err(|_| ProgramError::InvalidAccountData)?;
+        } else {
+            multipage_sell::store_bid_data_page(page_account, index, pages.get(index))?;
+            multipage_sell::store_bid_owner_page(owner_account, index, owners.get(index))?;
+        }
     }
     Ok(())
 }
@@ -67,6 +96,7 @@ fn load_multipage_ask_pairs<'a>(
     owner_0: &AccountInfo<'a>,
     page_1: &AccountInfo<'a>,
     owner_1: &AccountInfo<'a>,
+    compact: bool,
 ) -> Result<(Vec<hybrid_state::AskPage>, Vec<hybrid_state::AskOwnerPage>), ProgramError> {
     let mut pages = Vec::with_capacity(2);
     let mut owners = Vec::with_capacity(2);
@@ -74,10 +104,22 @@ fn load_multipage_ask_pairs<'a>(
         pages.resize_with(pages.len() + 1, hybrid_state::AskPage::default);
         owners.resize_with(owners.len() + 1, hybrid_state::AskOwnerPage::default);
         let index = pages.len() - 1;
-        hybrid_state::AskPage::decode_into(&page.try_borrow_data()?, &mut pages[index])
+        if compact {
+            hybrid_state::compact_book_capacity(page.data_len(), owner.data_len())
+                .map_err(|_| ProgramError::InvalidAccountData)?;
+            hybrid_state::AskPage::decode_compact_into(&page.try_borrow_data()?, &mut pages[index])
+                .map_err(|_| ProgramError::InvalidAccountData)?;
+            hybrid_state::AskOwnerPage::decode_compact_into(
+                &owner.try_borrow_data()?,
+                &mut owners[index],
+            )
             .map_err(|_| ProgramError::InvalidAccountData)?;
-        hybrid_state::AskOwnerPage::decode_into(&owner.try_borrow_data()?, &mut owners[index])
-            .map_err(|_| ProgramError::InvalidAccountData)?;
+        } else {
+            hybrid_state::AskPage::decode_into(&page.try_borrow_data()?, &mut pages[index])
+                .map_err(|_| ProgramError::InvalidAccountData)?;
+            hybrid_state::AskOwnerPage::decode_into(&owner.try_borrow_data()?, &mut owners[index])
+                .map_err(|_| ProgramError::InvalidAccountData)?;
+        }
     }
     Ok((pages, owners))
 }
@@ -92,12 +134,28 @@ fn store_multipage_ask_updates<'a>(
     owner_1: &AccountInfo<'a>,
     pages: &[hybrid_state::AskPage],
     owners: &[hybrid_state::AskOwnerPage],
+    compact: bool,
 ) -> ProgramResult {
     for (index, (page_account, owner_account)) in
         [(page_0, owner_0), (page_1, owner_1)].iter().enumerate()
     {
-        multipage_buy::store_ask_data_page(page_account, index, pages.get(index))?;
-        multipage_buy::store_ask_owner_page(owner_account, index, owners.get(index))?;
+        if compact {
+            // Two-page maker ABI is preserved by linked fill compaction.
+            // Require both precomputed destination pages and matching sidecars.
+            let page = pages.get(index).ok_or(ProgramError::InvalidAccountData)?;
+            let owner = owners.get(index).ok_or(ProgramError::InvalidAccountData)?;
+            if page.len() != owner.len() || page.links() != owner.links() {
+                return Err(ProgramError::InvalidAccountData);
+            }
+            page.encode_compact_into(&mut page_account.try_borrow_mut_data()?)
+                .map_err(|_| ProgramError::InvalidAccountData)?;
+            owner
+                .encode_compact_into(&mut owner_account.try_borrow_mut_data()?)
+                .map_err(|_| ProgramError::InvalidAccountData)?;
+        } else {
+            multipage_buy::store_ask_data_page(page_account, index, pages.get(index))?;
+            multipage_buy::store_ask_owner_page(owner_account, index, owners.get(index))?;
+        }
     }
     Ok(())
 }
@@ -116,6 +174,25 @@ pub(super) fn execute_and_seal_multipage(
     program_id: &Pubkey,
     accounts: &[AccountInfo],
     data: &[u8],
+) -> ProgramResult {
+    execute_and_seal_multipage_impl(program_id, accounts, data, false)
+}
+
+#[allow(dead_code)]
+pub(super) fn execute_and_seal_multipage_compact(
+    program_id: &Pubkey,
+    accounts: &[AccountInfo],
+    data: &[u8],
+) -> ProgramResult {
+    execute_and_seal_multipage_impl(program_id, accounts, data, true)
+}
+
+#[inline(never)]
+fn execute_and_seal_multipage_impl(
+    program_id: &Pubkey,
+    accounts: &[AccountInfo],
+    data: &[u8],
+    compact: bool,
 ) -> ProgramResult {
     let is_bid = data.first() == Some(&44);
     let cap = if is_bid {
@@ -212,7 +289,8 @@ pub(super) fn execute_and_seal_multipage(
             {
                 return Err(ProgramError::InvalidSeeds);
             }
-        } else {
+        }
+        if index != 0 || compact {
             let (expected_owner, _) = Pubkey::find_program_address(
                 &[
                     if is_bid {
@@ -255,7 +333,7 @@ pub(super) fn execute_and_seal_multipage(
     }
 
     let (quote_amount, headers, updates) = if is_bid {
-        let (pages, owners) = load_multipage_bid_pairs(page_0, owner_0, page_1, owner_1)?;
+        let (pages, owners) = load_multipage_bid_pairs(page_0, owner_0, page_1, owner_1, compact)?;
         let seats: usize = pages.iter().map(|page| page.len()).sum();
         if seats != balances.len() || seats != market.bid_count() as usize {
             return Err(ProgramError::InvalidAccountData);
@@ -389,7 +467,7 @@ pub(super) fn execute_and_seal_multipage(
             PageUpdates::Bid(next_pages, next_owners, updated_balances),
         )
     } else {
-        let (pages, owners) = load_multipage_ask_pairs(page_0, owner_0, page_1, owner_1)?;
+        let (pages, owners) = load_multipage_ask_pairs(page_0, owner_0, page_1, owner_1, compact)?;
         let seats: usize = pages.iter().map(|page| page.len()).sum();
         if seats != balances.len() || seats != market.ask_count as usize {
             return Err(ProgramError::InvalidAccountData);
@@ -512,6 +590,30 @@ pub(super) fn execute_and_seal_multipage(
         return Err(ProgramError::InsufficientFunds);
     }
 
+    if compact {
+        let counts = match &updates {
+            PageUpdates::Bid(pages, owners, _) => {
+                if pages.len() != 2 || owners.len() != 2 {
+                    return Err(ProgramError::InvalidAccountData);
+                }
+                [pages[0].len(), pages[1].len()]
+            }
+            PageUpdates::Ask(pages, owners) => {
+                if pages.len() != 2 || owners.len() != 2 {
+                    return Err(ProgramError::InvalidAccountData);
+                }
+                [pages[0].len(), pages[1].len()]
+            }
+        };
+        compact_book_resize::grow_for_compaction(
+            program_id,
+            [(page_0, owner_0), (page_1, owner_1)],
+            counts,
+            payer,
+            system_program,
+        )?;
+    }
+
     // Each immutable epoch PDA is created and initialized before the SPL
     // CPIs. Transaction-level atomicity rolls back both epochs and every
     // token/book/balance change on either failed transfer or late write.
@@ -582,13 +684,17 @@ pub(super) fn execute_and_seal_multipage(
         .map_err(|_| ProgramError::InvalidAccountData)?;
     match updates {
         PageUpdates::Bid(pages, owners, updated_balances) => {
-            store_multipage_bid_updates(page_0, owner_0, page_1, owner_1, &pages, &owners)?;
+            store_multipage_bid_updates(
+                page_0, owner_0, page_1, owner_1, &pages, &owners, compact,
+            )?;
             for (account, state) in balances.iter().zip(updated_balances.iter()) {
                 store_maker_balance(account, state)?;
             }
         }
         PageUpdates::Ask(pages, owners) => {
-            store_multipage_ask_updates(page_0, owner_0, page_1, owner_1, &pages, &owners)?;
+            store_multipage_ask_updates(
+                page_0, owner_0, page_1, owner_1, &pages, &owners, compact,
+            )?;
         }
     }
     store_custody(custody_account, &custody)?;

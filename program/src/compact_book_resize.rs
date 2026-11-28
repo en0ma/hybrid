@@ -292,6 +292,109 @@ fn resize_head(
     Ok(())
 }
 
+/// Grow both authenticated page pairs to fit a precomputed compaction.
+/// The caller must have authenticated the full linked chain, all maker
+/// rows and the fill plan before invoking. Never shrink or release rent.
+/// All four top-ups are calculated and checked before any CPI.
+#[inline(never)]
+pub(super) fn grow_for_compaction<'a>(
+    program_id: &Pubkey,
+    pairs: [(&AccountInfo<'a>, &AccountInfo<'a>); 2],
+    next_counts: [usize; 2],
+    payer: &AccountInfo<'a>,
+    system: &AccountInfo<'a>,
+) -> ProgramResult {
+    if !payer.is_signer || !payer.is_writable {
+        return Err(ProgramError::MissingRequiredSignature);
+    }
+    if payer.owner != &Pubkey::default()
+        || !payer.data_is_empty()
+        || system.key != &Pubkey::default()
+    {
+        return Err(ProgramError::InvalidAccountData);
+    }
+    let distinct = [
+        pairs[0].0, pairs[0].1, pairs[1].0, pairs[1].1, payer, system,
+    ];
+    for (i, account) in distinct.iter().enumerate() {
+        if distinct[i + 1..]
+            .iter()
+            .any(|other| account.key == other.key)
+        {
+            return Err(ProgramError::InvalidAccountData);
+        }
+    }
+    let rent = Rent::get()?;
+    let mut growth = Vec::with_capacity(4);
+    let mut total = 0u64;
+    for ((page, owner), next_live) in pairs.into_iter().zip(next_counts) {
+        if [page, owner]
+            .iter()
+            .any(|account| account.owner != program_id || !account.is_writable)
+        {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        let capacity = hybrid_state::compact_book_capacity(page.data_len(), owner.data_len())
+            .map_err(|_| ProgramError::InvalidAccountData)?;
+        let current_live = {
+            let bytes = page.try_borrow_data()?;
+            usize::from(u16::from_le_bytes([bytes[0], bytes[1]]))
+        };
+        let owner_live = {
+            let bytes = owner.try_borrow_data()?;
+            usize::from(u16::from_le_bytes([bytes[0], bytes[1]]))
+        };
+        if current_live != owner_live || current_live > capacity {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        let plan = BookResizePlan::new(
+            page.data_len(),
+            owner.data_len(),
+            current_live,
+            next_live,
+            ResizePolicy::GrowOnly,
+        )
+        .map_err(|_| ProgramError::InvalidAccountData)?;
+        for (account, size) in [(page, plan.order_bytes), (owner, plan.owner_bytes)] {
+            let change = plan_rent_change(
+                account.data_len(),
+                size,
+                account.lamports(),
+                rent.minimum_balance(account.data_len()),
+                rent.minimum_balance(size),
+            )
+            .map_err(|_| ProgramError::InvalidAccountData)?;
+            if change.market_credit != 0 {
+                return Err(ProgramError::InvalidAccountData);
+            }
+            total = total
+                .checked_add(change.top_up)
+                .ok_or(ProgramError::InvalidAccountData)?;
+            growth.push((account, size, change));
+        }
+    }
+    if payer.lamports() < total {
+        return Err(ProgramError::InsufficientFunds);
+    }
+    for (account, size, change) in growth {
+        let old_len = account.data_len();
+        top_up(payer, account, system, change.top_up)?;
+        if size < old_len {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        if size > old_len {
+            account.resize(size)?;
+            account.try_borrow_mut_data()?[old_len..].fill(0);
+        }
+        if account.lamports() != change.remaining_lamports
+            || !rent.is_exempt(account.lamports(), account.data_len())
+        {
+            return Err(ProgramError::InvalidAccountData);
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
