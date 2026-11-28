@@ -43,6 +43,7 @@ pub mod client_transport;
 // book consumer supports compact capacity and SBF rollback is verified.
 #[allow(dead_code)]
 mod compact_book_resize;
+mod compact_book_dispatch;
 mod frozen_claim_payout;
 mod frozen_claim_preflight;
 mod lazy_ask_execute;
@@ -162,6 +163,13 @@ fn dispatch_instruction(
     _accounts: &[AccountInfo],
     data: &[u8],
 ) -> ProgramResult {
+    // This runs inside process_instruction's existing aggregate guard,
+    // including the before/after checks for token-moving operations.
+    if matches!(data.first(), Some(4..=46))
+        && compact_book_dispatch::is_compact_market(_program_id, _accounts.first())?
+    {
+        return compact_book_dispatch::dispatch(_program_id, _accounts, data);
+    }
     match data.first().copied() {
         Some(0) => Ok(()),
         Some(1) => {

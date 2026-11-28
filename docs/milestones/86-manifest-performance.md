@@ -293,3 +293,23 @@ and flag round trip. Theoretical initial page data reduction 5120 bytes,
 not measured rent/CU savings. Stacked on c32279b, carry active 48fe2c9
 lifetime/rustfmt correction into integrated head before promotion. No local
 compilation or tests, no deployment authorization.
+
+## Increment 34 staged: authenticated layout routing
+
+Add an explicit compact market dispatcher selected only by a program-owned
+128-byte market header with compact flag 4 and collateralized-active flag.
+The existing entrypoint aggregate coverage guard remains outside routing;
+guarded token-moving instructions still execute the same before/after checks.
+Route compact ASK/BID placement/cancel and lazy 41/42/44/45 execution to
+capacity-aware implementations; reuse layout-independent maker balance,
+deposit, withdrawal, reserve and claim operations. All other market opcodes
+fail closed rather than fall through to fixed-size operations. No public
+compact initialization opcode or migration yet: linked maker/page lifecycle,
+eager and passive paths, read-only planning, SDK/RPC policy and funded
+rollback tests must be addressed before activation. Routing classification
+test covers all 256 opcode values. This deliberately stages a restricted
+candidate, not a competitive workload substitute or reduced-feature launch.
+The extra legacy header probe and SBF artifact growth must be measured;
+do not weaken other guards. Active 48fe2c9 seven workflows passed, review
+clean; eight-maker empirical shard pending. Integrate its lifetime/rustfmt
+fixes into this stack before promotion. No local build or tests executed.
