@@ -1566,8 +1566,7 @@ pub fn validate_boundary_chain(pages: &[BoundaryPage]) -> Result<(), StateError>
 // change slot widths.
 fn zero_page_tail(bytes: &[u8]) -> bool {
     let (words, tail) = bytes.as_chunks::<8>();
-    words.iter().all(|word| u64::from_le_bytes(*word) == 0)
-        && tail.iter().all(|byte| *byte == 0)
+    words.iter().all(|word| u64::from_le_bytes(*word) == 0) && tail.iter().all(|byte| *byte == 0)
 }
 
 fn map_quote_error(_: QuoteError) -> StateError {
