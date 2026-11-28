@@ -276,3 +276,20 @@ back growth and rent atomically. Existing planner exhaustive tests cover
 capacity transitions; dedicated funded compact multipage tests still
 required. Staged separately atop 4d81a91 pending exact-head CI; no local
 build/test claim, public dispatch, or measured book performance.
+
+## Increment 33 staged: signed compact market initialization candidate
+
+Internal signed initializer reuses opcode 47 custody, empty vault,
+zero/rent-exempt market, distinct accounts and canonical PDA checks.
+Allocates four 16-byte empty head/owner accounts instead of 1552/1040-byte
+pairs; existing signed legacy initializer remains fixed size. Layout
+flag 4 is set only after successful custody and all page creation, distinct
+from collateralized-active flag 1 and aggregate guard flag 2. No public
+dispatch, migration or market activation: before exposing require
+authenticated flag-based routing, all linked/eager/passive/settlement and
+SDK consumers, funded SBF negative/rollback and equivalent full lifecycle.
+Native tests compare all four empty compact encodings with legacy prefix
+and flag round trip. Theoretical initial page data reduction 5120 bytes,
+not measured rent/CU savings. Stacked on c32279b, carry active 48fe2c9
+lifetime/rustfmt correction into integrated head before promotion. No local
+compilation or tests, no deployment authorization.

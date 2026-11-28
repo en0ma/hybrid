@@ -12,6 +12,27 @@ pub(super) fn initialize_active_market(
     accounts: &[AccountInfo],
     data: &[u8],
 ) -> ProgramResult {
+    initialize_active_market_impl(program_id, accounts, data, false)
+}
+
+// Internal candidate only. Do not dispatch until all trading and client
+// consumers support the compact market policy.
+#[allow(dead_code)]
+pub(super) fn initialize_compact_market(
+    program_id: &Pubkey,
+    accounts: &[AccountInfo],
+    data: &[u8],
+) -> ProgramResult {
+    initialize_active_market_impl(program_id, accounts, data, true)
+}
+
+#[inline(never)]
+fn initialize_active_market_impl(
+    program_id: &Pubkey,
+    accounts: &[AccountInfo],
+    data: &[u8],
+    compact: bool,
+) -> ProgramResult {
     if data.len() != 3 || data[0] != 47 || accounts.len() != 13 {
         return Err(ProgramError::InvalidInstructionData);
     }
@@ -81,9 +102,24 @@ pub(super) fn initialize_active_market(
             system,
             &[seed, market.key.as_ref(), &index],
             bumps[i],
-            *space,
+            if compact {
+                hybrid_state::PAGE_HEADER_BYTES
+            } else {
+                *space
+            },
         )?;
-        encode_empty_head(target, i)?;
+        encode_empty_head(target, i, compact)?;
+    }
+    // Only mark the layout after the custody initializer and all canonical
+    // head accounts succeed. No migration of existing markets.
+    if compact {
+        let mut bytes = market.try_borrow_mut_data()?;
+        let mut initialized = hybrid_state::MarketHeader::decode_from(&bytes)
+            .map_err(|_| ProgramError::InvalidAccountData)?;
+        initialized.flags |= hybrid_state::MARKET_FLAG_COMPACT_BOOK;
+        initialized
+            .encode_into(&mut bytes)
+            .map_err(|_| ProgramError::InvalidAccountData)?;
     }
     Ok(())
 }
@@ -110,26 +146,79 @@ fn validate_empty_vault(vault: &AccountInfo) -> ProgramResult {
 }
 
 #[inline(never)]
-fn encode_empty_head(target: &AccountInfo, index: usize) -> ProgramResult {
+fn encode_empty_head(target: &AccountInfo, index: usize, compact: bool) -> ProgramResult {
+    encode_empty_head_bytes(&mut target.try_borrow_mut_data()?, index, compact)
+}
+
+#[inline(never)]
+fn encode_empty_head_bytes(bytes: &mut [u8], index: usize, compact: bool) -> ProgramResult {
     let links = hybrid_state::PageLinks::new(0, None, None);
-    let mut bytes = target.try_borrow_mut_data()?;
     let result = match index {
         0 => {
             let mut page = Box::new(hybrid_state::AskPage::default());
             page.set_links(links);
-            page.encode_into(&mut bytes)
+            if compact {
+                page.encode_compact_into(bytes)
+            } else {
+                page.encode_into(bytes)
+            }
         }
         2 => {
             let mut page = Box::new(hybrid_state::BidPage::default());
             page.set_links(links);
-            page.encode_into(&mut bytes)
+            if compact {
+                page.encode_compact_into(bytes)
+            } else {
+                page.encode_into(bytes)
+            }
         }
         1 | 3 => {
             let mut page = Box::new(hybrid_state::AskOwnerPage::default());
             page.set_links(links);
-            page.encode_into(&mut bytes)
+            if compact {
+                page.encode_compact_into(bytes)
+            } else {
+                page.encode_into(bytes)
+            }
         }
         _ => return Err(ProgramError::InvalidInstructionData),
     };
     result.map_err(|_| ProgramError::InvalidAccountData)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compact_empty_heads_match_legacy_prefixes() {
+        for index in 0..4 {
+            let mut compact = [0u8; hybrid_state::PAGE_HEADER_BYTES];
+            let size = if index % 2 == 0 {
+                hybrid_state::ASK_PAGE_BYTES
+            } else {
+                hybrid_state::ASK_OWNER_PAGE_BYTES
+            };
+            let mut legacy = vec![0u8; size];
+            encode_empty_head_bytes(&mut compact, index, true).unwrap();
+            encode_empty_head_bytes(&mut legacy, index, false).unwrap();
+            assert_eq!(&compact[..], &legacy[..compact.len()]);
+            assert!(legacy[compact.len()..].iter().all(|byte| *byte == 0));
+            assert!(encode_empty_head_bytes(&mut compact, index, false).is_err());
+        }
+    }
+
+    #[test]
+    fn compact_layout_flag_round_trips_without_other_flag_changes() {
+        let mut header = hybrid_state::MarketHeader::new(1, hybrid_engine::Q64, 0, 1, 1);
+        header.enable_collateralized_active();
+        assert!(!header.compact_book());
+        header.flags |= hybrid_state::MARKET_FLAG_COMPACT_BOOK;
+        let mut bytes = [0u8; hybrid_state::MARKET_HEADER_BYTES];
+        header.encode_into(&mut bytes).unwrap();
+        let decoded = hybrid_state::MarketHeader::decode_from(&bytes).unwrap();
+        assert!(decoded.compact_book());
+        assert!(decoded.collateralized_active());
+        assert_eq!(decoded.flags, 5);
+    }
 }

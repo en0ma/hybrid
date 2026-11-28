@@ -74,6 +74,9 @@ pub fn compact_book_capacity(order_bytes: usize, owner_bytes: usize) -> Result<u
 pub const MARKET_MAGIC: [u8; 8] = *b"HYBRID01";
 pub const STATE_VERSION: u8 = 1;
 pub const MARKET_FLAG_COLLATERALIZED_ACTIVE: u16 = 1;
+// Reserved for the candidate compact book ABI; no public initializer yet.
+// Bit 1 (value 2) remains the aggregate custody guard.
+pub const MARKET_FLAG_COMPACT_BOOK: u16 = 4;
 pub const CUSTODY_MAGIC: [u8; 8] = *b"HYBCUST1";
 pub const MAKER_BALANCE_MAGIC: [u8; 8] = *b"HYBBAL01";
 
@@ -462,6 +465,10 @@ impl MarketHeader {
 
     pub fn enable_collateralized_active(&mut self) {
         self.flags |= MARKET_FLAG_COLLATERALIZED_ACTIVE;
+    }
+
+    pub fn compact_book(&self) -> bool {
+        self.flags & MARKET_FLAG_COMPACT_BOOK != 0
     }
 
     pub fn allocate_sequence(&mut self) -> Result<u64, StateError> {
