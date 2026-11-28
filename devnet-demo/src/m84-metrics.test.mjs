@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {summarizeReceipts,validateFullFillPair,auditExecutedReceipt,waitForFinalized,validatePairedShard,validateTwoMarketPair,submitAndReconcileOnce,summarizePairedReport,MANIFEST_PIN} from "./m84-metrics.mjs";
+import {summarizeReceipts,validateFullFillPair,auditExecutedReceipt,waitForFinalized,validatePairedShard,validateTwoMarketPair,submitAndReconcileOnce,summarizePairedReport,profileReceiptOpcodes,MANIFEST_PIN} from "./m84-metrics.mjs";
 import {Keypair,TransactionMessage,VersionedTransaction,PublicKey} from "@solana/web3.js";
 import bs58 from "bs58";
 test("aggregate execution and all payout costs, never setup-only costs",()=>{
@@ -21,6 +21,7 @@ test("finalized receipt must reproduce the entire signed wire and bind target ma
  const receipt={version:0,slot:1,meta:{err:null,computeUnitsConsumed:123,fee:5000},transaction:{signatures:[signature],message}};
  const opts={signature,wire,programId,market,bs58};
  assert.equal(auditExecutedReceipt(receipt,opts).packetBytes,wire.length);
+ assert.equal(auditExecutedReceipt(receipt,opts).opcode,4);
  assert.throws(()=>auditExecutedReceipt(receipt,{...opts,market:Keypair.generate().publicKey}),/market/);
  const bad=Buffer.from(wire);bad[bad.length-1]^=1;
  assert.throws(()=>auditExecutedReceipt(receipt,{...opts,wire:bad}),/wire/);
@@ -142,7 +143,7 @@ test("finality accepts only the explicitly expected negative transaction error",
 test("consolidated summary checks measured rent footprint and preserves provenance",()=>{
  const h="US517G5965aydkZ46HS38QLi7UQiSojurfbQfKCELFx",m="MNFSTqtC93rEfYHB6hF82sKdZpUDFWkViLByLd1k1Ms";
  const make=(programId,fee)=>{
-  const receipts=["execute","payout"].map((stage,i)=>({stage,signature:programId+i,computeUnits:10,packetBytes:200,accountKeys:5,instructionMetas:3,feeLamports:5000}));
+  const receipts=["execute","payout"].map((stage,i)=>({stage,signature:programId+i,opcode:i===0?41:40,computeUnits:10,packetBytes:200,accountKeys:5,instructionMetas:3,feeLamports:5000}));
   const footprint={slot:9,bytes:100,lamports:500,accounts:[{address:programId+"account",owner:programId,bytes:100,lamports:500,dataSha256:"e".repeat(64)}]};
   return {programId,verified:true,grossBaseAtoms:"100",grossQuoteAtoms:"100",payouts:["100"],protocolFeeQuoteAtoms:fee,
    inventoryUtilization:{numerator:"100",denominator:"1000000000"},footprint,preTradeFootprint:structuredClone(footprint),receipts,metrics:summarizeReceipts(receipts)};
@@ -158,4 +159,13 @@ test("consolidated summary checks measured rent footprint and preserves provenan
  assert.equal(summary.hybridCommit,report.hybridCommit);
  report.cases[0].hybrid.footprint.accounts[0].lamports=499;
  assert.throws(()=>summarizePairedReport(report,opts),/Invalid measured account footprint/);
+});
+
+test("opcode profile includes successful payout and rejected costs without double counting",()=>{
+ const profile=profileReceiptOpcodes([{stage:"execute",opcode:41,computeUnits:100},{stage:"payout",opcode:40,computeUnits:200},
+  {stage:"payout",opcode:40,computeUnits:300}],{opcode:14,computeUnits:10});
+ assert.deepEqual(profile,[{stage:"execute",opcode:41,count:1,totalCU:100,minCU:100,maxCU:100},
+  {stage:"payout",opcode:40,count:2,totalCU:500,minCU:200,maxCU:300},
+  {stage:"rejected-withdrawal",opcode:14,count:1,totalCU:10,minCU:10,maxCU:10}]);
+ assert.throws(()=>profileReceiptOpcodes([{stage:"payout",computeUnits:10}]),/opcode/);
 });

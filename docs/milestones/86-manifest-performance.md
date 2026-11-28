@@ -1,6 +1,6 @@
 # Milestone 86: Beat pinned Manifest benchmarks
 
-Status: planned; based on merged M84 `1f42870d40cac197052ff5b5b890584f7f6d7fef`. M85 (production security, PR #84) remains a separate milestone. M86 may be developed alongside audit preparation, but **both M85 and M86 must be accepted before launch approval**. No public deployment, mainnet activation, or relaxation of security invariants is authorized.
+Status: implementation started; based on merged M84 `1f42870d40cac197052ff5b5b890584f7f6d7fef`. M85 (production security, PR #84) remains a separate milestone. M86 may be developed alongside audit preparation, but **both M85 and M86 must be accepted before launch approval**. No public deployment, mainnet activation, or relaxation of security invariants is authorized.
 
 ## Objective
 
@@ -46,3 +46,9 @@ No claim about passive/AMM superiority, Manifest global/reverse order competitiv
 - [ ] Exact-head existing CI and expanded empirical gate green; full release distributions archived.
 - [ ] Independent security review and M85 integration/launch dependency recorded.
 - [ ] Operator accepts performance evidence and authorizes merge; production activation remains separately authorized.
+
+## P0 implementation increment 1: bitmap hot path and receipt attribution
+
+Source inspection found `FrozenEpochView::decode` scanning 4,096 seats individually, even for a one-maker epoch. Each atomic claim decodes the epoch during verification, again before payout and again inside record_claim. Replace the per-seat loop with 64 little-endian u64 words and population counts; enforce the same roster boundary, zero tail, claimed count, exact account length and existing replay/remaining liability checks. No state layout/ABI change, no omitted check, no migration. Native differential tests compare against the former per-seat reference across every roster boundary and randomized masks, including distant out-of-roster bits and mismatched count. Existing funded claim/replay/rollback and SBF/ELF gates must pass unchanged. This is a source-identified optimization hypothesis, not a measured improvement until exact-head CI runs.
+
+The paired benchmark rollup adds per-stage/opcode transaction CU attribution from the exact finalized signed instruction data, including separately rejected withdrawal receipts. It includes all transaction overhead/CPIs, not exclusive syscall timing; later P0 profiling will isolate claim decode, proof hashes, PDA and SPL CPI. Full 20-trial distributions, matching Manifest, rent/packet parity and all M86 exit gates remain pending.

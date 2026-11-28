@@ -114,6 +114,31 @@ impl FrozenEpochHeader {
     }
 }
 
+// Count roster words and reject every set bit outside the roster, including
+// unused bits in its final word. Preserve the persisted seat bitmap exactly.
+fn checked_claim_popcount(bitmap: &[u8], maker_count: u32) -> Result<u32, FrozenEpochError> {
+    if bitmap.len() != CLAIM_BITMAP_BYTES || maker_count == 0 || maker_count > MAX_FROZEN_MAKERS {
+        return Err(FrozenEpochError::InvalidState);
+    }
+    let full_words = (maker_count / 64) as usize;
+    let tail_bits = maker_count % 64;
+    let mut count = 0u32;
+    for (index, chunk) in bitmap.chunks_exact(8).enumerate() {
+        let word = u64::from_le_bytes(chunk.try_into().expect("fixed bitmap word"));
+        if index < full_words {
+            count += word.count_ones();
+        } else if index == full_words && tail_bits != 0 {
+            if word >> tail_bits != 0 {
+                return Err(FrozenEpochError::InvalidState);
+            }
+            count += word.count_ones();
+        } else if word != 0 {
+            return Err(FrozenEpochError::InvalidState);
+        }
+    }
+    Ok(count)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FrozenEpochView {
     pub header: FrozenEpochHeader,
@@ -210,18 +235,8 @@ impl FrozenEpochView {
         if claimed_count == 0 && remaining != header.totals {
             return Err(FrozenEpochError::InvalidState);
         }
-        let mut popcount = 0u32;
-        for seat in 0..MAX_FROZEN_MAKERS {
-            let offset = CLAIM_BITMAP_OFFSET + (seat / 8) as usize;
-            let mask = 1u8 << (seat % 8);
-            if data[offset] & mask != 0 {
-                if seat >= header.maker_count {
-                    return Err(FrozenEpochError::InvalidState);
-                }
-                popcount += 1;
-            }
-        }
-        if popcount != claimed_count {
+        if checked_claim_popcount(&data[CLAIM_BITMAP_OFFSET..], header.maker_count)? != claimed_count
+        {
             return Err(FrozenEpochError::InvalidState);
         }
         Ok(Self {
@@ -401,6 +416,83 @@ mod tests {
             Err(FrozenEpochError::InvalidState)
         );
     }
+    // Independent slow oracle matching the former per-seat validator.
+    fn reference_popcount(bitmap: &[u8], maker_count: u32) -> Result<u32, FrozenEpochError> {
+        let mut count = 0u32;
+        for seat in 0..MAX_FROZEN_MAKERS {
+            if bitmap[(seat / 8) as usize] & (1u8 << (seat % 8)) != 0 {
+                if seat >= maker_count {
+                    return Err(FrozenEpochError::InvalidState);
+                }
+                count += 1;
+            }
+        }
+        Ok(count)
+    }
+
+    #[test]
+    fn word_bitmap_matches_reference_at_every_roster_boundary() {
+        for maker_count in 1..=MAX_FROZEN_MAKERS {
+            let mut bitmap = [0u8; CLAIM_BITMAP_BYTES];
+            bitmap[0] |= 1;
+            let last = maker_count - 1;
+            bitmap[(last / 8) as usize] |= 1u8 << (last % 8);
+            assert_eq!(
+                checked_claim_popcount(&bitmap, maker_count),
+                reference_popcount(&bitmap, maker_count)
+            );
+            if maker_count < MAX_FROZEN_MAKERS {
+                bitmap[(maker_count / 8) as usize] |= 1u8 << (maker_count % 8);
+                assert_eq!(
+                    checked_claim_popcount(&bitmap, maker_count),
+                    Err(FrozenEpochError::InvalidState)
+                );
+            }
+        }
+        assert_eq!(
+            checked_claim_popcount(&[255; CLAIM_BITMAP_BYTES], MAX_FROZEN_MAKERS),
+            Ok(MAX_FROZEN_MAKERS)
+        );
+        assert_eq!(
+            checked_claim_popcount(&[0; CLAIM_BITMAP_BYTES], 0),
+            Err(FrozenEpochError::InvalidState)
+        );
+    }
+
+    #[test]
+    fn word_bitmap_randomized_differential_and_count_mismatch() {
+        let mut random = 0x6a09_e667_f3bc_c909u64;
+        for maker_count in [1, 7, 8, 9, 63, 64, 65, 127, 128, 129, 4095, 4096] {
+            for _ in 0..32 {
+                let mut bitmap = [0u8; CLAIM_BITMAP_BYTES];
+                for seat in 0..maker_count {
+                    random ^= random << 13;
+                    random ^= random >> 7;
+                    random ^= random << 17;
+                    if random & 1 != 0 {
+                        bitmap[(seat / 8) as usize] |= 1u8 << (seat % 8);
+                    }
+                }
+                let expected = reference_popcount(&bitmap, maker_count).unwrap();
+                assert_eq!(checked_claim_popcount(&bitmap, maker_count), Ok(expected));
+                if maker_count < MAX_FROZEN_MAKERS {
+                    bitmap[CLAIM_BITMAP_BYTES - 1] |= 0x80;
+                    assert_eq!(
+                        checked_claim_popcount(&bitmap, maker_count),
+                        reference_popcount(&bitmap, maker_count)
+                    );
+                }
+            }
+        }
+        let mut data = [0u8; FROZEN_EPOCH_BYTES];
+        header(65).initialize(&mut data).unwrap();
+        data[CLAIM_BITMAP_OFFSET + 8] = 1;
+        assert_eq!(
+            FrozenEpochView::decode(&data),
+            Err(FrozenEpochError::InvalidState)
+        );
+    }
+
     #[test]
     fn malformed_totals_or_zero_authority_are_invalid() {
         let mut h = header(1);

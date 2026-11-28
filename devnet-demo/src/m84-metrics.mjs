@@ -24,7 +24,7 @@ export function auditExecutedReceipt(receipt,{signature,wire,programId,market,bs
   throw Error("Missing target program/market instruction");
  return {signature,slot:receipt.slot,computeUnits:receipt.meta.computeUnitsConsumed,
   packetBytes:wire.length,accountKeys:keys.length,instructionMetas:target[0].accountKeyIndexes.length,
-  feeLamports:receipt.meta.fee};
+  feeLamports:receipt.meta.fee,opcode:target[0].data[0]};
 }
 export function summarizeReceipts(receipts){
  if(!Array.isArray(receipts)||!receipts.length||new Set(receipts.map(r=>r.signature)).size!==receipts.length)
@@ -339,6 +339,7 @@ export function summarizePairedReport(report,options){
  const side=v=>{
   const markets=v.markets??[v];
   const entries=markets.map(x=>({market:x.market,priceAtoms:x.priceAtoms,metrics:x.metrics,
+   opcodeProfile:profileReceiptOpcodes(x.receipts,x.rejectedWithdrawal),
    preTradeFootprint:footprint(x.preTradeFootprint??x.states?.before?.footprint),
    finalFootprint:footprint(x.footprint),rejectedWithdrawal:x.rejectedWithdrawal??null}));
   const sum=(select)=>entries.reduce((n,x)=>n+select(x),0);
@@ -355,4 +356,20 @@ export function summarizePairedReport(report,options){
  return {name:row.name,makers:row.makers,genesis:report.genesis,hybridCommit:report.hybridCommit,
   manifestCommit:report.manifestCommit,toolchain:report.toolchain,hybridBuild:report.hybridBuild,manifestBuild:report.manifestBuild,
   hybrid:side(row.hybrid),manifest:side(row.manifest)};
+}
+
+// Transaction-level attribution from audited target opcode. Includes all
+// transaction overhead and CPIs; not exclusive instruction CU profiling.
+export function profileReceiptOpcodes(receipts,rejectedWithdrawal){
+ const groups=new Map();
+ for(const [receipt,failed] of [...receipts.map(r=>[r,false]),...(rejectedWithdrawal?[[rejectedWithdrawal,true]]:[])]){
+  if(!validInt(receipt.opcode)||receipt.opcode>255||!validInt(receipt.computeUnits)||receipt.computeUnits===0)
+   throw Error("Missing exact receipt opcode profile");
+  const stage=failed?"rejected-withdrawal":receipt.stage;
+  const key=stage+":"+receipt.opcode;
+  const entry=groups.get(key)??{stage,opcode:receipt.opcode,count:0,totalCU:0,minCU:receipt.computeUnits,maxCU:0};
+  entry.count++;entry.totalCU+=receipt.computeUnits;entry.minCU=Math.min(entry.minCU,receipt.computeUnits);
+  entry.maxCU=Math.max(entry.maxCU,receipt.computeUnits);groups.set(key,entry);
+ }
+ return [...groups.values()];
 }
