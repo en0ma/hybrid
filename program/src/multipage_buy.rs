@@ -216,13 +216,10 @@ pub(super) fn process_multipage_buy_bounded(
     )?;
     let fills = &plan.fills[..usize::from(plan.fill_count)];
     for account in maker_accounts {
-        let state = hybrid_state::MakerBalance::decode_from(&account.try_borrow_data()?)
-            .map_err(|_| ProgramError::InvalidAccountData)?;
-        makers.push(load_maker_balance_for_owner(
+        makers.push(load_maker_balance_checked(
             program_id,
             market_account,
             account,
-            state.owner,
         )?);
     }
     for fill in fills {

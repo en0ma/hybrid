@@ -630,6 +630,34 @@ fn load_maker_balance_for_owner(
     Ok(state)
 }
 
+// Discover an owner only from decoded program-owned state. The canonical
+// market/owner PDA is still independently derived and checked; this does
+// not trust the stored bump or accept arbitrary program-owned accounts.
+fn load_maker_balance_checked(
+    program_id: &Pubkey,
+    market: &AccountInfo,
+    balance: &AccountInfo,
+) -> Result<hybrid_state::MakerBalance, ProgramError> {
+    if balance.owner != program_id {
+        return Err(ProgramError::IncorrectProgramId);
+    }
+    let data = balance.try_borrow_data()?;
+    let state = hybrid_state::MakerBalance::decode_from(&data)
+        .map_err(|_| ProgramError::InvalidAccountData)?;
+    if state.market != market.key.to_bytes() {
+        return Err(ProgramError::InvalidAccountData);
+    }
+    let owner_key = Pubkey::new_from_array(state.owner);
+    let (expected, _) = Pubkey::find_program_address(
+        &[b"maker-balance", market.key.as_ref(), owner_key.as_ref()],
+        program_id,
+    );
+    if *balance.key != expected {
+        return Err(ProgramError::InvalidSeeds);
+    }
+    Ok(state)
+}
+
 fn store_maker_balance(
     account: &AccountInfo,
     balance: &hybrid_state::MakerBalance,

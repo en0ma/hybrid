@@ -25,9 +25,17 @@ fn append_compacted_ask_pages(
         let start = index * ASKS_PER_PAGE;
         let end = entries.len().min(start + ASKS_PER_PAGE);
         if start < end {
-            for &(entry, owner) in &entries[start..end] {
-                crate::insert_owned_ask(page, owners, entry, owner)?;
+            // The input chain was validated, and fills only remove orders
+            // or decrease quantities. Preserve the surviving sorted order
+            // and parallel owners directly; the caller revalidates the
+            // complete rebuilt chain before persisting any account.
+            let live = &entries[start..end];
+            for (slot, &(entry, owner)) in live.iter().enumerate() {
+                page.entries[slot] = entry;
+                owners.owners[slot] = owner;
             }
+            page.len = live.len() as u16;
+            owners.len = page.len;
         }
     }
     Ok(())
@@ -149,6 +157,49 @@ mod tests {
         )
         .unwrap();
         (page, owners)
+    }
+
+    #[test]
+    fn direct_repack_matches_sorted_insertion_reference() {
+        for count in 0..=2 * ASKS_PER_PAGE {
+            let entries: Vec<_> = (0..count)
+                .map(|i| {
+                    (
+                        AskEntry {
+                            price_x64: Q64,
+                            sqrt_price_x64: Q64,
+                            base_qty: i as u64 + 1,
+                            sequence: i as u64 + 1,
+                        },
+                        [(i % 255 + 1) as u8; 32],
+                    )
+                })
+                .collect();
+            let page_count = count.max(1).div_ceil(ASKS_PER_PAGE);
+            let mut actual = Vec::new();
+            let mut actual_owners = Vec::new();
+            append_compacted_ask_pages(&entries, page_count, &mut actual, &mut actual_owners)
+                .unwrap();
+            for index in 0..page_count {
+                let mut expected = AskPage::default();
+                let mut expected_owners = AskOwnerPage::default();
+                let links = crate::PageLinks::new(
+                    index as u32,
+                    index.checked_sub(1).map(|i| i as u32),
+                    (index + 1 < page_count).then_some((index + 1) as u32),
+                );
+                expected.set_links(links);
+                expected_owners.set_links(links);
+                let start = index * ASKS_PER_PAGE;
+                let end = entries.len().min(start + ASKS_PER_PAGE);
+                for &(entry, owner) in &entries[start..end] {
+                    crate::insert_owned_ask(&mut expected, &mut expected_owners, entry, owner)
+                        .unwrap();
+                }
+                assert_eq!(actual[index], expected);
+                assert_eq!(actual_owners[index], expected_owners);
+            }
+        }
     }
 
     #[test]
