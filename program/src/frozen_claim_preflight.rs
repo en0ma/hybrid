@@ -221,9 +221,8 @@ mod tests {
                 1 => u64::MAX,
                 _ => u64::from(seed).wrapping_mul(0x9e37_79b9_7f4a_7c15),
             };
-            let amounts: [u64; 6] = core::array::from_fn(|i| {
-                weight.rotate_left((i * 11) as u32) ^ (i as u64)
-            });
+            let amounts: [u64; 6] =
+                core::array::from_fn(|i| weight.rotate_left((i * 11) as u32) ^ (i as u64));
             let seat_bytes = seat.to_le_bytes();
             let maker_bytes = maker.to_bytes();
             let weight_bytes = weight.to_le_bytes();
