@@ -122,19 +122,24 @@ fn checked_claim_popcount(bitmap: &[u8], maker_count: u32) -> Result<u32, Frozen
     }
     let full_words = (maker_count / 64) as usize;
     let tail_bits = maker_count % 64;
+    let (live, mut unused) = bitmap.as_chunks::<8>().0.split_at(full_words);
     let mut count = 0u32;
-    for (index, chunk) in bitmap.as_chunks::<8>().0.iter().enumerate() {
-        let word = u64::from_le_bytes(*chunk);
-        if index < full_words {
-            count += word.count_ones();
-        } else if index == full_words && tail_bits != 0 {
-            if word >> tail_bits != 0 {
-                return Err(FrozenEpochError::InvalidState);
-            }
-            count += word.count_ones();
-        } else if word != 0 {
+    for chunk in live {
+        count += u64::from_le_bytes(*chunk).count_ones();
+    }
+    if tail_bits != 0 {
+        let (tail, rest) = unused.split_first().ok_or(FrozenEpochError::InvalidState)?;
+        let word = u64::from_le_bytes(*tail);
+        if word >> tail_bits != 0 {
             return Err(FrozenEpochError::InvalidState);
         }
+        count += word.count_ones();
+        unused = rest;
+    }
+    // Every unused word must still be zero. Avoid roster-boundary branches
+    // on each word and popcount only the live portion of the roster.
+    if unused.iter().any(|word| *word != [0; 8]) {
+        return Err(FrozenEpochError::InvalidState);
     }
     Ok(count)
 }
@@ -455,6 +460,31 @@ mod tests {
         );
         assert_eq!(
             checked_claim_popcount(&[0; CLAIM_BITMAP_BYTES], 0),
+            Err(FrozenEpochError::InvalidState)
+        );
+    }
+
+    #[test]
+    fn every_unused_bitmap_bit_is_rejected() {
+        for maker_count in [1, 7, 8, 9, 63, 64, 65, 127, 128, 129, 4095] {
+            let mut bitmap = [0u8; CLAIM_BITMAP_BYTES];
+            for seat in maker_count..MAX_FROZEN_MAKERS {
+                let byte = (seat / 8) as usize;
+                bitmap[byte] = 1u8 << (seat % 8);
+                assert_eq!(
+                    checked_claim_popcount(&bitmap, maker_count),
+                    Err(FrozenEpochError::InvalidState)
+                );
+                bitmap[byte] = 0;
+            }
+            assert_eq!(checked_claim_popcount(&bitmap, maker_count), Ok(0));
+        }
+        assert_eq!(
+            checked_claim_popcount(&[0; CLAIM_BITMAP_BYTES - 1], 1),
+            Err(FrozenEpochError::InvalidState)
+        );
+        assert_eq!(
+            checked_claim_popcount(&[0; CLAIM_BITMAP_BYTES], MAX_FROZEN_MAKERS + 1),
             Err(FrozenEpochError::InvalidState)
         );
     }
