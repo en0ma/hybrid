@@ -39,6 +39,10 @@ pub mod client_submission;
 pub mod client_trader;
 #[cfg(not(target_os = "solana"))]
 pub mod client_transport;
+// Staged maintenance helper; no public instruction dispatch until every
+// book consumer supports compact capacity and SBF rollback is verified.
+#[allow(dead_code)]
+mod compact_book_resize;
 mod frozen_claim_payout;
 mod frozen_claim_preflight;
 mod lazy_ask_execute;
