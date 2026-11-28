@@ -63,22 +63,23 @@ pub struct FrozenEpochHeader {
 }
 
 impl FrozenEpochHeader {
+    #[inline(never)]
     pub fn validate(&self) -> Result<(), FrozenEpochError> {
         if self.side > 1
             || self.maker_count == 0
             || self.maker_count > MAX_FROZEN_MAKERS
             || self.tick_sqrt_price_x64 == 0
             || [
-                self.market,
-                self.authority,
-                self.program,
-                self.genesis,
-                self.commitment,
-                self.claim_root,
-                self.base_vault,
-                self.quote_vault,
+                &self.market,
+                &self.authority,
+                &self.program,
+                &self.genesis,
+                &self.commitment,
+                &self.claim_root,
+                &self.base_vault,
+                &self.quote_vault,
             ]
-            .contains(&[0; 32])
+            .contains(&&[0; 32])
             || self.base_vault == self.quote_vault
         {
             return Err(FrozenEpochError::InvalidState);
@@ -100,12 +101,13 @@ impl FrozenEpochHeader {
         self.initialize_version(data, FROZEN_EPOCH_VERSION)
     }
 
-    /// Candidate compact codec. Existing sealers continue to emit V1 until
-    /// all on-chain and SDK consumers support the new account size/version.
+    /// Initialize canonical roster-sized V2 storage without changing the
+    /// commitment or claim proof domain.
     pub fn initialize_compact(&self, data: &mut [u8]) -> Result<(), FrozenEpochError> {
         self.initialize_version(data, FROZEN_EPOCH_COMPACT_VERSION)
     }
 
+    #[inline(never)]
     fn initialize_version(&self, data: &mut [u8], version: u8) -> Result<(), FrozenEpochError> {
         if data.len() != epoch_bytes(version, self.maker_count)? {
             return Err(FrozenEpochError::BufferSize);
@@ -114,7 +116,12 @@ impl FrozenEpochHeader {
         if data.iter().any(|byte| *byte != 0) {
             return Err(FrozenEpochError::InvalidState);
         }
-        data.fill(0);
+        // All bytes were verified zero above. Use a fixed-size prefix
+        // to share the same field stores for both layouts without repeated
+        // dynamic slice-bound checks; leave the verified-zero bitmap alone.
+        let data: &mut [u8; CLAIM_BITMAP_OFFSET] = data[..CLAIM_BITMAP_OFFSET]
+            .try_into()
+            .map_err(|_| FrozenEpochError::BufferSize)?;
         data[0..8].copy_from_slice(&FROZEN_EPOCH_MAGIC);
         data[8] = version;
         data[9] = self.bump;
@@ -184,10 +191,16 @@ pub struct FrozenEpochView {
 impl FrozenEpochView {
     /// Reject corrupt reserved bytes, uninitialized storage, claims outside
     /// the immutable maker roster and bitmap/count mismatches.
+    #[inline(never)]
     pub fn decode(data: &[u8]) -> Result<Self, FrozenEpochError> {
-        if data.len() < CLAIM_BITMAP_OFFSET || data.len() > FROZEN_EPOCH_BYTES {
+        let account_len = data.len();
+        if account_len < CLAIM_BITMAP_OFFSET || account_len > FROZEN_EPOCH_BYTES {
             return Err(FrozenEpochError::BufferSize);
         }
+        let (prefix, bitmap) = data.split_at(CLAIM_BITMAP_OFFSET);
+        let data: &[u8; CLAIM_BITMAP_OFFSET] = prefix
+            .try_into()
+            .map_err(|_| FrozenEpochError::BufferSize)?;
         if data[0..8] != FROZEN_EPOCH_MAGIC
             || data[10] != FROZEN_STATUS_SEALED
             || data[12..16] != [0; 4]
@@ -199,7 +212,7 @@ impl FrozenEpochView {
                 .try_into()
                 .map_err(|_| FrozenEpochError::InvalidState)?,
         );
-        if data.len() != epoch_bytes(data[8], maker_count)? {
+        if account_len != epoch_bytes(data[8], maker_count)? {
             return Err(FrozenEpochError::BufferSize);
         }
         let header = FrozenEpochHeader {
@@ -271,7 +284,7 @@ impl FrozenEpochView {
         if claimed_count == 0 && remaining != header.totals {
             return Err(FrozenEpochError::InvalidState);
         }
-        let popcount = checked_claim_popcount(&data[CLAIM_BITMAP_OFFSET..], header.maker_count)?;
+        let popcount = checked_claim_popcount(bitmap, header.maker_count)?;
         if popcount != claimed_count {
             return Err(FrozenEpochError::InvalidState);
         }
