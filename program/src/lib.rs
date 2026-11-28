@@ -947,7 +947,7 @@ fn process_active_order(
     process_active_order_impl(program_id, accounts, data, false)
 }
 
-// Internal placement-only candidate, deliberately not dispatched.
+// Internal compact placement/cancellation candidate, deliberately not dispatched.
 #[allow(dead_code)]
 fn process_active_order_compact(
     program_id: &Pubkey,
@@ -965,10 +965,11 @@ fn process_active_order_impl(
     compact: bool,
 ) -> ProgramResult {
     let accounts = if compact {
-        if all_accounts.len() != 7 || data.first() != Some(&6) {
-            return Err(ProgramError::InvalidInstructionData);
+        match data.first() {
+            Some(6) if all_accounts.len() == 7 => &all_accounts[..5],
+            Some(7) if all_accounts.len() == 5 => all_accounts,
+            _ => return Err(ProgramError::InvalidInstructionData),
         }
-        &all_accounts[..5]
     } else {
         all_accounts
     };
@@ -1030,6 +1031,16 @@ fn process_active_order_impl(
         validate_owner_page_bytes(&owner_data, &page)?;
     }
     drop(owner_data);
+    if compact {
+        for (i, account) in accounts.iter().enumerate() {
+            if accounts[i + 1..].iter().any(|other| account.key == other.key) {
+                return Err(ProgramError::InvalidAccountData);
+            }
+        }
+        compact_book_resize::authenticate_head(
+            program_id, &accounts[0], &accounts[1], &accounts[2], 0,
+        )?;
+    }
 
     if market.ask_count as usize != page.len() {
         return Err(ProgramError::InvalidAccountData);
@@ -1232,7 +1243,7 @@ fn process_active_bid_order(
     process_active_bid_order_impl(program_id, accounts, data, false)
 }
 
-// Internal placement-only candidate, deliberately not dispatched.
+// Internal compact placement/cancellation candidate, deliberately not dispatched.
 #[allow(dead_code)]
 fn process_active_bid_order_compact(
     program_id: &Pubkey,
@@ -1250,10 +1261,11 @@ fn process_active_bid_order_impl(
     compact: bool,
 ) -> ProgramResult {
     let accounts = if compact {
-        if all_accounts.len() != 7 || data.first() != Some(&8) {
-            return Err(ProgramError::InvalidInstructionData);
+        match data.first() {
+            Some(8) if all_accounts.len() == 7 => &all_accounts[..5],
+            Some(9) if all_accounts.len() == 5 => all_accounts,
+            _ => return Err(ProgramError::InvalidInstructionData),
         }
-        &all_accounts[..5]
     } else {
         all_accounts
     };
@@ -1319,6 +1331,16 @@ fn process_active_bid_order_impl(
         validate_bid_owner_page_bytes(&owner_data, &page)?;
     }
     drop(owner_data);
+    if compact {
+        for (i, account) in accounts.iter().enumerate() {
+            if accounts[i + 1..].iter().any(|other| account.key == other.key) {
+                return Err(ProgramError::InvalidAccountData);
+            }
+        }
+        compact_book_resize::authenticate_head(
+            program_id, &accounts[0], &accounts[1], &accounts[2], 1,
+        )?;
+    }
 
     if bid_count as usize != page.len() {
         return Err(ProgramError::InvalidAccountData);
