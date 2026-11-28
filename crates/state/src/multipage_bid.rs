@@ -76,6 +76,9 @@ pub fn compact_linked_bid_fills(
     }
 
     entries.clear();
+    if pages.len() == 1 {
+        return compact_single_bid_page(&mut pages[0], &mut sidecars[0], fills);
+    }
     entries.reserve_exact(pages.iter().map(BidPage::len).sum());
     for (page, sidecar) in pages.iter().zip(sidecars.iter()) {
         entries.extend(
@@ -127,6 +130,62 @@ pub fn compact_linked_bid_fills(
     Ok(initial_len - entries.len())
 }
 
+// Caller has checked the input chain and parallel owner sidecar. Preserve the
+// same output as the general repack, including canonical links and zero tails.
+#[inline(never)]
+fn compact_single_bid_page(
+    page: &mut BidPage,
+    owners: &mut BidOwnerPage,
+    fills: &[hybrid_engine::ActiveBidFill],
+) -> Result<usize, StateError> {
+    let initial_len = page.len();
+    let mut previous = None;
+    for fill in fills {
+        let index = usize::from(fill.bid_index);
+        if fill.base_qty == 0
+            || fill.quote_qty == 0
+            || index >= initial_len
+            || previous.is_some_and(|prior| index <= prior)
+            || page.entries[index].base_qty < fill.base_qty
+        {
+            return Err(StateError::Corrupt);
+        }
+        previous = Some(index);
+    }
+
+    let mut write = 0;
+    let mut next_fill = 0;
+    for read in 0..initial_len {
+        let mut entry = page.entries[read];
+        if let Some(fill) = fills.get(next_fill) {
+            if usize::from(fill.bid_index) == read {
+                entry.base_qty -= fill.base_qty;
+                next_fill += 1;
+            }
+        }
+        if entry.base_qty != 0 {
+            page.entries[write] = entry;
+            owners.owners[write] = owners.owners[read];
+            write += 1;
+        }
+    }
+    page.entries[write..].fill(BidEntry::EMPTY);
+    owners.owners[write..].fill([0; 32]);
+    page.len = write as u16;
+    owners.len = page.len;
+    let links = crate::PageLinks::new(0, None, None);
+    page.set_links(links);
+    owners.set_links(links);
+    page.validate_order()?;
+    if owners.len() != page.len()
+        || owners.links() != page.links()
+        || owners.as_slice().contains(&[0; 32])
+    {
+        return Err(StateError::Corrupt);
+    }
+    Ok(initial_len - write)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -159,6 +218,103 @@ mod tests {
         )
         .unwrap();
         (page, owners)
+    }
+
+    #[test]
+    fn single_page_compaction_matches_reverse_removal_reference() {
+        for count in 1..=BIDS_PER_PAGE {
+            let mut original = BidPage::default();
+            let mut original_owners = BidOwnerPage::default();
+            let links = crate::PageLinks::new(0, None, None);
+            original.set_links(links);
+            original_owners.set_links(links);
+            for i in 0..count {
+                crate::insert_owned_bid(
+                    &mut original,
+                    &mut original_owners,
+                    BidEntry {
+                        price_x64: Q64,
+                        sqrt_price_x64: Q64,
+                        base_qty: 10,
+                        sequence: i as u64 + 1,
+                    },
+                    [i as u8 + 1; 32],
+                )
+                .unwrap();
+            }
+            for first in 0..count {
+                for last in first..count {
+                    let mut fills = vec![hybrid_engine::ActiveBidFill {
+                        bid_index: first as u16,
+                        base_qty: 10,
+                        quote_qty: 10,
+                    }];
+                    if last != first {
+                        fills.push(hybrid_engine::ActiveBidFill {
+                            bid_index: last as u16,
+                            base_qty: 4,
+                            quote_qty: 4,
+                        });
+                    }
+                    let mut expected: Vec<_> = original
+                        .as_slice()
+                        .iter()
+                        .copied()
+                        .zip(original_owners.as_slice().iter().copied())
+                        .collect();
+                    for fill in fills.iter().rev() {
+                        let index = usize::from(fill.bid_index);
+                        expected[index].0.base_qty -= fill.base_qty;
+                        if expected[index].0.base_qty == 0 {
+                            expected.remove(index);
+                        }
+                    }
+                    let mut pages = vec![original];
+                    let mut owners = vec![original_owners];
+                    let mut scratch = Vec::new();
+                    let removed =
+                        compact_linked_bid_fills(&mut pages, &mut owners, &fills, &mut scratch)
+                            .unwrap();
+                    let actual: Vec<_> = pages[0]
+                        .as_slice()
+                        .iter()
+                        .copied()
+                        .zip(owners[0].as_slice().iter().copied())
+                        .collect();
+                    assert_eq!(actual, expected);
+                    assert_eq!(removed, count - expected.len());
+                    assert!(scratch.is_empty());
+                    assert_eq!(pages[0].links(), links);
+                    assert_eq!(owners[0].links(), links);
+                    assert!(pages[0].entries[expected.len()..]
+                        .iter()
+                        .all(|entry| *entry == BidEntry::EMPTY));
+                    assert!(owners[0].owners[expected.len()..]
+                        .iter()
+                        .all(|owner| *owner == [0; 32]));
+                }
+            }
+            let mut pages = vec![original];
+            let mut owners = vec![original_owners];
+            let invalid = [
+                hybrid_engine::ActiveBidFill {
+                    bid_index: 0,
+                    base_qty: 1,
+                    quote_qty: 1,
+                },
+                hybrid_engine::ActiveBidFill {
+                    bid_index: 0,
+                    base_qty: 1,
+                    quote_qty: 1,
+                },
+            ];
+            assert_eq!(
+                compact_linked_bid_fills(&mut pages, &mut owners, &invalid, &mut Vec::new()),
+                Err(StateError::Corrupt)
+            );
+            assert_eq!(pages, vec![original]);
+            assert_eq!(owners, vec![original_owners]);
+        }
     }
 
     #[test]
