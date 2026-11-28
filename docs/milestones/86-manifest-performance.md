@@ -27,6 +27,49 @@ Stress negative-attempt CU: Hybrid 30,802; Manifest 7,162; same failed transacti
 3. End-to-end successful lifecycle CU, packet bytes, total network fees and final allocated state lamports must each be no worse than Manifest for equivalent measured work. For stress, total incurred CU includes the actual failed withdrawal transactions, and failed transaction CU must not exceed Manifest. Include creation costs with equivalent signed setup (M84 seeded Hybrid setup is not comparable). If a trade-off or semantic mismatch makes a gate infeasible, retain the failing result and seek explicit operator decision; do not declare victory by changing the gate. No reduction in payout accessibility, fill quality or available inventory.
 4. Preserve or improve custody floors, strict receipt identity/finality, exact error rejection, checked arithmetic, proof domain separation, single-claim/replay rejection, cancellation/replace behavior, cross-market isolation, bounded resource use and existing security tests. Require independently reviewed changes, no unresolved review findings, exact-head all CI green and a dedicated security review receipt. No production launch on the strength of a benchmark alone.
 
+## Mandatory feature-preservation acceptance gate (operator clarification)
+
+M86 optimizes implementation, not away Hybrid's differentiating features.
+No launch, merge acceptance, or claim of competitive victory may depend on
+removing compressed passive liquidity, hybrid active/passive matching,
+pro-rata allocation, authenticated lazy epochs and Merkle claim/payout,
+cross-market inventory, maker order lifecycle, or custody/replay/solvency
+guarantees. All existing supported paths must remain usable, with
+documented ABI compatibility and regression evidence. Any direct credit
+path is additive, not a replacement for lazy or hybrid settlement.
+
+Require three separately reported, exact-head funded evidence categories:
+
+- **Comparable active order-book workloads:** all five original M84
+  scenarios with complete economic, external-wallet, fee, signed setup
+  and failure/recovery equivalence. Retain original lazy/active results;
+  label direct-credit and batched variants separately. Only a valid
+  equivalent path may qualify under the existing 100-observation gate.
+- **Lazy/pro-rata differentiated workloads:** same-tick ASK/BID partial
+  and full allocations, multi-price and linked-page execution, multiple
+  pending epochs, out-of-order claims, replay rejection, failed payout
+  rollback, and final external wallet/custody/reserve reconciliation.
+  Include small and large supported rosters, actual account/packet/CU/
+  fee/rent costs, and compare against Hybrid's pinned pre-optimization
+  feature baseline with no dropped scenarios. Report failures.
+- **Compressed passive and hybrid differentiated workloads:** signed
+  pool/position open, passive swaps, mixed active/passive execution
+  through existing supported paths, boundary crossing, settlement and
+  withdrawal, insufficient collateral/price-limit failures, aggregate
+  vault coverage and final balances. Keep exact economic semantics and
+  show actual complete lifecycle costs. Use a separate feature baseline
+  and report unsupported comparable Manifest semantics explicitly; do
+  not claim a Manifest feature win from incomparable workloads.
+
+Define and pin the differentiated benchmark contracts before running;
+require exact-head reproducible evidence and independent security review
+of any new routing or settlement method. No feature may be silently
+disabled, no lazy feature cost hidden, no reduced-scope comparison and no
+changed competitive threshold. If a differentiated feature regresses,
+retain the result and require explicit operator disposition before
+acceptance. These gates supplement, not replace, the existing five-case
+competitive acceptance and M85 launch dependency.
+
 ## Implementation phases
 
 - [ ] **P0 — Profile and reproduce.** Freeze M84 baseline; instrument instruction-level CU attribution in SBF (claim proof/hash verification, PDA derivation, deserialization/serialization, SPL CPI, rent/initialization), measure worst-case account fanout, publish reproducible profiling and optimization budget.
@@ -296,3 +339,15 @@ fee-equivalent direct diagnostic is independently reconciled. Next:
 SDK/runner direct mode, exact signed funded receipt evidence for one and
 eight makers, then batch payouts and targeted profile of remaining
 PDA/SPL overhead. No local compile or test result.
+
+## Increment 36: feature preservation and direct credit CI formatting
+
+Operator clarified that optimization must not remove differentiating
+features. Added mandatory feature-preservation acceptance above;
+direct credit remains additive and its own diagnostic. 0533396 passed
+funded existing lifecycle, empirical smoke, SDK, provenance, frontend
+and documentation; Codex exact-head clean, zero unresolved threads.
+Main Verification and PR Gate rejected formatting; apply exact rustfmt
+diffs from job 141133837886, with no logic change. Existing empirical
+smoke does not exercise opcode 48. Direct funded evidence and feature
+benchmark contracts/tests remain outstanding.

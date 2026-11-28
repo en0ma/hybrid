@@ -14,12 +14,10 @@ const MAX_MAKERS: usize = 16;
 /// token program, then one writable maker balance per resting order.
 /// No epoch, payer or system program is necessary.
 #[inline(never)]
-pub(super) fn execute(
-    program_id: &Pubkey,
-    accounts: &[AccountInfo],
-    data: &[u8],
-) -> ProgramResult {
-    if data.len() != 17 || data[0] != 48 || accounts.len() < FIXED + 2
+pub(super) fn execute(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> ProgramResult {
+    if data.len() != 17
+        || data[0] != 48
+        || accounts.len() < FIXED + 2
         || accounts.len() > FIXED + 1 + MAX_MAKERS
     {
         return Err(ProgramError::InvalidInstructionData);
@@ -36,7 +34,9 @@ pub(super) fn execute(
     if *token_program.key != TOKEN_PROGRAM_ID {
         return Err(ProgramError::IncorrectProgramId);
     }
-    if fixed[..5].iter().any(|a| a.owner != program_id || !a.is_writable)
+    if fixed[..5]
+        .iter()
+        .any(|a| a.owner != program_id || !a.is_writable)
         || fixed[6..10].iter().any(|a| !a.is_writable)
         || balances.iter().any(|a| !a.is_writable)
     {
@@ -48,10 +48,14 @@ pub(super) fn execute(
         }
     }
     let base_fill = u64::from_le_bytes(
-        data[1..9].try_into().map_err(|_| ProgramError::InvalidInstructionData)?,
+        data[1..9]
+            .try_into()
+            .map_err(|_| ProgramError::InvalidInstructionData)?,
     );
     let max_quote = u64::from_le_bytes(
-        data[9..17].try_into().map_err(|_| ProgramError::InvalidInstructionData)?,
+        data[9..17]
+            .try_into()
+            .map_err(|_| ProgramError::InvalidInstructionData)?,
     );
     if base_fill == 0 || max_quote == 0 {
         return Err(ProgramError::InvalidInstructionData);
@@ -63,14 +67,18 @@ pub(super) fn execute(
     }
     let index = 0u32.to_le_bytes();
     let expected = Pubkey::find_program_address(
-        &[b"ask-page", market_account.key.as_ref(), &index], program_id,
-    ).0;
+        &[b"ask-page", market_account.key.as_ref(), &index],
+        program_id,
+    )
+    .0;
     if *ask_account.key != expected || market.reserved2 != owner_account.key.to_bytes() {
         return Err(ProgramError::InvalidSeeds);
     }
     let mut asks = load_active_ask_page(ask_account)?;
     let mut owners = load_owner_page_box(owner_account)?;
-    owners.validate_parallel(&asks).map_err(|_| ProgramError::InvalidAccountData)?;
+    owners
+        .validate_parallel(&asks)
+        .map_err(|_| ProgramError::InvalidAccountData)?;
     if asks.links() != hybrid_state::PageLinks::new(0, None, None)
         || asks.len() != market.ask_count as usize
         || asks.len() != balances.len()
@@ -84,7 +92,8 @@ pub(super) fn execute(
         .map_err(|_| ProgramError::InvalidAccountData)?;
     let mut weights = Vec::with_capacity(asks.len());
     for (i, row) in asks.as_slice().iter().enumerate() {
-        if row.price_x64 != first.price_x64 || row.sqrt_price_x64 != first.sqrt_price_x64
+        if row.price_x64 != first.price_x64
+            || row.sqrt_price_x64 != first.sqrt_price_x64
             || owners.as_slice()[..i].contains(&owners.as_slice()[i])
         {
             return Err(ProgramError::InvalidAccountData);
@@ -97,7 +106,9 @@ pub(super) fn execute(
         return Err(ProgramError::InvalidInstructionData);
     }
     let fee = ((u128::from(proceeds) * u128::from(PASSIVE_FEE_BPS)) / 10_000) as u64;
-    let quote_in = proceeds.checked_add(fee).ok_or(ProgramError::InvalidInstructionData)?;
+    let quote_in = proceeds
+        .checked_add(fee)
+        .ok_or(ProgramError::InvalidInstructionData)?;
     if quote_in > max_quote {
         return Err(ProgramError::InsufficientFunds);
     }
@@ -110,12 +121,16 @@ pub(super) fn execute(
             return Err(ProgramError::InvalidInstructionData);
         }
         let mut balance = load_maker_balance_for_owner(
-            program_id, market_account, &balances[i], owners.as_slice()[i],
+            program_id,
+            market_account,
+            &balances[i],
+            owners.as_slice()[i],
         )?;
         if balance.locked_base < weights[i] {
             return Err(ProgramError::InsufficientFunds);
         }
-        balance.settle_ask(allocation.base_fill, allocation.quote_proceeds)
+        balance
+            .settle_ask(allocation.base_fill, allocation.quote_proceeds)
             .map_err(|_| ProgramError::InvalidAccountData)?;
         updated.push(balance);
         fills.push(allocation.base_fill);
@@ -123,58 +138,96 @@ pub(super) fn execute(
     let mut custody = load_custody(program_id, market_account, custody_account)?;
     let mut reserve = lazy_reserve::load_lazy_reserve(program_id, market_account, reserve_account)?;
     let bump = [lazy_bid_execute::validate_bid_custody_token_accounts(
-        program_id, market_account, &custody, taker, taker_base, taker_quote,
-        base_vault, quote_vault, base_mint, quote_mint, vault_authority,
+        program_id,
+        market_account,
+        &custody,
+        taker,
+        taker_base,
+        taker_quote,
+        base_vault,
+        quote_vault,
+        base_mint,
+        quote_mint,
+        vault_authority,
     )?];
     let base = lazy_bid_execute::token_amount(base_vault)?;
     let quote = lazy_bid_execute::token_amount(quote_vault)?;
-    let old_floor = reserve.vault_floor(custody.total_base, custody.total_quote)
+    let old_floor = reserve
+        .vault_floor(custody.total_base, custody.total_quote)
         .map_err(|_| ProgramError::InvalidAccountData)?;
     if base < old_floor.0 || quote < old_floor.1 {
         return Err(ProgramError::InsufficientFunds);
     }
-    custody.total_base = custody.total_base.checked_sub(base_fill)
+    custody.total_base = custody
+        .total_base
+        .checked_sub(base_fill)
         .ok_or(ProgramError::InsufficientFunds)?;
-    custody.total_quote = custody.total_quote.checked_add(proceeds)
+    custody.total_quote = custody
+        .total_quote
+        .checked_add(proceeds)
         .ok_or(ProgramError::InvalidAccountData)?;
     // No pending debit/credit or epoch ID changes: the maker ledger is
     // already credited. Preserve all historical lazy liabilities exactly.
-    reserve.quote_fees = reserve.quote_fees.checked_add(fee)
+    reserve.quote_fees = reserve
+        .quote_fees
+        .checked_add(fee)
         .ok_or(ProgramError::InvalidAccountData)?;
-    let next_floor = reserve.vault_floor(custody.total_base, custody.total_quote)
+    let next_floor = reserve
+        .vault_floor(custody.total_base, custody.total_quote)
         .map_err(|_| ProgramError::InvalidAccountData)?;
-    if base.checked_sub(base_fill).ok_or(ProgramError::InsufficientFunds)? < next_floor.0
-        || quote.checked_add(quote_in).ok_or(ProgramError::InvalidAccountData)? < next_floor.1
+    if base
+        .checked_sub(base_fill)
+        .ok_or(ProgramError::InsufficientFunds)?
+        < next_floor.0
+        || quote
+            .checked_add(quote_in)
+            .ok_or(ProgramError::InvalidAccountData)?
+            < next_floor.1
     {
         return Err(ProgramError::InsufficientFunds);
     }
     let removed = hybrid_state::apply_lazy_ask_fills(&mut asks, &mut owners, &fills)
         .map_err(|_| ProgramError::InvalidAccountData)?;
-    market.ask_count = market.ask_count.checked_sub(removed as u32)
+    market.ask_count = market
+        .ask_count
+        .checked_sub(removed as u32)
         .ok_or(ProgramError::InvalidAccountData)?;
 
     // Every check above precedes the two token CPIs. A failure in either
     // CPI or any subsequent store rolls back the whole instruction.
     transfer_checked(
-        taker_quote, quote_mint, quote_vault, taker, token_program,
-        (quote_in, custody.quote_decimals), None,
+        taker_quote,
+        quote_mint,
+        quote_vault,
+        taker,
+        token_program,
+        (quote_in, custody.quote_decimals),
+        None,
     )?;
     let seeds: &[&[u8]] = &[b"vault-authority", market_account.key.as_ref(), &bump];
     transfer_checked(
-        base_vault, base_mint, taker_base, vault_authority, token_program,
-        (base_fill, custody.base_decimals), Some(seeds),
+        base_vault,
+        base_mint,
+        taker_base,
+        vault_authority,
+        token_program,
+        (base_fill, custody.base_decimals),
+        Some(seeds),
     )?;
-    market.encode_into(&mut market_account.try_borrow_mut_data()?)
+    market
+        .encode_into(&mut market_account.try_borrow_mut_data()?)
         .map_err(|_| ProgramError::InvalidAccountData)?;
     asks.encode_into(&mut ask_account.try_borrow_mut_data()?)
         .map_err(|_| ProgramError::InvalidAccountData)?;
-    owners.encode_into(&mut owner_account.try_borrow_mut_data()?)
+    owners
+        .encode_into(&mut owner_account.try_borrow_mut_data()?)
         .map_err(|_| ProgramError::InvalidAccountData)?;
     for (account, balance) in balances.iter().zip(&updated) {
         store_maker_balance(account, balance)?;
     }
     store_custody(custody_account, &custody)?;
-    reserve.encode(&mut reserve_account.try_borrow_mut_data()?)
+    reserve
+        .encode(&mut reserve_account.try_borrow_mut_data()?)
         .map_err(|_| ProgramError::InvalidAccountData)
 }
 
@@ -188,10 +241,10 @@ mod tests {
         for fill in [3, 30, 150, 300] {
             let proceeds = fill * 2;
             let fee = proceeds / 100;
-            let allocations = hybrid_state::lazy_pro_rata::allocate_ask(
-                &weights, fill, proceeds, fee,
-            ).unwrap();
-            let mut reserve = hybrid_state::lazy_reserve::LazyReserve::new(1, [1; 32], [2; 32]).unwrap();
+            let allocations =
+                hybrid_state::lazy_pro_rata::allocate_ask(&weights, fill, proceeds, fee).unwrap();
+            let mut reserve =
+                hybrid_state::lazy_reserve::LazyReserve::new(1, [1; 32], [2; 32]).unwrap();
             reserve.reserve_execution(0, [7, 0, 0, 14, 0, 1]).unwrap();
             let before = reserve;
             let mut base = 0;
@@ -199,7 +252,9 @@ mod tests {
             for (i, allocation) in allocations.iter().enumerate() {
                 let mut maker = hybrid_state::MakerBalance::new(1, [1; 32], [i as u8 + 3; 32]);
                 maker.locked_base = weights[i] + 7;
-                maker.settle_ask(allocation.base_fill, allocation.quote_proceeds).unwrap();
+                maker
+                    .settle_ask(allocation.base_fill, allocation.quote_proceeds)
+                    .unwrap();
                 assert_eq!(maker.locked_base, weights[i] + 7 - allocation.base_fill);
                 base += allocation.base_fill;
                 quote += maker.free_quote;
@@ -209,7 +264,10 @@ mod tests {
             assert_eq!(reserve.next_epoch_id, before.next_epoch_id);
             assert_eq!(reserve.maker_base_debit, before.maker_base_debit);
             assert_eq!(reserve.maker_quote_credit, before.maker_quote_credit);
-            assert_eq!(reserve.vault_floor(300 - fill, proceeds), Ok((300 - fill, proceeds + 15 + fee)));
+            assert_eq!(
+                reserve.vault_floor(300 - fill, proceeds),
+                Ok((300 - fill, proceeds + 15 + fee))
+            );
         }
     }
 }
