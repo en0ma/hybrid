@@ -86,10 +86,56 @@ pub(super) fn resize_signed_head<'a>(
     requested_live: usize,
     policy: ResizePolicy,
 ) -> ProgramResult {
-    let [market, page, owners, payer, system] = accounts else {
-        return Err(ProgramError::NotEnoughAccountKeys);
+    resize_head(program_id, accounts, side, Some(requested_live), policy)
+}
+
+/// Placement-only capacity growth. Called after maker collateral lock
+/// validation and before insertion; there is no independent public growth
+/// instruction. A maker can be the consenting rent payer.
+#[inline(never)]
+pub(super) fn grow_for_insert(
+    program_id: &Pubkey,
+    accounts: &[AccountInfo],
+    side: u8,
+) -> ProgramResult {
+    resize_head(program_id, accounts, side, None, ResizePolicy::GrowOnly)
+}
+
+#[inline(never)]
+fn resize_head(
+    program_id: &Pubkey,
+    accounts: &[AccountInfo],
+    side: u8,
+    requested_live: Option<usize>,
+    policy: ResizePolicy,
+) -> ProgramResult {
+    let (market, page, owners, payer, system) = match accounts {
+        [market, page, owners, payer, system] if requested_live.is_some() => {
+            if !market.is_signer {
+                return Err(ProgramError::MissingRequiredSignature);
+            }
+            (market, page, owners, payer, system)
+        }
+        [market, page, owners, balance, maker, payer, system] if requested_live.is_none() => {
+            if !maker.is_signer || !balance.is_writable {
+                return Err(ProgramError::MissingRequiredSignature);
+            }
+            for (i, account) in accounts[..5].iter().enumerate() {
+                if accounts[i + 1..5].iter().any(|other| account.key == other.key) {
+                    return Err(ProgramError::InvalidAccountData);
+                }
+            }
+            if accounts[..4].iter().any(|a| a.key == payer.key)
+                || accounts[..6].iter().any(|a| a.key == system.key)
+            {
+                return Err(ProgramError::InvalidAccountData);
+            }
+            load_maker_balance(program_id, market, balance, maker)?;
+            (market, page, owners, payer, system)
+        }
+        _ => return Err(ProgramError::NotEnoughAccountKeys),
     };
-    if !market.is_signer || !payer.is_signer {
+    if !payer.is_signer {
         return Err(ProgramError::MissingRequiredSignature);
     }
     if side > 1
@@ -106,8 +152,9 @@ pub(super) fn resize_signed_head<'a>(
     {
         return Err(ProgramError::InvalidAccountData);
     }
-    for (i, account) in accounts.iter().enumerate() {
-        if accounts[i + 1..].iter().any(|other| account.key == other.key) {
+    let distinct = [market, page, owners, payer, system];
+    for (i, account) in distinct.iter().enumerate() {
+        if distinct[i + 1..].iter().any(|other| account.key == other.key) {
             return Err(ProgramError::InvalidAccountData);
         }
     }
@@ -141,6 +188,10 @@ pub(super) fn resize_signed_head<'a>(
         &page.try_borrow_data()?,
         &owners.try_borrow_data()?,
     )?;
+    let requested_live = match requested_live {
+        Some(requested) => requested,
+        None => live.checked_add(1).ok_or(ProgramError::InvalidAccountData)?,
+    };
     if requested_live < live {
         return Err(ProgramError::InvalidArgument);
     }
