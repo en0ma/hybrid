@@ -8,7 +8,7 @@ function fixture(){
  const roles=["payer","market","baseMint","quoteMint","baseVault","quoteVault"];
  const signers=Object.fromEntries(roles.map(role=>[role,Keypair.generate()]));
  return {signers,args:{...Object.fromEntries(roles.map(role=>[role,signers[role].publicKey])),
-  marketRent:1000000,vaultRent:2000000}};
+  marketRent:1000000,vaultRent:2000000,genesis:Keypair.generate().publicKey}};
 }
 test("signed setup groups allocate and initialize both classic vaults and canonical market",()=>{
  const {args,signers}=fixture(),plan=planSignedActiveSetup(args);
@@ -16,12 +16,12 @@ test("signed setup groups allocate and initialize both classic vaults and canoni
  const pda=(seed,index)=>PublicKey.findProgramAddressSync(
   [Buffer.from(seed),args.market.toBuffer(),...(index?[Buffer.alloc(4)]:[])],H)[0];
  assert.ok(plan.vaultAuthority.equals(pda("vault-authority")));
- for(const [role,seed,hasIndex] of [["custody","custody",false],["askPage","ask-page",true],
+ for(const [role,seed,hasIndex] of [["custody","custody",false],["reserve","lazy-reserve",false],["askPage","ask-page",true],
   ["askOwnerPage","ask-owner-page",true],["bidPage","bid-page",true],["bidOwnerPage","bid-owner-page",true]]){
   assert.ok(plan.accounts[role].equals(pda(seed,hasIndex)));
  }
- assert.deepEqual(plan.groups.map(g=>g.stage),["create-base-vault","create-quote-vault","create-market"]);
- for(const [i,g] of plan.groups.entries()){
+ assert.deepEqual(plan.groups.map(g=>g.stage),["create-base-vault","create-quote-vault","create-market","initialize-reserve"]);
+ for(const [i,g] of plan.groups.slice(0,3).entries()){
   const role=["baseVault","quoteVault","market"][i],target=args[role],isMarket=i===2;
   assert.equal(g.instructions.length,2);
   assert.deepEqual(g.signers.map(k=>k.toBase58()),[args.payer,target].map(k=>k.toBase58()));
@@ -54,6 +54,22 @@ test("signed setup groups allocate and initialize both classic vaults and canoni
   assert.ok(tx.signatures.every(sig=>sig.some(byte=>byte!==0)));
   assert.ok(tx.serialize().length<=1232);
  }
+ const g=plan.groups[3],ix=g.instructions[0];
+ assert.equal(g.instructions.length,1);
+ assert.ok(ix.programId.equals(H));
+ assert.deepEqual(ix.data,Buffer.concat([Buffer.from([39]),args.genesis.toBuffer()]));
+ assert.deepEqual(ix.keys.map(k=>k.pubkey.toBase58()),
+  [args.market,plan.accounts.custody,plan.accounts.reserve,args.payer,SystemProgram.programId].map(k=>k.toBase58()));
+ assert.deepEqual(ix.keys.map(k=>k.isSigner),[true,false,false,true,false]);
+ assert.deepEqual(ix.keys.map(k=>k.isWritable),[false,false,true,true,false]);
+ const message=new TransactionMessage({payerKey:args.payer,recentBlockhash:PublicKey.default.toBase58(),
+  instructions:[ComputeBudgetProgram.setComputeUnitLimit({units:400000}),ix]}).compileToV0Message();
+ const tx=new VersionedTransaction(message);
+ tx.sign([signers.payer,signers.market]);
+ assert.equal(message.header.numRequiredSignatures,2);
+ assert.ok(!message.isAccountWritable(message.staticAccountKeys.findIndex(k=>k.equals(args.market))));
+ assert.ok(!message.isAccountWritable(message.staticAccountKeys.findIndex(k=>k.equals(plan.accounts.custody))));
+ assert.ok(tx.serialize().length<=1232);
 });
 
 test("signed setup rejects aliases, native mints, missing keys and invalid rents",()=>{
@@ -61,7 +77,7 @@ test("signed setup rejects aliases, native mints, missing keys and invalid rents
  for(const patch of [{baseVault:args.quoteVault},{baseMint:args.quoteMint},{market:args.payer},
   {baseMint:new PublicKey("So11111111111111111111111111111111111111112")},
   {quoteVault:undefined},{marketRent:0},{vaultRent:1.5},{vaultRent:Number.MAX_SAFE_INTEGER+1},
-  {quoteDecimals:256}]){
+  {quoteDecimals:256},{genesis:undefined},{genesis:PublicKey.default}]){
   assert.throws(()=>planSignedActiveSetup({...args,...patch}));
  }
 });

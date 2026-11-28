@@ -8,7 +8,7 @@ import {auditExecutedReceipt} from "./m84-metrics.mjs";
 export function auditSignedSetup(args,evidence){
  const plan=planSignedActiveSetup(args);
  if(!Array.isArray(evidence)||evidence.length!==plan.groups.length)
-  throw Error("Require all three signed setup receipts");
+  throw Error("Require all four signed setup receipts");
  const seen=new Set();
  let lastSlot=0;
  const receipts=plan.groups.map((group,i)=>{
@@ -30,7 +30,7 @@ export function auditSignedSetup(args,evidence){
    receipt.transaction.signatures?.length!==group.signers.length||
    !group.signers.every(key=>actual.staticAccountKeys.slice(0,group.signers.length).some(k=>k.equals(key))))
    throw Error("Wrong setup signers");
-  const target=group.instructions[1];
+  const target=group.instructions.at(-1);
   const account=i===0?args.baseVault:i===1?args.quoteVault:args.market;
   // Existing exact-wire auditor accepts any target program/account pair.
   // For vaults the target is SPL Token + the vault, not Hybrid + market.
