@@ -9,10 +9,28 @@ pub const FROZEN_EPOCH_BYTES: usize = 912;
 pub const MAX_FROZEN_MAKERS: u32 = 4096;
 pub const FROZEN_EPOCH_MAGIC: [u8; 8] = *b"HYBEPOCH";
 pub const FROZEN_EPOCH_VERSION: u8 = 1;
+pub const FROZEN_EPOCH_COMPACT_VERSION: u8 = 2;
 pub const FROZEN_STATUS_SEALED: u8 = 1;
 const REMAINING_TOTALS_OFFSET: usize = 352;
 const CLAIM_BITMAP_OFFSET: usize = 400;
 const CLAIM_BITMAP_BYTES: usize = 512;
+
+/// V2 retains the complete header and one bit per maker, rounded to a word.
+/// The immutable roster determines the exact account size; no extra tail.
+pub fn compact_epoch_bytes(maker_count: u32) -> Result<usize, FrozenEpochError> {
+    if maker_count == 0 || maker_count > MAX_FROZEN_MAKERS {
+        return Err(FrozenEpochError::InvalidState);
+    }
+    Ok(CLAIM_BITMAP_OFFSET + maker_count.div_ceil(64) as usize * 8)
+}
+
+fn epoch_bytes(version: u8, maker_count: u32) -> Result<usize, FrozenEpochError> {
+    match version {
+        FROZEN_EPOCH_VERSION => Ok(FROZEN_EPOCH_BYTES),
+        FROZEN_EPOCH_COMPACT_VERSION => compact_epoch_bytes(maker_count),
+        _ => Err(FrozenEpochError::InvalidState),
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FrozenEpochError {
@@ -79,7 +97,17 @@ impl FrozenEpochHeader {
     /// Initialize a *new* zero-filled, rent-exempt account supplied by the
     /// caller. Ownership/PDA/sealer authorization must be checked upstream.
     pub fn initialize(&self, data: &mut [u8]) -> Result<(), FrozenEpochError> {
-        if data.len() != FROZEN_EPOCH_BYTES {
+        self.initialize_version(data, FROZEN_EPOCH_VERSION)
+    }
+
+    /// Candidate compact codec. Existing sealers continue to emit V1 until
+    /// all on-chain and SDK consumers support the new account size/version.
+    pub fn initialize_compact(&self, data: &mut [u8]) -> Result<(), FrozenEpochError> {
+        self.initialize_version(data, FROZEN_EPOCH_COMPACT_VERSION)
+    }
+
+    fn initialize_version(&self, data: &mut [u8], version: u8) -> Result<(), FrozenEpochError> {
+        if data.len() != epoch_bytes(version, self.maker_count)? {
             return Err(FrozenEpochError::BufferSize);
         }
         self.validate()?;
@@ -88,7 +116,7 @@ impl FrozenEpochHeader {
         }
         data.fill(0);
         data[0..8].copy_from_slice(&FROZEN_EPOCH_MAGIC);
-        data[8] = FROZEN_EPOCH_VERSION;
+        data[8] = version;
         data[9] = self.bump;
         data[10] = FROZEN_STATUS_SEALED;
         data[11] = self.side;
@@ -117,7 +145,8 @@ impl FrozenEpochHeader {
 // Count roster words and reject every set bit outside the roster, including
 // unused bits in its final word. Preserve the persisted seat bitmap exactly.
 fn checked_claim_popcount(bitmap: &[u8], maker_count: u32) -> Result<u32, FrozenEpochError> {
-    if bitmap.len() != CLAIM_BITMAP_BYTES || maker_count == 0 || maker_count > MAX_FROZEN_MAKERS {
+    let compact_bitmap_bytes = compact_epoch_bytes(maker_count)? - CLAIM_BITMAP_OFFSET;
+    if bitmap.len() != CLAIM_BITMAP_BYTES && bitmap.len() != compact_bitmap_bytes {
         return Err(FrozenEpochError::InvalidState);
     }
     let full_words = (maker_count / 64) as usize;
@@ -156,16 +185,22 @@ impl FrozenEpochView {
     /// Reject corrupt reserved bytes, uninitialized storage, claims outside
     /// the immutable maker roster and bitmap/count mismatches.
     pub fn decode(data: &[u8]) -> Result<Self, FrozenEpochError> {
-        if data.len() != FROZEN_EPOCH_BYTES {
+        if data.len() < CLAIM_BITMAP_OFFSET || data.len() > FROZEN_EPOCH_BYTES {
             return Err(FrozenEpochError::BufferSize);
         }
         if data[0..8] != FROZEN_EPOCH_MAGIC
-            || data[8] != FROZEN_EPOCH_VERSION
             || data[10] != FROZEN_STATUS_SEALED
             || data[12..16] != [0; 4]
-            || data[CLAIM_BITMAP_OFFSET..].len() != CLAIM_BITMAP_BYTES
         {
             return Err(FrozenEpochError::InvalidState);
+        }
+        let maker_count = u32::from_le_bytes(
+            data[232..236]
+                .try_into()
+                .map_err(|_| FrozenEpochError::InvalidState)?,
+        );
+        if data.len() != epoch_bytes(data[8], maker_count)? {
+            return Err(FrozenEpochError::BufferSize);
         }
         let header = FrozenEpochHeader {
             bump: data[9],
@@ -198,11 +233,7 @@ impl FrozenEpochView {
             claim_root: data[200..232]
                 .try_into()
                 .map_err(|_| FrozenEpochError::InvalidState)?,
-            maker_count: u32::from_le_bytes(
-                data[232..236]
-                    .try_into()
-                    .map_err(|_| FrozenEpochError::InvalidState)?,
-            ),
+            maker_count,
             totals: core::array::from_fn(|i| {
                 u64::from_le_bytes(
                     data[236 + 8 * i..244 + 8 * i]
@@ -252,7 +283,10 @@ impl FrozenEpochView {
     }
 
     pub fn is_claimed(self, data: &[u8], seat: u32) -> Result<bool, FrozenEpochError> {
-        if seat >= self.header.maker_count || data.len() != FROZEN_EPOCH_BYTES {
+        if seat >= self.header.maker_count
+            || data.len() < CLAIM_BITMAP_OFFSET
+            || data.len() != epoch_bytes(data[8], self.header.maker_count)?
+        {
             return Err(FrozenEpochError::InvalidSeat);
         }
         let byte = CLAIM_BITMAP_OFFSET + (seat / 8) as usize;
@@ -521,6 +555,67 @@ mod tests {
             FrozenEpochView::decode(&data),
             Err(FrozenEpochError::InvalidState)
         );
+    }
+
+    #[test]
+    fn compact_epoch_matches_legacy_claim_transitions_at_every_roster_size() {
+        let mut legacy = [0u8; FROZEN_EPOCH_BYTES];
+        let mut storage = [0u8; FROZEN_EPOCH_BYTES];
+        for count in 1..=MAX_FROZEN_MAKERS {
+            legacy.fill(0);
+            storage.fill(0);
+            let h = header(count);
+            let size = compact_epoch_bytes(count).unwrap();
+            let compact = &mut storage[..size];
+            h.initialize(&mut legacy).unwrap();
+            h.initialize_compact(compact).unwrap();
+            assert_eq!(compact[8], FROZEN_EPOCH_COMPACT_VERSION);
+            assert_eq!(&compact[9..], &legacy[9..size]);
+            let a = FrozenEpochView::decode(&legacy).unwrap();
+            let b = FrozenEpochView::decode(compact).unwrap();
+            assert_eq!(a, b);
+            let seat = count - 1;
+            let amounts = [10, 0, 0, 25, 0, 1];
+            a.record_claim(&mut legacy, seat, amounts).unwrap();
+            b.record_claim(compact, seat, amounts).unwrap();
+            let after = FrozenEpochView::decode(compact).unwrap();
+            assert_eq!(after, FrozenEpochView::decode(&legacy).unwrap());
+            assert_eq!(after.is_claimed(compact, seat), Ok(true));
+            assert_eq!(
+                after.record_claim(compact, seat, amounts),
+                Err(FrozenEpochError::AlreadyClaimed)
+            );
+            assert_eq!(&compact[9..], &legacy[9..size]);
+        }
+        assert_eq!(compact_epoch_bytes(1), Ok(408));
+        assert_eq!(compact_epoch_bytes(8), Ok(408));
+        assert_eq!(compact_epoch_bytes(4096), Ok(FROZEN_EPOCH_BYTES));
+        assert!(compact_epoch_bytes(0).is_err());
+        assert!(compact_epoch_bytes(4097).is_err());
+    }
+
+    #[test]
+    fn compact_epoch_rejects_wrong_lengths_versions_and_unused_bits() {
+        let mut data = [0u8; FROZEN_EPOCH_BYTES];
+        let size = compact_epoch_bytes(3).unwrap();
+        header(3).initialize_compact(&mut data[..size]).unwrap();
+        assert!(FrozenEpochView::decode(&data[..size - 1]).is_err());
+        assert!(FrozenEpochView::decode(&data[..size + 8]).is_err());
+        assert!(FrozenEpochView::decode(&data).is_err());
+        data[8] = FROZEN_EPOCH_VERSION;
+        assert!(FrozenEpochView::decode(&data[..size]).is_err());
+        data[8] = 3;
+        assert!(FrozenEpochView::decode(&data[..size]).is_err());
+        data[8] = FROZEN_EPOCH_COMPACT_VERSION;
+        for seat in 3..64 {
+            let offset = CLAIM_BITMAP_OFFSET + seat / 8;
+            data[offset] = 1 << (seat % 8);
+            data[348..352].copy_from_slice(&1u32.to_le_bytes());
+            assert!(FrozenEpochView::decode(&data[..size]).is_err());
+            data[offset] = 0;
+        }
+        data[348..352].fill(0);
+        assert!(FrozenEpochView::decode(&data[..size]).is_ok());
     }
 
     #[test]
