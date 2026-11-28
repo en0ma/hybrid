@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  cancelOrder, closePassivePosition, initMakerBalance, initPassivePool,
+  cancelOrder, closePassivePosition, initActiveMarket, initMakerBalance, initPassivePool,
   openPassivePosition, placeOrder, preflightMultilevelBid, swap, transferMakerCollateral, unsigned,
 } from "../src/instructions.mjs";
 
@@ -179,4 +179,36 @@ test("aggregate guard preserves inner account order and fails closed on missing 
     assert.deepEqual(transfer.keys.slice(-4).map(k=>k.pubkey),Object.values(guard));
   }
   assert.throws(()=>transferMakerCollateral(id,{...a,vault:"wrong"},{direction:"deposit",asset:"quote",amount:9n}),/vault mismatch/);
+});
+
+test("opcode 47 uses the exact signed market and custody/head account ABI", () => {
+  const roles = [
+    "market", "custody", "payer", "baseMint", "quoteMint", "baseVault", "quoteVault",
+    "systemProgram", "tokenProgram", "askPage", "askOwnerPage", "bidPage", "bidOwnerPage",
+  ];
+  const a = accounts(roles);
+  const ix = initActiveMarket(id, a, {baseDecimals:6, quoteDecimals:9});
+  assert.equal(ix.programId, id);
+  assert.deepEqual([...ix.data], [47,6,9]);
+  assert.deepEqual(ix.keys.map(k => k.pubkey), roles.map(role => a[role]));
+  assert.deepEqual(ix.keys.map(k => k.isSigner),
+    roles.map(role => ["market","payer"].includes(role)));
+  assert.deepEqual(ix.keys.map(k => k.isWritable),
+    roles.map(role => ["market","custody","payer","askPage","askOwnerPage","bidPage","bidOwnerPage"].includes(role)));
+  for (const role of roles) {
+    assert.throws(() => initActiveMarket(id, {...a,[role]:undefined},
+      {baseDecimals:6,quoteDecimals:9}), /Missing account/);
+  }
+  for (const role of roles.slice(1)) {
+    assert.throws(() => initActiveMarket(id, {...a,[role]:a.market},
+      {baseDecimals:6,quoteDecimals:9}), /Aliased/);
+  }
+  for (const invalid of [-1,256,1.5,NaN,Infinity,"6",6n,undefined]) {
+    assert.throws(() => initActiveMarket(id,a,{baseDecimals:invalid,quoteDecimals:6}), RangeError);
+    assert.throws(() => initActiveMarket(id,a,{baseDecimals:6,quoteDecimals:invalid}), RangeError);
+  }
+  assert.deepEqual([...initActiveMarket(id,a,{baseDecimals:0,quoteDecimals:255}).data], [47,0,255]);
+  const key = new Uint8Array(32).fill(7);
+  assert.throws(() => initActiveMarket(id,{...a,market:key,payer:{toBytes:()=>key}},
+    {baseDecimals:6,quoteDecimals:6}), /Aliased/);
 });
