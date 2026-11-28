@@ -12,6 +12,11 @@ on:
         type: boolean
         required: false
         default: false
+      signed_lifecycle_diagnostic:
+        description: "Run independent signed full-fill lifecycle pair on case 1, trial 0"
+        type: boolean
+        required: false
+        default: false
   pull_request:
     branches: [main]
 permissions:
@@ -31,6 +36,7 @@ jobs:
       M84_CASE_MAKERS: ${{ matrix.makers }}
       M86_FIXTURE_TRIAL: ${{ matrix.trial }}
       M86_SIGNED_SETUP_DIAGNOSTIC: ${{ matrix.makers == 1 && matrix.trial == 0 && (github.event_name == 'pull_request' || inputs.signed_setup_diagnostic) && '1' || '0' }}
+      M86_SIGNED_LIFECYCLE_DIAGNOSTIC: ${{ matrix.makers == 1 && matrix.trial == 0 && (github.event_name == 'pull_request' || inputs.signed_lifecycle_diagnostic) && '1' || '0' }}
       SOLANA_RPC_URL: http://127.0.0.1:8899
       M84_OFFLINE_FIXTURE: "1"
       HYBRID_BENCHMARK_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -85,7 +91,7 @@ jobs:
         working-directory: devnet-demo
         run: |
           npm install --no-save --no-audit --no-fund
-          node --test src/m84-metrics.test.mjs src/m86-fixture.test.mjs src/m86-distribution.test.mjs src/m86-signed-setup.test.mjs src/m86-signed-setup-receipts.test.mjs
+          node --test src/m84-metrics.test.mjs src/m86-fixture.test.mjs src/m86-distribution.test.mjs src/m86-signed-setup.test.mjs src/m86-signed-setup-receipts.test.mjs src/m86-signed-lifecycle.test.mjs
       - name: Start disposable offline Surfpool
         working-directory: devnet-demo
         run: |
@@ -157,6 +163,26 @@ jobs:
           console.log(JSON.stringify({scope:"separate signed setup diagnostic; includes reserve, excludes shared fixture funding",
             metrics:s.metrics,footprint:s.footprint,payerBefore:s.payerBefore,payerAfter:s.payerAfter},null,2));
           '
+      - name: Require independent signed market lifecycle evidence
+        if: env.M86_SIGNED_LIFECYCLE_DIAGNOSTIC == '1'
+        working-directory: devnet-demo
+        run: |
+          node --input-type=module -e '
+          import {readFileSync} from "node:fs";
+          import {summarizeSignedFullFill} from "./src/m86-signed-lifecycle.mjs";
+          import {validatePairedShard,MANIFEST_PIN} from "./src/m84-metrics.mjs";
+          const r=JSON.parse(readFileSync(".m84-evidence/m84-empirical.json"));
+          validatePairedShard(r,{hybridCommit:process.env.HYBRID_BENCHMARK_COMMIT,
+            manifestCommit:MANIFEST_PIN,makers:1,fixtureTrial:0,requireEagerDiagnostic:true});
+          const row=r.cases[0],pair=row.signedLifecycleDiagnostic;
+          if(!pair||pair.hybrid?.signedSetup?.genesis!==r.genesis||
+            pair.hybrid.programId!==r.hybridBuild.programId||pair.manifest?.programId!==r.manifestBuild.programId)
+            throw Error("Missing exact-head signed lifecycle evidence");
+          const comparison=summarizeSignedFullFill(pair,row);
+          if(JSON.stringify(comparison)!==JSON.stringify(pair.comparison))
+            throw Error("Signed lifecycle summary mismatch");
+          console.log(JSON.stringify(comparison,null,2));
+          '
       - name: Print bounded partial evidence on failure
         if: failure()
         working-directory: devnet-demo
@@ -169,7 +195,8 @@ jobs:
               name:c.name,hybrid:{receipts:c.hybrid?.receipts,pendingAttempt:c.hybrid?.pendingAttempt,
                 snapshotDiagnostics:c.hybrid?.snapshotDiagnostics},
               manifest:{receipts:c.manifest?.receipts,pendingAttempt:c.manifest?.pendingAttempt},
-              signedSetupDiagnostic:c.signedSetupDiagnostic
+              signedSetupDiagnostic:c.signedSetupDiagnostic,
+              signedLifecycleDiagnostic:c.signedLifecycleDiagnostic
             }))},null,2));
             '
           fi
