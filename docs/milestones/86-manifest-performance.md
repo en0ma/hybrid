@@ -218,3 +218,43 @@ Add opt-in decodeCompactOrderPage/decodeCompactOwnerPage/decodeCompactBook for c
 ## Increment 27 staged: integrate compact book work atop revised budget
 
 Active c88e4c1 passed exact-head PR Gate, native tests, state/SBF/CU gates, funded lifecycle, SDK, documentation, frontend and provenance; measured ELF 426,648 / 458,752 bytes ([core CI](https://github.com/en0ma/hybrid/actions/runs/46186802731/job/141108419718)), clean exact-head review. Empirical paired run 46186802676 still pending. Replay the six changed source/test files from staged increments 23–26 atop c88e4c1, preserve restored compact epoch codec and 448 KiB policy, and retain all history. This is not an activation: compact book codecs, resize primitive and SDK readers remain opt-in/undispatched, legacy live call sites unchanged. Fresh exact-head compilation/tests and review required after promotion; no local test claim, no measured book savings, no deployment.
+
+## Increment 28 staged: maker-authorized compact standalone placement growth
+
+Prior c88e4c1 all eight workflows and five paired cases passed; primary settlement CU 89,885 / 399,426 / 215,753 / 73,123 / 150,756 vs Manifest 11,852 / 41,358 / 23,704 / 11,898 / 23,732. Signed lifecycle one-maker CU 190,843 vs 46,118, settlement 83,885 vs 11,852, final footprint 6,498 vs 906 bytes, rent 40,162,480 vs 6,553,200 lamports. Compact epoch saves 504 bytes and 2,560,320 lamports per small epoch, verified ([empirical run](https://github.com/en0ma/hybrid/actions/runs/46186802676)). Promoted d1a5ab3 for fresh CI.
+
+Stage internal ASK/BID placement variants with existing five accounts plus consenting payer/system (maker may also pay). Reuse the authenticated head resize primitive with an internal placement-only authorization mode: verify maker balance, distinct program accounts and payer signature, derive live+1 from decoded market/head, grow-only with checked rent top-up and zeroed growth tail; no market signature required. Invoke after existing order/price/collateral-lock validation, before raw slot writes. Legacy dispatch and account requirements unchanged. Compact variants restricted to placement; no public dispatch or market opt-in, no activation until cancellation, replacement, settlement, multipage, lifecycle and RPC consumers are compatible and funded rollback tests pass. Staged ABI choice, not yet exposed. No local compilation or measured compact-book savings.
+
+## Increment 29 staged: compact standalone cancellation and replacement semantics
+
+Extend internal compact ASK/BID variants to accept cancellation on exactly the five ordinary maker accounts, without a payer or market signature. Placement remains seven accounts with consenting rent payer/system. Extract reusable canonical standalone head authentication from resize helper; compact placement/cancellation require program ownership, writable distinct accounts, exact head PDA and canonical owner PDA, market sidecar binding, authenticated count, links, nonzero owners, paired capacity and strict decodes. Existing maker signer, balance ownership, order owner, checked collateral unlock and slot removal reused. Cancellation preserves physical capacity (zeroes removed tail), no rent transfer or shrinking. Replacement remains cancel then place in one atomic transaction, using existing opcodes internally once activated; no separate replace instruction or claim of public compatibility. This candidate remains undispatched; compact execution, linked pages, initializer, client/RPC integration and funded negative/rollback tests still required. Stacked on e947bb2; active formatting-only e39973c must be incorporated before promotion. No local compile or test claim.
+
+## Increment 30 staged: compact standalone lazy settlement
+
+Add internal, undispatched compact variants of opcode 41 ASK and 42 BID
+that share all existing execution planning, authenticated maker roster,
+liability accounting, epoch sealing, SPL CPI, reserve and rollback paths.
+Compact mode requires authenticated canonical standalone head/owner binding,
+full strict compact decodes and matched physical capacity. Existing execution
+compaction only removes/reduces orders in the standalone page, so encode
+both resulting pages within their original capacity without realloc, rent
+transfer or a smaller logical order limit. Legacy opcode dispatch still
+uses strict fixed-size readers/writers. Compact placement/cancel variants
+from increments 28–29 remain undispatched. Multipage compaction can move
+surviving orders between differently sized accounts and needs explicit
+destination capacity planning and funded growth before writes; do not
+blindly substitute compact encoding or silently reject otherwise valid
+trades. Compact eager, passive, linked lifecycle, SDK/RPC, initialization,
+activation and funded negative/rollback tests remain outstanding. Active
+e39973c Main Verification formatting gate passed, clean review, five of
+eight workflows green at staging. No local build/tests or measured
+compact-book improvements; integrate formatting correction before promotion.
+
+## Increment 31: integrate compact maker and standalone settlement candidates
+
+e39973c passed all eight exact-head workflows, five paired workloads and
+clean Codex review, zero unresolved threads. Integrate 28–30 atop this
+verified head, preserve state rustfmt changes, reapply resize formatting
+and fix stale post-resize count reference to authenticated pre-resize live
+count. Candidate paths remain undispatched. Fresh exact-head CI required;
+no local compile/test claim, no compact book activation or savings claim.

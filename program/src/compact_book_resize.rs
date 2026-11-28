@@ -50,6 +50,57 @@ fn validate_head_data(
     Ok(len)
 }
 
+/// Authenticate the canonical standalone pair without any resize or CPI.
+pub(super) fn authenticate_head(
+    program_id: &Pubkey,
+    market: &AccountInfo,
+    page: &AccountInfo,
+    owners: &AccountInfo,
+    side: u8,
+) -> Result<usize, ProgramError> {
+    if side > 1
+        || [market, page, owners]
+            .iter()
+            .any(|a| a.owner != program_id || !a.is_writable)
+        || market.key == page.key
+        || market.key == owners.key
+        || page.key == owners.key
+    {
+        return Err(ProgramError::InvalidAccountData);
+    }
+    let header = hybrid_state::MarketHeader::decode_from(&market.try_borrow_data()?)
+        .map_err(|_| ProgramError::InvalidAccountData)?;
+    if !header.collateralized_active() {
+        return Err(ProgramError::InvalidAccountData);
+    }
+    let (page_seed, owner_seed, count): (&[u8], &[u8], usize) = if side == 0 {
+        if header.reserved2 != owners.key.to_bytes() {
+            return Err(ProgramError::InvalidSeeds);
+        }
+        (b"ask-page", b"ask-owner-page", header.ask_count as usize)
+    } else {
+        if header.bid_owner_tag() != owner_tag(owners.key) {
+            return Err(ProgramError::InvalidSeeds);
+        }
+        (b"bid-page", b"bid-owner-page", header.bid_count() as usize)
+    };
+    let index = 0u32.to_le_bytes();
+    let expected_page =
+        Pubkey::find_program_address(&[page_seed, market.key.as_ref(), &index], program_id).0;
+    let expected_owner =
+        Pubkey::find_program_address(&[owner_seed, market.key.as_ref(), &index], program_id).0;
+    if *page.key != expected_page || *owners.key != expected_owner {
+        return Err(ProgramError::InvalidSeeds);
+    }
+    let live = validate_head_data(
+        side,
+        count,
+        &page.try_borrow_data()?,
+        &owners.try_borrow_data()?,
+    )?;
+    Ok(live)
+}
+
 fn top_up<'a>(
     payer: &AccountInfo<'a>,
     target: &AccountInfo<'a>,
@@ -89,10 +140,59 @@ pub(super) fn resize_signed_head<'a>(
     requested_live: usize,
     policy: ResizePolicy,
 ) -> ProgramResult {
-    let [market, page, owners, payer, system] = accounts else {
-        return Err(ProgramError::NotEnoughAccountKeys);
+    resize_head(program_id, accounts, side, Some(requested_live), policy)
+}
+
+/// Placement-only capacity growth. Called after maker collateral lock
+/// validation and before insertion; there is no independent public growth
+/// instruction. A maker can be the consenting rent payer.
+#[inline(never)]
+pub(super) fn grow_for_insert(
+    program_id: &Pubkey,
+    accounts: &[AccountInfo],
+    side: u8,
+) -> ProgramResult {
+    resize_head(program_id, accounts, side, None, ResizePolicy::GrowOnly)
+}
+
+#[inline(never)]
+fn resize_head(
+    program_id: &Pubkey,
+    accounts: &[AccountInfo],
+    side: u8,
+    requested_live: Option<usize>,
+    policy: ResizePolicy,
+) -> ProgramResult {
+    let (market, page, owners, payer, system) = match accounts {
+        [market, page, owners, payer, system] if requested_live.is_some() => {
+            if !market.is_signer {
+                return Err(ProgramError::MissingRequiredSignature);
+            }
+            (market, page, owners, payer, system)
+        }
+        [market, page, owners, balance, maker, payer, system] if requested_live.is_none() => {
+            if !maker.is_signer || !balance.is_writable {
+                return Err(ProgramError::MissingRequiredSignature);
+            }
+            for (i, account) in accounts[..5].iter().enumerate() {
+                if accounts[i + 1..5]
+                    .iter()
+                    .any(|other| account.key == other.key)
+                {
+                    return Err(ProgramError::InvalidAccountData);
+                }
+            }
+            if accounts[..4].iter().any(|a| a.key == payer.key)
+                || accounts[..6].iter().any(|a| a.key == system.key)
+            {
+                return Err(ProgramError::InvalidAccountData);
+            }
+            load_maker_balance(program_id, market, balance, maker)?;
+            (market, page, owners, payer, system)
+        }
+        _ => return Err(ProgramError::NotEnoughAccountKeys),
     };
-    if !market.is_signer || !payer.is_signer {
+    if !payer.is_signer {
         return Err(ProgramError::MissingRequiredSignature);
     }
     if side > 1
@@ -109,44 +209,20 @@ pub(super) fn resize_signed_head<'a>(
     {
         return Err(ProgramError::InvalidAccountData);
     }
-    for (i, account) in accounts.iter().enumerate() {
-        if accounts[i + 1..]
+    let distinct = [market, page, owners, payer, system];
+    for (i, account) in distinct.iter().enumerate() {
+        if distinct[i + 1..]
             .iter()
             .any(|other| account.key == other.key)
         {
             return Err(ProgramError::InvalidAccountData);
         }
     }
-    let header = hybrid_state::MarketHeader::decode_from(&market.try_borrow_data()?)
-        .map_err(|_| ProgramError::InvalidAccountData)?;
-    if !header.collateralized_active() {
-        return Err(ProgramError::InvalidAccountData);
-    }
-    let (page_seed, owner_seed, count): (&[u8], &[u8], usize) = if side == 0 {
-        if header.reserved2 != owners.key.to_bytes() {
-            return Err(ProgramError::InvalidSeeds);
-        }
-        (b"ask-page", b"ask-owner-page", header.ask_count as usize)
-    } else {
-        if header.bid_owner_tag() != owner_tag(owners.key) {
-            return Err(ProgramError::InvalidSeeds);
-        }
-        (b"bid-page", b"bid-owner-page", header.bid_count() as usize)
+    let live = authenticate_head(program_id, market, page, owners, side)?;
+    let requested_live = match requested_live {
+        Some(requested) => requested,
+        None => live.checked_add(1).ok_or(ProgramError::InvalidAccountData)?,
     };
-    let index = 0u32.to_le_bytes();
-    let expected_page =
-        Pubkey::find_program_address(&[page_seed, market.key.as_ref(), &index], program_id).0;
-    let expected_owner =
-        Pubkey::find_program_address(&[owner_seed, market.key.as_ref(), &index], program_id).0;
-    if *page.key != expected_page || *owners.key != expected_owner {
-        return Err(ProgramError::InvalidSeeds);
-    }
-    let live = validate_head_data(
-        side,
-        count,
-        &page.try_borrow_data()?,
-        &owners.try_borrow_data()?,
-    )?;
     if requested_live < live {
         return Err(ProgramError::InvalidArgument);
     }
@@ -209,7 +285,7 @@ pub(super) fn resize_signed_head<'a>(
     **market.try_borrow_mut_lamports()? = market_after;
     validate_head_data(
         side,
-        count,
+        live,
         &page.try_borrow_data()?,
         &owners.try_borrow_data()?,
     )?;

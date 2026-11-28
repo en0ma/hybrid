@@ -944,6 +944,35 @@ fn process_active_order(
     accounts: &[AccountInfo],
     data: &[u8],
 ) -> ProgramResult {
+    process_active_order_impl(program_id, accounts, data, false)
+}
+
+// Internal compact placement/cancellation candidate, deliberately not dispatched.
+#[allow(dead_code)]
+fn process_active_order_compact(
+    program_id: &Pubkey,
+    accounts: &[AccountInfo],
+    data: &[u8],
+) -> ProgramResult {
+    process_active_order_impl(program_id, accounts, data, true)
+}
+
+#[inline(never)]
+fn process_active_order_impl(
+    program_id: &Pubkey,
+    all_accounts: &[AccountInfo],
+    data: &[u8],
+    compact: bool,
+) -> ProgramResult {
+    let accounts = if compact {
+        match data.first() {
+            Some(6) if all_accounts.len() == 7 => &all_accounts[..5],
+            Some(7) if all_accounts.len() == 5 => all_accounts,
+            _ => return Err(ProgramError::InvalidInstructionData),
+        }
+    } else {
+        all_accounts
+    };
     if accounts.len() != 4 && accounts.len() != 5 {
         return Err(ProgramError::NotEnoughAccountKeys);
     }
@@ -978,7 +1007,14 @@ fn process_active_order(
         .map_err(|_| ProgramError::InvalidAccountData)?;
     drop(market_data);
 
-    let page = load_active_ask_page(&accounts[1])?;
+    let page = if compact {
+        let mut page = Box::new(hybrid_state::AskPage::default());
+        hybrid_state::AskPage::decode_compact_into(&accounts[1].try_borrow_data()?, &mut page)
+            .map_err(|_| ProgramError::InvalidAccountData)?;
+        page
+    } else {
+        load_active_ask_page(&accounts[1])?
+    };
     let links = page.links();
     if links.page_index != 0 || links.prev_page.is_some() || links.next_page.is_some() {
         return Err(ProgramError::InvalidAccountData);
@@ -988,10 +1024,30 @@ fn process_active_order(
     let owner_page_uninitialized = market.reserved2 == [0; 32]
         && market.ask_count == 0
         && owner_data.iter().all(|byte| *byte == 0);
-    if !owner_page_uninitialized {
+    if compact {
+        hybrid_state::compact_book_capacity(accounts[1].data_len(), owner_data.len())
+            .map_err(|_| ProgramError::InvalidAccountData)?;
+    } else if !owner_page_uninitialized {
         validate_owner_page_bytes(&owner_data, &page)?;
     }
     drop(owner_data);
+    if compact {
+        for (i, account) in accounts.iter().enumerate() {
+            if accounts[i + 1..]
+                .iter()
+                .any(|other| account.key == other.key)
+            {
+                return Err(ProgramError::InvalidAccountData);
+            }
+        }
+        compact_book_resize::authenticate_head(
+            program_id,
+            &accounts[0],
+            &accounts[1],
+            &accounts[2],
+            0,
+        )?;
+    }
 
     if market.ask_count as usize != page.len() {
         return Err(ProgramError::InvalidAccountData);
@@ -1083,6 +1139,9 @@ fn process_active_order(
                 .lock_base(base_qty)
                 .map_err(|_| ProgramError::InsufficientFunds)?;
             let old_len = page.len();
+            if compact {
+                compact_book_resize::grow_for_insert(program_id, all_accounts, 0)?;
+            }
 
             {
                 let mut ask_data = accounts[1].try_borrow_mut_data()?;
@@ -1188,6 +1247,35 @@ fn process_active_bid_order(
     accounts: &[AccountInfo],
     data: &[u8],
 ) -> ProgramResult {
+    process_active_bid_order_impl(program_id, accounts, data, false)
+}
+
+// Internal compact placement/cancellation candidate, deliberately not dispatched.
+#[allow(dead_code)]
+fn process_active_bid_order_compact(
+    program_id: &Pubkey,
+    accounts: &[AccountInfo],
+    data: &[u8],
+) -> ProgramResult {
+    process_active_bid_order_impl(program_id, accounts, data, true)
+}
+
+#[inline(never)]
+fn process_active_bid_order_impl(
+    program_id: &Pubkey,
+    all_accounts: &[AccountInfo],
+    data: &[u8],
+    compact: bool,
+) -> ProgramResult {
+    let accounts = if compact {
+        match data.first() {
+            Some(8) if all_accounts.len() == 7 => &all_accounts[..5],
+            Some(9) if all_accounts.len() == 5 => all_accounts,
+            _ => return Err(ProgramError::InvalidInstructionData),
+        }
+    } else {
+        all_accounts
+    };
     if accounts.len() != 4 && accounts.len() != 5 {
         return Err(ProgramError::NotEnoughAccountKeys);
     }
@@ -1222,7 +1310,14 @@ fn process_active_bid_order(
         .map_err(|_| ProgramError::InvalidAccountData)?;
     drop(market_data);
 
-    let page = load_active_bid_page(&accounts[1])?;
+    let page = if compact {
+        let mut page = Box::new(hybrid_state::BidPage::default());
+        hybrid_state::BidPage::decode_compact_into(&accounts[1].try_borrow_data()?, &mut page)
+            .map_err(|_| ProgramError::InvalidAccountData)?;
+        page
+    } else {
+        load_active_bid_page(&accounts[1])?
+    };
     let links = page.links();
     if links.page_index != 0 || links.prev_page.is_some() || links.next_page.is_some() {
         return Err(ProgramError::InvalidAccountData);
@@ -1236,10 +1331,30 @@ fn process_active_bid_order(
         && bid_count == 0
         && owner_data.len() == hybrid_state::BID_OWNER_PAGE_BYTES
         && owner_data.iter().all(|byte| *byte == 0);
-    if !owner_page_uninitialized {
+    if compact {
+        hybrid_state::compact_book_capacity(accounts[1].data_len(), owner_data.len())
+            .map_err(|_| ProgramError::InvalidAccountData)?;
+    } else if !owner_page_uninitialized {
         validate_bid_owner_page_bytes(&owner_data, &page)?;
     }
     drop(owner_data);
+    if compact {
+        for (i, account) in accounts.iter().enumerate() {
+            if accounts[i + 1..]
+                .iter()
+                .any(|other| account.key == other.key)
+            {
+                return Err(ProgramError::InvalidAccountData);
+            }
+        }
+        compact_book_resize::authenticate_head(
+            program_id,
+            &accounts[0],
+            &accounts[1],
+            &accounts[2],
+            1,
+        )?;
+    }
 
     if bid_count as usize != page.len() {
         return Err(ProgramError::InvalidAccountData);
@@ -1330,6 +1445,9 @@ fn process_active_bid_order(
                 .lock_quote(quote_lock)
                 .map_err(|_| ProgramError::InsufficientFunds)?;
             let old_len = page.len();
+            if compact {
+                compact_book_resize::grow_for_insert(program_id, all_accounts, 1)?;
+            }
 
             {
                 let mut bid_data = accounts[1].try_borrow_mut_data()?;
