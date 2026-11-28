@@ -204,11 +204,8 @@ fn execute_and_seal_ask_impl(
         )?;
         let mut page = Box::new(hybrid_state::AskPage::default());
         let mut owners = Box::new(hybrid_state::AskOwnerPage::default());
-        hybrid_state::AskPage::decode_compact_into(
-            &ask_account.try_borrow_data()?,
-            &mut page,
-        )
-        .map_err(|_| ProgramError::InvalidAccountData)?;
+        hybrid_state::AskPage::decode_compact_into(&ask_account.try_borrow_data()?, &mut page)
+            .map_err(|_| ProgramError::InvalidAccountData)?;
         hybrid_state::AskOwnerPage::decode_compact_into(
             &owner_account.try_borrow_data()?,
             &mut owners,

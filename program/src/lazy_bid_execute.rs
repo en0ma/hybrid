@@ -411,11 +411,8 @@ fn execute_and_seal_bid_impl(
         )?;
         let mut page = Box::new(hybrid_state::BidPage::default());
         let mut owners = Box::new(hybrid_state::AskOwnerPage::default());
-        hybrid_state::BidPage::decode_compact_into(
-            &bid_account.try_borrow_data()?,
-            &mut page,
-        )
-        .map_err(|_| ProgramError::InvalidAccountData)?;
+        hybrid_state::BidPage::decode_compact_into(&bid_account.try_borrow_data()?, &mut page)
+            .map_err(|_| ProgramError::InvalidAccountData)?;
         hybrid_state::AskOwnerPage::decode_compact_into(
             &owner_account.try_borrow_data()?,
             &mut owners,

@@ -51,11 +51,11 @@ fn validate_head_data(
 }
 
 /// Authenticate the canonical standalone pair without any resize or CPI.
-pub(super) fn authenticate_head(
+pub(super) fn authenticate_head<'a>(
     program_id: &Pubkey,
-    market: &AccountInfo,
-    page: &AccountInfo,
-    owners: &AccountInfo,
+    market: &AccountInfo<'a>,
+    page: &AccountInfo<'a>,
+    owners: &AccountInfo<'a>,
     side: u8,
 ) -> Result<usize, ProgramError> {
     if side > 1
@@ -221,7 +221,9 @@ fn resize_head(
     let live = authenticate_head(program_id, market, page, owners, side)?;
     let requested_live = match requested_live {
         Some(requested) => requested,
-        None => live.checked_add(1).ok_or(ProgramError::InvalidAccountData)?,
+        None => live
+            .checked_add(1)
+            .ok_or(ProgramError::InvalidAccountData)?,
     };
     if requested_live < live {
         return Err(ProgramError::InvalidArgument);

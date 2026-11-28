@@ -258,3 +258,13 @@ verified head, preserve state rustfmt changes, reapply resize formatting
 and fix stale post-resize count reference to authenticated pre-resize live
 count. Candidate paths remain undispatched. Fresh exact-head CI required;
 no local compile/test claim, no compact book activation or savings claim.
+
+## Integrated compact candidate CI correction
+
+4d81a91 failed Main Verification/PR Gate formatting and program compilation
+due to invariant AccountInfo lifetimes in authenticate_head (empirical
+[job 141123516365](https://github.com/en0ma/hybrid/actions/runs/46191636127/job/141123516365)).
+Use a common named inner account lifetime and apply the three exact
+rustfmt diffs. No change to authentication, trading, dispatch or budgets.
+Fresh exact-head checks required. Increment 32 remains staged separately;
+carry this correction into the next integrated candidate.
