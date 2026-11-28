@@ -54,6 +54,8 @@ fn cu_marker(_label: &str) {
 }
 
 mod direct_ask_settlement;
+#[cfg(feature = "cu-cached-pda")]
+mod withdraw_cached_pda;
 mod frozen_claim_payout;
 mod frozen_claim_preflight;
 mod lazy_ask_execute;
@@ -1846,9 +1848,15 @@ fn process_withdraw(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) 
     }
 
     cu_marker("M86CU withdraw input");
+    #[cfg(not(feature = "cu-cached-pda"))]
     let mut custody = load_custody(program_id, market, custody_account)?;
+    #[cfg(feature = "cu-cached-pda")]
+    let mut custody = withdraw_cached_pda::load_custody(program_id, market, custody_account)?;
     cu_marker("M86CU withdraw custody");
+    #[cfg(not(feature = "cu-cached-pda"))]
     let mut balance = load_maker_balance(program_id, market, balance_account, maker)?;
+    #[cfg(feature = "cu-cached-pda")]
+    let mut balance = withdraw_cached_pda::load_maker(program_id, market, balance_account, maker)?;
     cu_marker("M86CU withdraw maker");
     let (destination_mint, destination_owner) = token_account_fields(destination)?;
     if destination_owner != maker.key.to_bytes() {

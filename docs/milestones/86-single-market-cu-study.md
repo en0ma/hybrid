@@ -234,3 +234,29 @@ compare against prior trial-0 receipts cautiously; next add independently
 fresh uninstrumented bank and exact identity checks, individual PDA
 syscall and CPI microbenchmarks, then payout optimization. No local
 Rust/SBF build. Research CI required.
+
+## Verified profile and controlled PDA experiment
+
+Run 46202662409 job 141158168252 passed. Instrumented direct execute
+63,750 CU; withdrawal 21,531 CU. Book decode 6,448, compaction 4,025,
+book writes 9,873 (20,346 total). Withdrawal custody 3,948, maker
+6,808, authority 1,803 (12,559 inclusive; 58.3%), transfer section
+3,140; actual nested SPL reported 105 CU in Surfpool (do not generalize
+to validator execution). Each calibration 204 CU. Different eager
+withdrawal custody 2,448 and maker 2,308, demonstrating bump-dependent
+variation. Inclusive cost includes markers; not uninstrumented totals.
+
+New research-only cu-cached-pda feature changes ONLY opcode 14 custody
+and maker loaders to use their persisted canonical creation bumps with
+one create_program_address, after owner/type/market/owner checks.
+No changes to vault authority lookup, transfers, reserve, fees or
+default builds. This relies on canonical initialization provenance;
+a valid noncanonical program-owned account with a matching stored bump
+would not be independently rejected. Do not promote before proving
+canonical creation/mutation/migration invariants and adversarial SBF
+coverage. Native key/bump substitution test added. CI matrix runs fresh
+banks at the same exact commit, trial/key scheme: control, profile,
+cached-pda. Comparison checks fixture addresses, toolchains, receipt
+roster, wallet economics, footprint and final byte hashes if genesis
+matches. Publish actual savings including negative results; not release
+evidence. No local Rust or SBF validation. Active PR remains separate.

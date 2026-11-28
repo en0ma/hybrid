@@ -9,8 +9,12 @@ jobs:
   profile:
     runs-on: ubuntu-latest
     timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [control, profile, cached-pda]
     env:
-      M86_PROFILE_ONLY: "1"
+      M86_PROFILE_ONLY: ${{ matrix.mode == 'profile' && '1' || '0' }}
       M86_DIRECT_DIAGNOSTIC: "1"
       M84_CASE_MAKERS: "1"
       M86_FIXTURE_TRIAL: "0"
@@ -61,7 +65,13 @@ jobs:
           git -C "$MANIFEST_REPO" checkout --detach d04b7aa90b098ba64ebcdf398e9a24d89a9114d8
           test "$(git -C "$MANIFEST_REPO" rev-parse HEAD)" = d04b7aa90b098ba64ebcdf398e9a24d89a9114d8
           mkdir -p "$RUNNER_TEMP/m84-deploy"
-          cargo build-sbf --manifest-path program/Cargo.toml --sbf-out-dir "$RUNNER_TEMP/m84-deploy" -- --features cu-profile
+          case "${{ matrix.mode }}" in
+            profile) features=(-- --features cu-profile) ;;
+            cached-pda) features=(-- --features cu-cached-pda) ;;
+            control) features=() ;;
+            *) exit 1 ;;
+          esac
+          cargo build-sbf --manifest-path program/Cargo.toml --sbf-out-dir "$RUNNER_TEMP/m84-deploy" "${features[@]}"
           cargo build-sbf --manifest-path "$MANIFEST_REPO/programs/manifest/Cargo.toml" --sbf-out-dir "$RUNNER_TEMP/m84-deploy"
           sha256sum "$HYBRID_SBF_PATH" "$MANIFEST_SBF_PATH"
       - name: Install runner and test receipt auditor
@@ -86,6 +96,7 @@ jobs:
         working-directory: devnet-demo
         run: node src/run-m84-surfpool.mjs
       - name: Require instrumented direct and payout evidence
+        if: matrix.mode == 'profile'
         working-directory: devnet-demo
         run: |
           node --input-type=module -e '
@@ -102,9 +113,28 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: m86-instrumented-profile-${{ github.run_id }}
+          name: m86-cu-${{ matrix.mode }}-${{ github.run_id }}
           include-hidden-files: true
           if-no-files-found: warn
           path: |
             devnet-demo/.m84-evidence/m84-empirical.json
             devnet-demo/m84-surfpool.log
+  compare:
+    needs: profile
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: m86-cu-*-${{ github.run_id }}
+          path: cu-evidence
+      - name: Compare same-key isolated banks
+        run: |
+          node devnet-demo/src/m86-compare-pda.mjs cu-evidence "${{ github.run_id }}" "${{ github.sha }}" | tee cu-comparison.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: m86-cu-comparison-${{ github.run_id }}
+          path: cu-comparison.json

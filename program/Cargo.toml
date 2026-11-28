@@ -12,6 +12,8 @@ default = []
 no-entrypoint = []
 test-sbf = []
 cu-profile = []
+# Research only: not part of production/default builds.
+cu-cached-pda = []
 
 [dependencies]
 hybrid-engine.workspace = true
