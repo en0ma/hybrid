@@ -47,6 +47,7 @@ mod lazy_multilevel_bid;
 mod lazy_multipage_bid_execute;
 mod lazy_reserve;
 mod linked_maker;
+mod market_init;
 mod multipage_buy;
 mod multipage_sell;
 mod page_lifecycle;
@@ -261,6 +262,7 @@ fn dispatch_instruction(
             lazy_multipage_bid_execute::execute_and_seal_multipage(_program_id, _accounts, data)
         }
         Some(46) => passive_multi::process_hybrid(_program_id, _accounts, data),
+        Some(47) => market_init::initialize_active_market(_program_id, _accounts, data),
         _ => Err(ProgramError::InvalidInstructionData),
     }
 }
