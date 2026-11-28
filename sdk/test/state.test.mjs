@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { decodeMarketHeader,decodeOrderPage,decodeOwnerPage } from "../src/state.mjs";
+import { decodeMarketHeader,decodeOrderPage,decodeOwnerPage,
+ decodeCompactOrderPage,decodeCompactOwnerPage,decodeCompactBook } from "../src/state.mjs";
 const q=1n<<64n;
 function put128(b,i,v){b.writeBigUInt64LE(v&((1n<<64n)-1n),i);b.writeBigUInt64LE(v>>64n,i+8)}
 function market(){
@@ -70,4 +71,52 @@ test("reject duplicate order IDs even when prices are correctly sorted",()=>{
  b.writeBigUInt64LE(20n,48+48);
  b.writeBigUInt64LE(2n,56+48);
  assert.throws(()=>decodeOrderPage(b,"ask"),/Duplicate order sequence/);
+});
+
+test("compact book decoder matches legacy at every live count and capacity",()=>{
+ for(const side of ["ask","bid"])for(const capacity of [0,1,2,4,8,16,32]){
+  for(let count=0;count<=capacity;count++){
+   const b=Buffer.alloc(1552),o=Buffer.alloc(1040);
+   b.writeUInt16LE(count);o.writeUInt16LE(count);
+   for(const data of [b,o]){data.writeUInt32LE(0xffffffff,6);data.writeUInt32LE(0xffffffff,10);}
+   for(let j=0;j<count;j++){
+    const start=16+j*48;
+    put128(b,start,q);put128(b,start+16,q);
+    b.writeBigUInt64LE(BigInt(j+1),start+32);b.writeBigUInt64LE(BigInt(j+1),start+40);
+    o.fill(j+1,16+j*32,16+(j+1)*32);
+   }
+   const p=decodeOrderPage(b,side),owners=decodeOwnerPage(o,p);
+   const compactB=b.subarray(0,16+48*capacity),compactO=o.subarray(0,16+32*capacity);
+   assert.deepEqual(decodeCompactOrderPage(compactB,side),{...p,capacity});
+   assert.deepEqual(decodeCompactBook(compactB,compactO,side),{...p,capacity,entries:owners});
+   if(capacity<32){
+    assert.throws(()=>decodeOrderPage(compactB,side),/1552/);
+    assert.throws(()=>decodeOwnerPage(compactO,p),/1040/);
+   }
+  }
+ }
+});
+test("compact decoder rejects malformed size, count, owner pairing, and nonzero tails",()=>{
+ const b=page("ask"),o=Buffer.alloc(1040);
+ o.writeUInt16LE(1);o.fill(7,16,48);
+ const compactB=Buffer.from(b.subarray(0,112)),compactO=Buffer.from(o.subarray(0,80));
+ const p=decodeCompactOrderPage(compactB,"ask");
+ assert.equal(p.capacity,2);
+ assert.throws(()=>decodeCompactOrderPage(Buffer.alloc(16+3*48),"ask"),/capacity/);
+ assert.throws(()=>decodeCompactOrderPage(Buffer.alloc(15),"ask"),/capacity/);
+ assert.throws(()=>decodeCompactOrderPage(compactB.subarray(0,-1),"ask"),/capacity/);
+ assert.throws(()=>decodeCompactOwnerPage(compactO.subarray(0,48),p),/capacity mismatch/);
+ assert.throws(()=>decodeCompactOwnerPage(compactO,decodeOrderPage(b,"ask")),/capacity mismatch/);
+ compactB.writeUInt16LE(3);
+ assert.throws(()=>decodeCompactOrderPage(compactB,"ask"),/length/);
+ compactB.writeUInt16LE(1);compactB[64]=1;
+ assert.throws(()=>decodeCompactOrderPage(compactB,"ask"),/trailing/);
+ compactB[64]=0;compactO[48]=1;
+ assert.throws(()=>decodeCompactBook(compactB,compactO,"ask"),/trailing/);
+ compactO[48]=0;compactO.writeUInt16LE(3);
+ assert.throws(()=>decodeCompactBook(compactB,compactO,"ask"),/length/);
+ compactO.writeUInt16LE(1);compactO.fill(0,16,48);
+ assert.throws(()=>decodeCompactBook(compactB,compactO,"ask"),/Empty owner/);
+ compactO.fill(7,16,48);compactO.writeUInt32LE(1,2);
+ assert.throws(()=>decodeCompactBook(compactB,compactO,"ask"),/link mismatch/);
 });
