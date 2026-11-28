@@ -233,7 +233,6 @@ pub(super) fn execute(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]
 
 #[cfg(test)]
 mod tests {
-    use super::*;
 
     #[test]
     fn direct_credit_matches_lazy_allocation_and_preserves_old_liabilities() {

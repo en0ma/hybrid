@@ -423,3 +423,52 @@ export function validateEagerDiagnostic(row){
  if(v.footprint.slot<last||v.preTradeFootprint.slot>execute)throw Error("Invalid eager diagnostic footprint slot");
  return true;
 }
+
+/** Fee-equivalent direct settlement diagnostic. Retains the primary lazy
+ * and zero-fee FIFO diagnostic, with independent receipt and wallet evidence. */
+export function validateDirectDiagnostic(row){
+ validateFullFillPair(row);
+ validateEagerDiagnostic(row);
+ const v=row.directDiagnostic,n=row.makers,fill=BigInt(n)*100n,fee=fill/100n,fund=1000000000n;
+ if(!v||v.verified!==true||v.settlementMode!=="direct-pro-rata-full-fill"||v.programId!==row.hybrid.programId||
+  new Set([row.hybrid.market,row.manifest.market,row.eagerDiagnostic.market,v.market]).size!==4||
+  new Set([row.baseMint,row.quoteMint,row.eagerDiagnostic.baseMint,row.eagerDiagnostic.quoteMint,v.baseMint,v.quoteMint]).size!==6||
+  v.protocolFeeQuoteAtoms!==String(fee)||v.grossBaseAtoms!==String(fill)||v.grossQuoteAtoms!==String(fill)||
+  v.noEpoch!==true||v.payouts?.length!==n||v.payouts.some(x=>x!=="100")||
+  v.inventoryUtilization?.numerator!==String(fill)||v.inventoryUtilization?.denominator!==String(BigInt(n)*fund)||
+  v.walletKeys?.length!==n+1||v.walletKeys.some((x,i)=>x.owner!==(i<n?row.makerOwners[i]:row.taker))||
+  new Set([...row.eagerDiagnostic.walletKeys,...v.walletKeys].flatMap(x=>[x.base,x.quote])).size!==4*(n+1)||
+  v.creditedVaults?.base!=="0"||v.creditedVaults?.quote!==String(fill+fee)||
+  String(v.finalVaults?.base)!=="0"||String(v.finalVaults?.quote)!==String(fee)||v.pendingAttempt)
+  throw Error("Invalid direct diagnostic economics");
+ const stages=[["initialize",39],...Array.from({length:n},()=>[["initialize",12],["deposit",13],["place",6]]).flat(),
+  ["execute",48],...Array.from({length:n},()=>["payout",14])];
+ const receipts=[...row.hybrid.receipts,...row.manifest.receipts,...row.eagerDiagnostic.receipts,...(v.receipts??[])];
+ if(v.receipts?.length!==stages.length||v.receipts.some((x,i)=>x.stage!==stages[i][0]||x.opcode!==stages[i][1]||
+  !validInt(x.slot)||x.slot===0||(i>0&&x.slot<v.receipts[i-1].slot))||
+  new Set(receipts.map(x=>x.signature)).size!==receipts.length||
+  JSON.stringify(summarizeReceipts(v.receipts))!==JSON.stringify(v.metrics))
+  throw Error("Invalid direct diagnostic receipt roster");
+ const execute=v.receipts.find(x=>x.stage==="execute").slot,last=v.receipts.at(-1).slot;
+ for(const [states,credit,min] of [[v.credited,"100",execute],[v.finalMakers,"0",last]]){
+  if(states?.length!==n||states.some((x,i)=>x.owner!==row.makerOwners[i]||x.freeQuote!==credit||
+   x.freeBase!=="0"||x.lockedBase!=="0"||x.lockedQuote!=="0"||x.orderCount!==0||!validInt(x.slot)||x.slot<min))
+   throw Error("Invalid direct diagnostic maker reconciliation");
+ }
+ const wallet=(x,b,q)=>String(x?.base)===String(b)&&String(x?.quote)===String(q);
+ if(v.preSettlementWallets?.length!==n+1||v.finalWallets?.length!==n+1||
+  !v.preSettlementWallets.every((x,i)=>wallet(x,i<n?fund-100n:fund,fund))||
+  !v.finalWallets.every((x,i)=>wallet(x,i<n?fund-100n:fund+fill,i<n?fund+100n:fund-fill-fee)))
+  throw Error("Invalid direct diagnostic external wallets");
+ for(const f of [v.preTradeFootprint,v.footprint]){
+  if(!validInt(f?.slot)||f.slot===0||!Array.isArray(f.accounts)||f.accounts.length!==9+n||
+   new Set(f.accounts.map(x=>x.address)).size!==f.accounts.length||
+   f.accounts.some(x=>!validInt(x.bytes)||!validInt(x.lamports)||!/^[0-9a-f]{64}$/.test(x.dataSha256??""))||
+   f.bytes!==f.accounts.reduce((sum,x)=>sum+x.bytes,0)||f.lamports!==f.accounts.reduce((sum,x)=>sum+x.lamports,0))
+   throw Error("Invalid direct diagnostic footprint");
+ }
+ if(v.footprint.slot<last||v.preTradeFootprint.slot>execute)throw Error("Invalid direct diagnostic footprint slot");
+ return {scope:"separate fee-equivalent direct credit; no competitive acceptance",
+  lazy:row.hybrid.metrics,direct:v.metrics,manifest:row.manifest.metrics,
+  finalLamports:{lazy:row.hybrid.footprint.lamports,direct:v.footprint.lamports,manifest:row.manifest.footprint.lamports}};
+}

@@ -351,3 +351,21 @@ Main Verification and PR Gate rejected formatting; apply exact rustfmt
 diffs from job 141133837886, with no logic change. Existing empirical
 smoke does not exercise opcode 48. Direct funded evidence and feature
 benchmark contracts/tests remain outstanding.
+
+## Increment 37: funded direct credit diagnostic and Clippy correction
+
+49303bd passed seven workflows, clean exact-head review; PR Gate
+core Clippy rejected unused test import (job 141140845384).
+Remove import, no warning suppression. Add separate funded direct
+same-price full-fill diagnostic for cases 1 and 8 trial 0 in PR
+CI and manual opt-in; preserve original primary lazy/Manifest and
+eager diagnostic fixtures. Same maker/taker keys, fresh mints and
+wallets, same 100 bps fee as primary lazy, actual opcode 48 and
+all opcode 14 signed wallet withdrawals; reconcile credited/final
+maker states, vault balances, absence of new epochs, rent footprint,
+unique receipt roster, stage/opcode and complete economic conservation.
+Separate CI evidence gate publishes lazy/direct/Manifest costs;
+no replacement of original benchmarks or competitive acceptance.
+No local dependency/toolchain execution; fresh CI required.
+Dedicated hostile rollback tests, direct SDK ABI, differentiated
+feature benchmark contracts and full distributions remain outstanding.

@@ -15,7 +15,7 @@ import {prepareSettlement} from "../../sdk/src/settlement-plan.mjs";
 import {buildSettlementClaim,recoverEpochProofs,reserveVaultFloor} from "../../sdk/src/settlement.mjs";
 import {loadLiveMakerSnapshot} from "../../sdk/src/maker-live-snapshot.mjs";
 import {canonicalSqrtPriceX64} from "../../sdk/src/quote-orders.mjs";
-import {auditExecutedReceipt,summarizeReceipts,validateFullFillPair,validateTwoMarketPair,validatePartialPair,validateStressPair,validateEagerDiagnostic,submitAndReconcileOnce,waitForFinalized,MANIFEST_PIN} from "./m84-metrics.mjs";
+import {auditExecutedReceipt,summarizeReceipts,validateFullFillPair,validateTwoMarketPair,validatePartialPair,validateStressPair,validateEagerDiagnostic,validateDirectDiagnostic,submitAndReconcileOnce,waitForFinalized,MANIFEST_PIN} from "./m84-metrics.mjs";
 const {PublicKey,Keypair,Connection,SystemProgram,ComputeBudgetProgram,TransactionMessage,VersionedTransaction}=web3;
 const H=new PublicKey(PROGRAM_ID),M=new PublicKey("MNFSTqtC93rEfYHB6hF82sKdZpUDFWkViLByLd1k1Ms");
 const T=new PublicKey(TOKEN_PROGRAM_ID),T22=new PublicKey("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
@@ -275,13 +275,19 @@ async function hybrid(f,accounts,result){
  async function finish(){
  await checkOpen();
  const start=await walletState(accounts,f);
- if(f.eagerDiagnostic){
-  fail(price===1n&&!f.partial&&[1,8].includes(f.makers.length),"Unsupported eager diagnostic");
-  result.settlementMode="eager-fifo-full-fill";
-  await send(result,"execute",mk,H,[swap(H,{market:mk,custody,page:askPage,ownerPage:askOwner,
-   taker:f.taker.publicKey,takerQuote:taker.quote,takerBase:taker.base,quoteVault,baseVault,
-   vaultAuthority:authority,tokenProgram:T,makerBalances:balances},
-   {side:"buy",mode:"exact-out",amount:fill,limit:gross})],f.taker);
+ if(f.eagerDiagnostic||f.directDiagnostic){
+  fail(price===1n&&!f.partial&&[1,8].includes(f.makers.length)&&!(f.eagerDiagnostic&&f.directDiagnostic),"Unsupported direct/eager diagnostic");
+  const direct=!!f.directDiagnostic,chargedFee=direct?fee:0n;
+  result.settlementMode=direct?"direct-pro-rata-full-fill":"eager-fifo-full-fill";
+  const execution=direct?ix(H,[meta(mk,true),meta(custody,true),meta(reserve,true),meta(askPage,true),meta(askOwner,true),
+   meta(f.taker.publicKey,false,true),meta(taker.quote,true),meta(taker.base,true),meta(quoteVault,true),meta(baseVault,true),
+   meta(f.quoteMint),meta(f.baseMint),meta(authority),meta(T),...balances.map(b=>meta(b,true))],
+   Buffer.concat([Buffer.from([48]),u64(fill),u64(gross+chargedFee)])):
+   swap(H,{market:mk,custody,page:askPage,ownerPage:askOwner,
+    taker:f.taker.publicKey,takerQuote:taker.quote,takerBase:taker.base,quoteVault,baseVault,
+    vaultAuthority:authority,tokenProgram:T,makerBalances:balances},
+    {side:"buy",mode:"exact-out",amount:fill,limit:gross});
+  await send(result,"execute",mk,H,[execution],f.taker);
   // Before external payout, independently reconcile every eager credit.
   const credited=[];
   for(const maker of f.makers){
@@ -294,10 +300,10 @@ async function hybrid(f,accounts,result){
   }
   const cCredit=decodeSettlementCustody((await rpc.getAccountInfo(custody,"finalized")).data);
   fail(cCredit.totalBase===0n&&cCredit.totalQuote===gross&&
-   await amount(baseVault,f.baseMint,authority)===0n&&await amount(quoteVault,f.quoteMint,authority)===gross,
-   "Eager credited custody mismatch");
+   await amount(baseVault,f.baseMint,authority)===0n&&await amount(quoteVault,f.quoteMint,authority)===gross+chargedFee,
+   "Direct/eager credited custody mismatch");
   result.credited=credited;
-  result.creditedVaults={base:"0",quote:String(gross)};
+  result.creditedVaults={base:"0",quote:String(gross+chargedFee)};
   await checkpoint();
   for(const [i,maker] of f.makers.entries()){
    await send(result,"payout",mk,H,[transferMakerCollateral(H,{market:mk,custody,makerBalance:balances[i],
@@ -310,8 +316,9 @@ async function hybrid(f,accounts,result){
   for(const maker of f.makers){
    const state=await makerSnapshot(maker,"finalized",result.receipts.at(-1).slot);
    fail(state.ownedOrders.length===0&&["freeBase","lockedBase","freeQuote","lockedQuote"].every(k=>state.inventory[k]===0n)&&
-    !state.pendingLazySettlement&&state.reserveState.baseFees===0n&&state.reserveState.quoteFees===0n,
-    "Eager final maker or reserve mismatch");
+    !state.pendingLazySettlement&&state.reserveState.baseFees===0n&&state.reserveState.quoteFees===chargedFee&&
+    state.reserveState.nextEpochId===0n,
+    "Direct/eager final maker or reserve mismatch");
    finalMakers.push({owner:pk(maker.publicKey),freeBase:"0",lockedBase:"0",freeQuote:"0",lockedQuote:"0",
     orderCount:0,slot:state.slot});
   }
@@ -319,7 +326,7 @@ async function hybrid(f,accounts,result){
   fail(!(await rpc.getAccountInfo(epochZero,"finalized")),"Eager diagnostic unexpectedly sealed epoch");
   result.noEpoch=true;result.finalMakers=finalMakers;
   result.footprint=await footprint([mk,askPage,askOwner,bidPage,bidOwner,custody,reserve,baseVault,quoteVault,...balances]);
-  await verifyPayout(result,f,accounts,{base:await amount(baseVault,f.baseMint,authority),quote:await amount(quoteVault,f.quoteMint,authority)},0n,start);
+  await verifyPayout(result,f,accounts,{base:await amount(baseVault,f.baseMint,authority),quote:await amount(quoteVault,f.quoteMint,authority)},chargedFee,start);
   return result;
  }
  const fresh=await snap(),prepared=prepareSettlement(H,fresh,{payer:f.taker.publicKey,systemProgram:SYS},
@@ -630,6 +637,20 @@ async function main(){
     await checkpoint();
     await hybrid(eager,eagerAccounts,row.eagerDiagnostic);
     validateEagerDiagnostic(row);
+    // Separate fee-equivalent direct settlement, never replaces lazy primary.
+    if(process.env.M86_DIRECT_DIAGNOSTIC==="1"&&trial===0){
+     const direct={...f,directDiagnostic:true,baseMint:key().publicKey,quoteMint:key().publicKey};
+     for(const mint of [direct.baseMint,direct.quoteMint]){
+      const data=classicMintBytes(f.payer.publicKey);data.writeBigUInt64LE(BigInt(makers+1)*FUND,36);
+      await seed(mint,T,data);
+     }
+     const directAccounts=await externalAccounts(direct);
+     row.directDiagnostic={baseMint:pk(direct.baseMint),quoteMint:pk(direct.quoteMint),
+      walletKeys:directAccounts.map(a=>({owner:pk(a.owner.publicKey),base:pk(a.base),quote:pk(a.quote)}))};
+     await checkpoint();
+     await hybrid(direct,directAccounts,row.directDiagnostic);
+     validateDirectDiagnostic(row);
+    }
    }
    // Opt-in only, after the original paired workload and eager diagnostic.
    // Extra fixture keys never replace any primary market or wallet account.
