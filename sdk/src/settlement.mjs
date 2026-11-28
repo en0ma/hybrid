@@ -70,9 +70,21 @@ export function decodeLazyReserve(data){
   return {bump:b[9],marketHex:hex(b.subarray(16,48)),genesisHex:hex(b.subarray(48,80)),
     nextEpochId,makerBaseCredit,makerQuoteCredit,makerBaseDebit,makerQuoteDebit,baseFees,quoteFees};
 }
+// Account storage V2 is independent of the existing V1 commitment/proof
+// domain. Keep all decoded fields and proof construction identical.
+export function compactEpochBytes(makerCount){
+  if(!Number.isSafeInteger(makerCount)||makerCount<1||makerCount>4096)
+    throw new RangeError("Invalid frozen epoch maker count");
+  return 400+Math.ceil(makerCount/64)*8;
+}
 export function decodeFrozenEpoch(data){
-  const b=fixed(data,912,"HYBEPOCH");
+  if(!(data instanceof Uint8Array))throw new TypeError("Expected binary account data");
+  const b=Buffer.from(data);
+  if(b.length<400||b.length>912||!b.subarray(0,8).equals(Buffer.from("HYBEPOCH"))||
+    (b[8]!==1&&b[8]!==2))throw new Error("Invalid HYBEPOCH layout");
   const side=b[11],makerCount=b.readUInt32LE(232),claimedCount=b.readUInt32LE(348);
+  const compactSize=compactEpochBytes(makerCount);
+  if(b.length!==(b[8]===1?912:compactSize))throw new Error("Invalid HYBEPOCH length");
   const totals=vector(b,236,6),remaining=vector(b,352,6);
   const tickSqrtPriceX64=b.readBigUInt64LE(152)|(b.readBigUInt64LE(160)<<64n);
   const fields=[16,48,80,112,168,200,284,316].map(i=>b.subarray(i,i+32));
@@ -83,7 +95,7 @@ export function decodeFrozenEpoch(data){
     (side===0?(!totals[0]||totals[1]||totals[2]||totals[4]):
       (!totals[1]||totals[0]||totals[3]||totals[5])))throw new Error("Invalid frozen epoch");
   const claimed=[];
-  for(let i=0;i<4096;i++)if(b[400+(i>>3)]&(1<<(i%8))){
+  for(let i=0;i<(b.length-400)*8;i++)if(b[400+(i>>3)]&(1<<(i%8))){
     if(i>=makerCount)throw new Error("Claim outside roster");claimed.push(i);
   }
   if(claimed.length!==claimedCount)throw new Error("Bitmap count mismatch");
