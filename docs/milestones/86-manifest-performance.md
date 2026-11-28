@@ -1,0 +1,48 @@
+# Milestone 86: Beat pinned Manifest benchmarks
+
+Status: planned; based on merged M84 `1f42870d40cac197052ff5b5b890584f7f6d7fef`. M85 (production security, PR #84) remains a separate milestone. M86 may be developed alongside audit preparation, but **both M85 and M86 must be accepted before launch approval**. No public deployment, mainnet activation, or relaxation of security invariants is authorized.
+
+## Objective
+
+Deliver a demonstrably faster and more capital-efficient Hybrid active-book path than pinned Manifest, not a favorable subset or an estimated improvement. M84 found large disadvantages, particularly proof/claim compute and allocated account footprint. Keep every M84 result as the immutable pre-optimization baseline. Preserve deterministic execution, ownership and price/quantity semantics, solvency, replay protection, permission boundaries, recoverability, and the existing SBF, fuzz, CU and ELF limits.
+
+## Verified starting point
+
+M84 exact head `594cc938d54865c6fd7b23d64b14f35bc0f4d338`; Manifest `d04b7aa90b098ba64ebcdf398e9a24d89a9114d8`; Agave v4.3.0 and Surfpool 1.8.0. [Consolidated verified run 46145563649](https://github.com/en0ma/hybrid/actions/runs/46145563649), aggregate job 140983758668. [M84](84-empirical-benchmarks.md) records previous runs and scope. The table is actual execution plus all external-wallet maker payouts, summed across markets where applicable. CU can vary by PDA bump; these are reference observations, not fixed future caps.
+
+| Workload | Hybrid settlement CU | Manifest settlement CU | Hybrid final allocated lamports | Manifest final allocated lamports |
+|---|---:|---:|---:|---:|
+| One maker | 309,874 | 11,848 | 42,722,800 | 6,553,200 |
+| Eight makers | 1,956,231 | 41,218 | 51,257,200 | 12,242,800 |
+| Two-market inventory | 588,231 | 23,704 | 85,445,600 | 13,106,400 |
+| Partial fill / cancel / replace / retry | 104,131 | 11,736 | 38,658,800 | 7,366,000 |
+| Adverse-price stress | 187,276 | 23,724 | 77,317,600 | 14,732,000 |
+
+Stress negative-attempt CU: Hybrid 30,802; Manifest 7,162; same failed transaction fees (10,000 lamports per protocol). Footprint is allocated rent-bearing state, not fees.
+
+## Non-negotiable competitive acceptance gates
+
+1. All five original paired scenarios execute against **actual pinned SBF** with identical funding, actor distribution, mints, gross quantity/price, external-wallet payout endpoint and failure/recovery behavior. Use the committed M84 workload contract, not a new hand-selected comparison. Keep old lazy path and active path separately measured; a new fast path may win only if it preserves the scenario's complete economic and security semantics. Report fee differences and all setup/mutation/payout/failure costs; do not move work outside the measurement window.
+2. On every scenario, optimized Hybrid median **total settlement CU strictly below Manifest**, with a target of at least 10% lower and p95 no higher. Measure at least 20 independent randomized paired fixtures per scenario, with identical actor keys and funding in each pair, reproducible seed list, pinned toolchain/builds and published raw observations. Report min/median/p95/max, paired ratios and uncertainty; do not select favorable PDA bumps. Gate on the concurrent measured Manifest result, not a historic constant. A short CI smoke lane may precede the full release benchmark but cannot substitute for it.
+3. End-to-end successful lifecycle CU, packet bytes, total network fees and final allocated state lamports must each be no worse than Manifest for equivalent measured work. For stress, total incurred CU includes the actual failed withdrawal transactions, and failed transaction CU must not exceed Manifest. Include creation costs with equivalent signed setup (M84 seeded Hybrid setup is not comparable). If a trade-off or semantic mismatch makes a gate infeasible, retain the failing result and seek explicit operator decision; do not declare victory by changing the gate. No reduction in payout accessibility, fill quality or available inventory.
+4. Preserve or improve custody floors, strict receipt identity/finality, exact error rejection, checked arithmetic, proof domain separation, single-claim/replay rejection, cancellation/replace behavior, cross-market isolation, bounded resource use and existing security tests. Require independently reviewed changes, no unresolved review findings, exact-head all CI green and a dedicated security review receipt. No production launch on the strength of a benchmark alone.
+
+## Implementation phases
+
+- [ ] **P0 — Profile and reproduce.** Freeze M84 baseline; instrument instruction-level CU attribution in SBF (claim proof/hash verification, PDA derivation, deserialization/serialization, SPL CPI, rent/initialization), measure worst-case account fanout, publish reproducible profiling and optimization budget.
+- [ ] **P1 — Fast active-book execution.** Profile active-only fill, cancellation, replacement, deposit and withdrawal; eliminate redundant reads/copies/derivations with authenticated domain checks, minimize hot-path account metas, use checked bounded arithmetic and efficient layout. Do not bypass custody or token owner validation.
+- [ ] **P2 — Settlement architecture.** Investigate direct credit plus safe aggregated external payout, amortized proof verification or a bounded batch claim; compare eager vs lazy by fanout and actual full payout costs. Maintain existing lazy epoch/proof behavior and compatibility until migrations and adversarial tests prove otherwise; no trusting off-chain roots or unsigned payouts. Evaluate compact authenticated state and reclaimable epoch rent without losing replay protection.
+- [ ] **P3 — Cross-market and stress.** Optimize local collateral/seat layout and locked-withdraw rejection, exact signed receipt reconciliation and concurrent state isolation. Measure any shared collateral design separately and only after aggregate solvency and adversarial testing; do not call unimplemented global reuse a win.
+- [ ] **P4 — Competitive evidence gate.** Repeat all five workloads with complete receipt/state evidence, signed equivalent market creation, distribution summaries and failing-case retention. Add machine-enforced per-case thresholds, regression tests for missing/altered evidence, and an artifact with pre/post comparison. Preserve M84 baseline and negative results.
+- [ ] **P5 — Review and close.** Differential/fuzz, SBF/ELF, security review and independent audit of any changed settlement architecture; report migration and rollback plan. Merge only exact tested head, sequentially with main; rebase M85 as needed. Require M86 acceptance plus M85 production approval before launch.
+
+## Out of scope
+
+No claim about passive/AMM superiority, Manifest global/reverse order competitiveness, oracle-driven liquidation, or mainnet latency from these local ASK workloads. Separate benchmark contracts required for those claims. No security or correctness concession to beat a CU number.
+
+## Exit
+
+- [ ] Five paired workloads meet competitive gates and all negative/finality/solvency checks.
+- [ ] Exact-head existing CI and expanded empirical gate green; full release distributions archived.
+- [ ] Independent security review and M85 integration/launch dependency recorded.
+- [ ] Operator accepts performance evidence and authorizes merge; production activation remains separately authorized.
