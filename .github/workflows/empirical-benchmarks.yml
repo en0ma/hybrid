@@ -7,6 +7,11 @@ on:
         type: boolean
         required: false
         default: false
+      signed_setup_diagnostic:
+        description: "Run separate signed setup diagnostic on case 1, trial 0"
+        type: boolean
+        required: false
+        default: false
   pull_request:
     branches: [main]
 permissions:
@@ -25,6 +30,7 @@ jobs:
     env:
       M84_CASE_MAKERS: ${{ matrix.makers }}
       M86_FIXTURE_TRIAL: ${{ matrix.trial }}
+      M86_SIGNED_SETUP_DIAGNOSTIC: ${{ matrix.makers == 1 && matrix.trial == 0 && (github.event_name == 'pull_request' || inputs.signed_setup_diagnostic) && '1' || '0' }}
       SOLANA_RPC_URL: http://127.0.0.1:8899
       M84_OFFLINE_FIXTURE: "1"
       HYBRID_BENCHMARK_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -79,7 +85,7 @@ jobs:
         working-directory: devnet-demo
         run: |
           npm install --no-save --no-audit --no-fund
-          node --test src/m84-metrics.test.mjs src/m86-fixture.test.mjs src/m86-distribution.test.mjs
+          node --test src/m84-metrics.test.mjs src/m86-fixture.test.mjs src/m86-distribution.test.mjs src/m86-signed-setup.test.mjs src/m86-signed-setup-receipts.test.mjs
       - name: Start disposable offline Surfpool
         working-directory: devnet-demo
         run: |
@@ -107,6 +113,50 @@ jobs:
             manifestCommit:MANIFEST_PIN,makers:Number(process.env.M84_CASE_MAKERS),fixtureTrial:Number(process.env.M86_FIXTURE_TRIAL),requireEagerDiagnostic:true});
           console.log(JSON.stringify(r.cases.map(c=>({name:c.name,hybrid:c.hybrid.metrics??c.hybrid.markets.map(m=>({...m.metrics,rejectedWithdrawal:m.rejectedWithdrawal})),manifest:c.manifest.metrics??c.manifest.markets.map(m=>({...m.metrics,rejectedWithdrawal:m.rejectedWithdrawal}))})),null,2));
           '
+      - name: Require separate signed setup diagnostic evidence
+        if: env.M86_SIGNED_SETUP_DIAGNOSTIC == '1'
+        working-directory: devnet-demo
+        run: |
+          node --input-type=module -e '
+          import {readFileSync} from "node:fs";
+          const r=JSON.parse(readFileSync(".m84-evidence/m84-empirical.json"));
+          const row=r.cases[0], s=row?.signedSetupDiagnostic;
+          const fail=(ok,msg)=>{if(!ok)throw Error(msg);};
+          fail(r.complete===true&&r.hybridCommit===process.env.HYBRID_BENCHMARK_COMMIT&&
+            r.fixtureTrial===0&&r.selectedMakers.join(",")==="1"&&
+            s?.verified===true&&s.kind==="signed-active-setup-diagnostic"&&s.network==="offline-surfpool"&&
+            s.genesis===r.genesis&&s.accounts.baseMint===row.baseMint&&s.accounts.quoteMint===row.quoteMint,
+            "Missing exact-head signed setup diagnostic");
+          const stages=["create-base-vault","create-quote-vault","create-market"];
+          fail(s.receipts?.length===3&&s.attempts?.length===3&&
+            new Set(s.receipts.map(x=>x.signature)).size===3&&
+            s.receipts.every((x,i)=>x.stage===stages[i]&&x.opcode===[18,18,47][i]&&
+              x.signature===s.attempts[i].signature&&s.attempts[i].status==="finalized"&&
+              x.slot===s.attempts[i].slot&&x.computeUnits===s.attempts[i].computeUnits&&
+              x.feeLamports===s.attempts[i].feeLamports&&
+              Buffer.from(s.attempts[i].wireBase64,"base64").length===x.packetBytes&&
+              Number.isSafeInteger(x.computeUnits)&&x.computeUnits>0&&
+              Number.isSafeInteger(x.feeLamports)&&x.feeLamports>0&&
+              x.packetBytes>0&&x.packetBytes<=1232&&
+              (i===0||x.slot>=s.receipts[i-1].slot)),"Invalid signed setup receipt roster");
+          const sum=(rows,key)=>rows.reduce((n,x)=>n+x[key],0);
+          fail(s.metrics.transactionCount===3&&s.metrics.computeUnits===sum(s.receipts,"computeUnits")&&
+            s.metrics.packetBytesTotal===sum(s.receipts,"packetBytes")&&
+            s.metrics.packetBytesMax===Math.max(...s.receipts.map(x=>x.packetBytes))&&
+            s.metrics.feeLamports===sum(s.receipts,"feeLamports"),"Setup receipt totals mismatch");
+          const roles=["market","custody","askPage","askOwnerPage","bidPage","bidOwnerPage","baseVault","quoteVault"];
+          const sizes=[128,192,1552,1040,1552,1040,165,165];
+          fail(s.footprint.accounts.length===8&&new Set(s.footprint.accounts.map(x=>x.address)).size===8&&
+            s.footprint.accounts.every((x,i)=>x.address===s.accounts[roles[i]]&&x.bytes===sizes[i]&&
+              Number.isSafeInteger(x.lamports)&&x.lamports>0&&/^[0-9a-f]{64}$/.test(x.dataSha256))&&
+            s.footprint.slot>=s.receipts[2].slot&&s.payerAfter.slot===s.footprint.slot&&
+            s.footprint.bytes===sum(s.footprint.accounts,"bytes")&&
+            s.footprint.lamports===sum(s.footprint.accounts,"lamports")&&
+            s.payerBefore.lamports-s.payerAfter.lamports===s.footprint.lamports+s.metrics.feeLamports,
+            "Invalid signed setup footprint or payer reconciliation");
+          console.log(JSON.stringify({scope:"separate signed setup diagnostic; excludes reserve and fixture funding",
+            metrics:s.metrics,footprint:s.footprint,payerBefore:s.payerBefore,payerAfter:s.payerAfter},null,2));
+          '
       - name: Print bounded partial evidence on failure
         if: failure()
         working-directory: devnet-demo
@@ -118,7 +168,8 @@ jobs:
             console.log(JSON.stringify({error:r.error,cases:r.cases.map(c=>({
               name:c.name,hybrid:{receipts:c.hybrid?.receipts,pendingAttempt:c.hybrid?.pendingAttempt,
                 snapshotDiagnostics:c.hybrid?.snapshotDiagnostics},
-              manifest:{receipts:c.manifest?.receipts,pendingAttempt:c.manifest?.pendingAttempt}
+              manifest:{receipts:c.manifest?.receipts,pendingAttempt:c.manifest?.pendingAttempt},
+              signedSetupDiagnostic:c.signedSetupDiagnostic
             }))},null,2));
             '
           fi
