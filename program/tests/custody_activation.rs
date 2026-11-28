@@ -369,7 +369,12 @@ async fn signed_market_initialization_creates_canonical_heads_and_custody() {
     let (custody, _) = Pubkey::find_program_address(&[b"custody", market_key.as_ref()], &ID);
     let (authority, _) =
         Pubkey::find_program_address(&[b"vault-authority", market_key.as_ref()], &ID);
-    let seeds: [&[u8]; 4] = [b"ask-page", b"ask-owner-page", b"bid-page", b"bid-owner-page"];
+    let seeds: [&[u8]; 4] = [
+        b"ask-page",
+        b"ask-owner-page",
+        b"bid-page",
+        b"bid-owner-page",
+    ];
     let heads = seeds.map(|seed| {
         Pubkey::find_program_address(&[seed, market_key.as_ref(), &0u32.to_le_bytes()], &ID).0
     });
@@ -515,7 +520,12 @@ async fn signed_market_initialization_creates_canonical_heads_and_custody() {
     assert_eq!(state.total_base, 0);
     assert_eq!(state.total_quote, 0);
     for (i, key) in heads.into_iter().enumerate() {
-        let page = context.banks_client.get_account(key).await.unwrap().unwrap();
+        let page = context
+            .banks_client
+            .get_account(key)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(page.owner, ID);
         let links = PageLinks::new(0, None, None);
         if i == 0 {
@@ -539,12 +549,8 @@ async fn signed_market_initialization_creates_canonical_heads_and_custody() {
         }
     }
     let hash = context.get_new_latest_blockhash().await.unwrap();
-    let tx = Transaction::new_signed_with_payer(
-        &[init],
-        Some(&payer),
-        &[&context.payer, &market],
-        hash,
-    );
+    let tx =
+        Transaction::new_signed_with_payer(&[init], Some(&payer), &[&context.payer, &market], hash);
     assert!(context.banks_client.process_transaction(tx).await.is_err());
     assert_eq!(
         context
