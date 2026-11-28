@@ -575,6 +575,16 @@ fn seal(f: &Fixture, payer: Pubkey, base: u64, limit: u64) -> Instruction {
     }
 }
 
+fn direct_ask(f: &Fixture, payer: Pubkey, base: u64, limit: u64) -> Instruction {
+    let mut instruction = seal(f, payer, base, limit);
+    instruction.data[0] = 48;
+    instruction.accounts.remove(3);
+    instruction.accounts.truncate(14);
+    instruction.accounts.push(AccountMeta::new(f.balance_a, false));
+    instruction.accounts.push(AccountMeta::new(f.balance_b, false));
+    instruction
+}
+
 fn seal_bid(f: &Fixture, payer: Pubkey, base: u64, min_quote: u64) -> Instruction {
     let mut instruction = seal(f, payer, base, min_quote);
     instruction.data[0] = 42;
@@ -3592,4 +3602,196 @@ async fn three_interleaved_ask_bid_ask_epochs_reconcile_shared_vaults() {
         assert_eq!(balance.locked_base, 0);
         assert_eq!(balance.locked_quote, remaining_quote);
     }
+}
+
+// Execute a real lazy epoch first. Direct settlement must neither consume
+// nor alter those historic claims. Both preflight and late SPL failures
+// must preserve full account state, not merely aggregate token amounts.
+#[tokio::test]
+async fn direct_ask_preserves_pending_epochs_and_rolls_back_hostile_accounts() {
+    let mut f = fixture(false);
+    let mut context = f.test.take().unwrap().start_with_context().await;
+    let payer = context.payer.pubkey();
+    tx(&mut context, initialize(&f, payer), &[&f.market_signer])
+        .await
+        .unwrap();
+    tx(&mut context, seal(&f, payer, 150, 151), &[&f.taker])
+        .await
+        .unwrap();
+    let epoch_data = bytes(&mut context, f.epoch).await;
+    let epoch = assert_compact_epoch(&epoch_data);
+    let old_reserve = LazyReserve::decode(&bytes(&mut context, f.reserve).await).unwrap();
+    assert_eq!(old_reserve.maker_base_debit, 150);
+    assert_eq!(old_reserve.maker_quote_credit, 150);
+    assert_eq!(old_reserve.next_epoch_id, 1);
+    let (epoch_one, _) = Pubkey::find_program_address(
+        &[b"frozen-epoch", f.market.as_ref(), &1u64.to_le_bytes()],
+        &ID,
+    );
+    let observed = [
+        f.market,
+        f.custody,
+        f.reserve,
+        f.epoch,
+        epoch_one,
+        f.ask,
+        f.owners,
+        f.balance_a,
+        f.balance_b,
+        f.taker_quote,
+        f.taker_base,
+        f.quote_vault,
+        f.base_vault,
+        f.destination_a,
+        f.destination_b,
+    ];
+    let mut before = Vec::new();
+    for key in observed {
+        before.push(context.banks_client.get_account(key).await.unwrap());
+    }
+    assert!(before[4].is_none());
+    let ix = direct_ask(&f, payer, 150, 151);
+    assert_eq!(ix.accounts.len(), 16);
+    for mode in 0..3 {
+        let mut bad = ix.clone();
+        match mode {
+            0 => bad.accounts.swap(14, 15),
+            1 => bad.accounts[15] = AccountMeta::new(f.balance_a, false),
+            _ => bad.accounts[14] = AccountMeta::new(f.destination_a, false),
+        }
+        assert!(tx(&mut context, bad, &[&f.taker]).await.is_err());
+        for (key, expected) in observed.iter().zip(&before) {
+            assert_eq!(
+                context.banks_client.get_account(*key).await.unwrap(),
+                *expected,
+            );
+        }
+    }
+
+    // Freeze the outgoing base destination *after* the genuine epoch has
+    // been sealed. The incoming quote transfer must succeed before SPL
+    // rejects the outgoing base transfer (TokenError::AccountFrozen).
+    let original = context
+        .banks_client
+        .get_account(f.taker_base)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut frozen = original.clone();
+    frozen.data[108] = 2;
+    context.set_account(
+        &f.taker_base,
+        &solana_account::AccountSharedData::from(frozen),
+    );
+    let mut frozen_before = Vec::new();
+    for key in observed {
+        frozen_before.push(context.banks_client.get_account(key).await.unwrap());
+    }
+    let blockhash = context.get_new_latest_blockhash().await.unwrap();
+    let signed = Transaction::new_signed_with_payer(
+        &[ix.clone()],
+        Some(&payer),
+        &[&context.payer, &f.taker],
+        blockhash,
+    );
+    assert!(bincode::serialize(&signed).unwrap().len() <= 1_232);
+    let outcome = context
+        .banks_client
+        .process_transaction_with_metadata(signed)
+        .await
+        .unwrap();
+    let error = outcome.result.unwrap_err();
+    assert_eq!(format!("{error:?}"), "InstructionError(0, Custom(17))");
+    let logs = outcome.metadata.unwrap().log_messages;
+    let success = format!("Program {TOKEN} success");
+    let failure = format!("Program {TOKEN} failed: custom program error: 0x11");
+    let first = logs.iter().position(|line| line == &success).unwrap();
+    assert!(logs[first + 1..].iter().any(|line| line == &failure));
+    for (key, expected) in observed.iter().zip(&frozen_before) {
+        assert_eq!(
+            context.banks_client.get_account(*key).await.unwrap(),
+            *expected,
+        );
+    }
+
+    context.set_account(
+        &f.taker_base,
+        &solana_account::AccountSharedData::from(original),
+    );
+    tx(&mut context, ix, &[&f.taker]).await.unwrap();
+    assert_eq!(bytes(&mut context, f.epoch).await, epoch_data);
+    assert!(context
+        .banks_client
+        .get_account(epoch_one)
+        .await
+        .unwrap()
+        .is_none());
+    let reserve = LazyReserve::decode(&bytes(&mut context, f.reserve).await).unwrap();
+    assert_eq!(
+        reserve,
+        LazyReserve {
+            quote_fees: old_reserve.quote_fees + 1,
+            ..old_reserve
+        }
+    );
+    let custody = CustodyState::decode_from(&bytes(&mut context, f.custody).await).unwrap();
+    assert_eq!((custody.total_base, custody.total_quote), (0, 150));
+    assert_eq!(amount(&bytes(&mut context, f.base_vault).await), 0);
+    assert_eq!(amount(&bytes(&mut context, f.quote_vault).await), 302);
+    assert_eq!(amount(&bytes(&mut context, f.taker_base).await), 300);
+    assert_eq!(amount(&bytes(&mut context, f.taker_quote).await), 198);
+    let a = MakerBalance::decode_from(&bytes(&mut context, f.balance_a).await).unwrap();
+    let b = MakerBalance::decode_from(&bytes(&mut context, f.balance_b).await).unwrap();
+    assert_eq!((a.locked_base, a.free_quote), (50, 50));
+    assert_eq!((b.locked_base, b.free_quote), (100, 100));
+    let market = MarketHeader::decode_from(&bytes(&mut context, f.market).await).unwrap();
+    assert_eq!(market.ask_count, 0);
+    assert!(AskPage::decode_from(&bytes(&mut context, f.ask).await)
+        .unwrap()
+        .is_empty());
+
+    // The original proofs must remain valid, in either claim order.
+    let leaf_a = leaf(
+        &epoch.header.commitment,
+        0,
+        f.maker_a.pubkey(),
+        100,
+        [50, 0, 0, 50, 0, 0],
+    );
+    let leaf_b = leaf(
+        &epoch.header.commitment,
+        1,
+        f.maker_b.pubkey(),
+        200,
+        [100, 0, 0, 100, 0, 1],
+    );
+    tx(
+        &mut context,
+        claim(&f, 1, leaf_a, f.destination_b),
+        &[&f.maker_b],
+    )
+    .await
+    .unwrap();
+    tx(
+        &mut context,
+        claim(&f, 0, leaf_b, f.destination_a),
+        &[&f.maker_a],
+    )
+    .await
+    .unwrap();
+    let paid = FrozenEpochView::decode(&bytes(&mut context, f.epoch).await).unwrap();
+    assert_eq!(paid.claimed_count, 2);
+    assert_eq!(paid.remaining, [0; 6]);
+    let reserve = LazyReserve::decode(&bytes(&mut context, f.reserve).await).unwrap();
+    assert_eq!(
+        (reserve.maker_base_debit, reserve.maker_quote_credit, reserve.quote_fees),
+        (0, 0, 2)
+    );
+    assert_eq!(amount(&bytes(&mut context, f.destination_a).await), 50);
+    assert_eq!(amount(&bytes(&mut context, f.destination_b).await), 100);
+    assert_eq!(amount(&bytes(&mut context, f.quote_vault).await), 152);
+    let a = MakerBalance::decode_from(&bytes(&mut context, f.balance_a).await).unwrap();
+    let b = MakerBalance::decode_from(&bytes(&mut context, f.balance_b).await).unwrap();
+    assert_eq!((a.locked_base, a.free_quote), (0, 50));
+    assert_eq!((b.locked_base, b.free_quote), (0, 100));
 }

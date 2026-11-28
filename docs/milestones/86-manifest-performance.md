@@ -369,3 +369,28 @@ no replacement of original benchmarks or competitive acceptance.
 No local dependency/toolchain execution; fresh CI required.
 Dedicated hostile rollback tests, direct SDK ABI, differentiated
 feature benchmark contracts and full distributions remain outstanding.
+
+## Increment 38: hostile direct credit SBF coverage
+
+df27b45 core, SBF, CU and ELF lane passed; merge gate correctly refused
+because of the unresolved P1 review finding requiring hostile opcode 48
+coverage. Case 1 funded direct diagnostic succeeded:
+[receipt evidence](https://github.com/en0ma/hybrid/actions/runs/46199301912/job/141147674163).
+Lazy/direct/Manifest settlement CU 89,923 / 79,359 / 11,852;
+execution 64,029 / 60,279 / 8,599; payout 25,894 / 19,080 / 3,253;
+final allocated lamports 40,162,480 / 37,439,600 / 6,553,200.
+Direct is 11.7% cheaper in settlement CU but still 6.7x Manifest;
+full successful lifecycle CU is worse than lazy (141,088 vs 135,152).
+Eight-maker evidence pending. No competitive win.
+
+Add actual SBF fixture with real SPL processor: seal a genuine lazy epoch,
+reject swapped, duplicated and substituted maker accounts; freeze outgoing
+taker base destination after sealing, assert exact SPL frozen error and
+logs proving incoming quote CPI succeeded first, compare full accounts
+(including old epoch and absence of new epoch) after every rejection.
+Restore fixture destination, execute direct credit, prove old reserve
+liabilities/epoch bytes intact, then claim old epoch in reverse order
+and reconcile maker balances, fees and vaults. No new production opcode
+or feature change. Fresh exact-head SBF and independent review required;
+do not resolve review thread until test passes and reviewer finding is
+addressed. No local Rust execution.
