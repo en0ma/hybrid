@@ -580,8 +580,12 @@ fn direct_ask(f: &Fixture, payer: Pubkey, base: u64, limit: u64) -> Instruction 
     instruction.data[0] = 48;
     instruction.accounts.remove(3);
     instruction.accounts.truncate(14);
-    instruction.accounts.push(AccountMeta::new(f.balance_a, false));
-    instruction.accounts.push(AccountMeta::new(f.balance_b, false));
+    instruction
+        .accounts
+        .push(AccountMeta::new(f.balance_a, false));
+    instruction
+        .accounts
+        .push(AccountMeta::new(f.balance_b, false));
     instruction
 }
 
@@ -3784,7 +3788,11 @@ async fn direct_ask_preserves_pending_epochs_and_rolls_back_hostile_accounts() {
     assert_eq!(paid.remaining, [0; 6]);
     let reserve = LazyReserve::decode(&bytes(&mut context, f.reserve).await).unwrap();
     assert_eq!(
-        (reserve.maker_base_debit, reserve.maker_quote_credit, reserve.quote_fees),
+        (
+            reserve.maker_base_debit,
+            reserve.maker_quote_credit,
+            reserve.quote_fees
+        ),
         (0, 0, 2)
     );
     assert_eq!(amount(&bytes(&mut context, f.destination_a).await), 50);
