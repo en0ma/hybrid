@@ -88,3 +88,27 @@ SBF, state, CU, pinned-Manifest, security-review or exact-head checks.
 The 394,136-byte measurement is from the previous exact head; the new head
 must be rebuilt and measured. The atomic opcode 44 PR remains draft pending
 execution, per-tick claims, rollback, transaction-size and CU validation.
+
+## M86 compact epoch allocation revision (PR #86)
+
+On November 28, 2026, the SBF build at exact head
+`a54283c195fffceb318202452193731bb3ffb69d` measured **426,648 bytes**,
+exceeding the previous **425,984-byte (416 KiB)** cap by 664 bytes.
+[PR Gate evidence](https://github.com/en0ma/hybrid/actions/runs/46185768031/job/141105207997).
+
+The operator explicitly authorized increasing the budget. The new
+repository artifact-size limit is **458,752 bytes (448 KiB)**, an increase
+of 32 KiB. It leaves 32,104 bytes of headroom relative to that observed
+binary (approximately 7.5%). Growth beyond 448 KiB must still fail the
+mandatory gate and require a separately documented policy revision.
+
+The attempted fixed-prefix optimization at `a45cdc6` failed compilation
+(E0277: mutable array reference conversion from immutable slice). Restore
+the previously compiling compact epoch codec, not the legacy fixed-size
+allocation. Rebuild the new exact head. No successful build is asserted
+for the revised head until CI measures it.
+
+This changes only the project artifact-size threshold, not Solana runtime
+or deployment limits. All native/SBF, stack, state, CU, fuzz, funded
+lifecycle, benchmark, exact-head review and production-security gates
+remain mandatory. No competitive acceptance or deployment is authorized.

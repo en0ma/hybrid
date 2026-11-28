@@ -182,3 +182,17 @@ Switch all three actual authenticated seal paths (opcode 41 ASK, 42 BID, shared 
 ## Compact epoch exact-head bytecode gate correction
 
 On a54283c, PR Gate core CI native tests/state budgets and SBF compilation passed, but the existing ELF gate rejected 426,648 bytes vs 425,984-byte cap (664 over; [job 141105207997](https://github.com/en0ma/hybrid/actions/runs/46185768031/job/141105207997)). Do not raise the cap. Candidate correction shares non-inlined header validation/initialization/decode, uses references for nonzero 32-byte header checks, uses fixed-size 400-byte prefix for shared V1/V2 field stores/loads, and removes redundant zero fill only after verifying every byte is zero. Bitmap length/tail/count, stale-view validation, liability subtraction, version/size, PDA, CPI and rollback checks retained. All existing differential and SBF tests retained. Fresh exact-head build/CU/ELF and empirical results required; no local Rust execution and no claim that the cap is already met. Prior in-progress benchmark evidence must not be substituted for corrected-head evidence. Book codec/resizing/SDK stack remains separate and will need the correction integrated before promotion.
+
+## Operator-authorized bytecode budget revision
+
+On November 28, 2026, the operator explicitly requested an increased
+bytecode budget. Set the mandatory ELF cap to 458,752 bytes (448 KiB),
+up 32 KiB from 425,984 bytes (416 KiB); the prior measured compact build
+was 426,648 bytes, leaving 32,104 bytes of headroom under the revised cap.
+See [policy](57-bytecode-budget-policy.md) and [prior exact-head build](https://github.com/en0ma/hybrid/actions/runs/46185768031/job/141105207997).
+The intervening a45cdc6 optimization failed Rust compilation (E0277);
+restore the compact codec exactly from a54283c, retaining all V1/V2
+validation and new compact allocation. Fresh CI required; the budget
+increase does not certify a build or waive any other gate, including
+competitive benchmarks and M85 production security. Staged book changes
+must be integrated atop the new active head before promotion.
