@@ -1,21 +1,30 @@
 name: Empirical paired benchmarks
 on:
   workflow_dispatch:
+    inputs:
+      full_distribution:
+        description: "Run all 100 isolated paired observations (20 trials per scenario)"
+        type: boolean
+        required: false
+        default: false
   pull_request:
     branches: [main]
 permissions:
   contents: read
 jobs:
   paired:
-    name: Paired workload (case ${{ matrix.makers }})
+    name: Paired workload (case ${{ matrix.makers }}, trial ${{ matrix.trial }})
     runs-on: ubuntu-latest
     timeout-minutes: 55
     strategy:
       fail-fast: false
+      max-parallel: 10
       matrix:
         makers: [1, 8, 2, 4, 5]
+        trial: ${{ fromJSON(inputs.full_distribution && '[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19]' || '[0]') }}
     env:
       M84_CASE_MAKERS: ${{ matrix.makers }}
+      M86_FIXTURE_TRIAL: ${{ matrix.trial }}
       SOLANA_RPC_URL: http://127.0.0.1:8899
       M84_OFFLINE_FIXTURE: "1"
       HYBRID_BENCHMARK_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -70,7 +79,7 @@ jobs:
         working-directory: devnet-demo
         run: |
           npm install --no-save --no-audit --no-fund
-          node --test src/m84-metrics.test.mjs src/m86-fixture.test.mjs
+          node --test src/m84-metrics.test.mjs src/m86-fixture.test.mjs src/m86-distribution.test.mjs
       - name: Start disposable offline Surfpool
         working-directory: devnet-demo
         run: |
@@ -86,8 +95,6 @@ jobs:
       - name: Execute paired full-fill cases
         timeout-minutes: 35
         working-directory: devnet-demo
-        env:
-          M86_FIXTURE_TRIAL: "0"
         run: node src/run-m84-surfpool.mjs
       - name: Require actual paired receipt evidence
         working-directory: devnet-demo
@@ -97,7 +104,7 @@ jobs:
           import {validatePairedShard,MANIFEST_PIN} from "./src/m84-metrics.mjs";
           const r=JSON.parse(readFileSync(".m84-evidence/m84-empirical.json"));
           validatePairedShard(r,{hybridCommit:process.env.HYBRID_BENCHMARK_COMMIT,
-            manifestCommit:MANIFEST_PIN,makers:Number(process.env.M84_CASE_MAKERS),fixtureTrial:0,requireEagerDiagnostic:true});
+            manifestCommit:MANIFEST_PIN,makers:Number(process.env.M84_CASE_MAKERS),fixtureTrial:Number(process.env.M86_FIXTURE_TRIAL),requireEagerDiagnostic:true});
           console.log(JSON.stringify(r.cases.map(c=>({name:c.name,hybrid:c.hybrid.metrics??c.hybrid.markets.map(m=>({...m.metrics,rejectedWithdrawal:m.rejectedWithdrawal})),manifest:c.manifest.metrics??c.manifest.markets.map(m=>({...m.metrics,rejectedWithdrawal:m.rejectedWithdrawal}))})),null,2));
           '
       - name: Print bounded partial evidence on failure
@@ -119,7 +126,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: m84-empirical-${{ github.run_id }}-${{ matrix.makers }}-makers
+          name: m84-empirical-${{ github.run_id }}-${{ matrix.makers }}-makers-trial-${{ matrix.trial }}
           include-hidden-files: true
           if-no-files-found: warn
           path: |
@@ -133,7 +140,7 @@ jobs:
   require-both-pairs:
     name: Require all five paired workloads
     needs: [paired]
-    if: always()
+    if: ${{ always() && !inputs.full_distribution }}
     runs-on: ubuntu-latest
     steps:
       - name: Require successful independent shards
@@ -145,7 +152,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/download-artifact@v4
         with:
-          pattern: m84-empirical-${{ github.run_id }}-*-makers
+          pattern: m84-empirical-${{ github.run_id }}-*-makers-trial-0
           path: paired-evidence
       - name: Validate exact-head evidence from both independent runs
         env:
@@ -155,7 +162,7 @@ jobs:
           import {readFileSync,writeFileSync} from "node:fs";
           import {validatePairedShard,summarizePairedReport,MANIFEST_PIN} from "./devnet-demo/src/m84-metrics.mjs";
           const reports=[1,8,2,4,5].map(makers=>{
-            const file="paired-evidence/m84-empirical-"+process.env.GITHUB_RUN_ID+"-"+makers+"-makers/.m84-evidence/m84-empirical.json";
+            const file="paired-evidence/m84-empirical-"+process.env.GITHUB_RUN_ID+"-"+makers+"-makers-trial-0/.m84-evidence/m84-empirical.json";
             const report=JSON.parse(readFileSync(file));
             validatePairedShard(report,{hybridCommit:process.env.HYBRID_BENCHMARK_COMMIT,manifestCommit:MANIFEST_PIN,makers,fixtureTrial:0,requireEagerDiagnostic:true});
             return report;
@@ -175,3 +182,49 @@ jobs:
           name: m84-paired-summary-${{ github.run_id }}
           path: m84-paired-summary.json
           if-no-files-found: error
+
+  require-distribution:
+    name: Require all 100 paired distribution observations
+    needs: [paired]
+    if: ${{ always() && inputs.full_distribution }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every isolated trial to succeed
+        env:
+          MATRIX_RESULT: ${{ needs.paired.result }}
+        run: test "$MATRIX_RESULT" = success
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: m84-empirical-${{ github.run_id }}-*-makers-trial-*
+          path: paired-evidence
+      - name: Collect exact case and trial artifacts
+        run: |
+          set -euo pipefail
+          mkdir -p m86-raw
+          for case in 1 8 2 4 5; do
+            for trial in $(seq 0 19); do
+              cp "paired-evidence/m84-empirical-$GITHUB_RUN_ID-$case-makers-trial-$trial/.m84-evidence/m84-empirical.json" "m86-raw/$case-$trial.json"
+            done
+          done
+          test "$(find m86-raw -maxdepth 1 -type f | wc -l)" -eq 100
+      - name: Evaluate complete distribution without suppressing losses
+        env:
+          HYBRID_BENCHMARK_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          node devnet-demo/src/m86-distribution-cli.mjs "$HYBRID_BENCHMARK_COMMIT" m86-raw "$GITHUB_RUN_ID" > m86-distribution.json
+      - name: Preserve raw evidence and diagnostic result even if performance loses
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: m86-distribution-${{ github.run_id }}
+          path: |
+            m86-raw
+            m86-distribution.json
+          if-no-files-found: warn

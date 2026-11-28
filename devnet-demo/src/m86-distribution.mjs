@@ -32,8 +32,9 @@ export function compareTrialMetrics(pairs){
  return {metrics,pairedSettlementRatios:ratios,gates,
   measuredGatesPass:gates.strictMedianWin&&gates.p95NoWorse&&gates.lifecycleAndResourceParity};
 }
-export function aggregateOfflineTrials(reports,{hybridCommit}){
+export function aggregateOfflineTrials(reports,{hybridCommit,runId}){
  require(/^[0-9a-f]{40}$/.test(hybridCommit??""),"Require expected exact Hybrid head");
+ require(typeof runId==="string"&&/^[1-9][0-9]*$/.test(runId),"Require expected CI run ID");
  require(Array.isArray(reports)&&reports.length===CASES.length*TRIALS,"Require all 100 raw paired reports");
  const groups=new Map(CASES.map(c=>[c,new Map()])),sigs=new Set(),actors=new Set(),markets=new Set();
  let pinned;
@@ -43,6 +44,7 @@ export function aggregateOfflineTrials(reports,{hybridCommit}){
   require(!groups.get(c).has(trial),"Duplicate case/trial");
   const s=summarizePairedReport(report,{hybridCommit,manifestCommit:MANIFEST_PIN,makers:c,fixtureTrial:trial,requireEagerDiagnostic:true});
   const t=report.toolchain;
+  require(t.runner===runId,"Wrong CI run identity");
   const identity=[report.hybridBuild.elfSha256,report.manifestBuild.elfSha256,report.hybridBuild.elfBytes,
     report.manifestBuild.elfBytes,t.surfpoolBinarySha256,t.node,t.solana,t.rust,t.surfpool,t.arch];
   require(identity.every(v=>typeof v==="string"?v.length>0:positive(v)),"Missing pinned runtime identity");
@@ -76,7 +78,7 @@ export function aggregateOfflineTrials(reports,{hybridCommit}){
   return {case:c,observations,...compareTrialMetrics(observations)};
  });
  return {schemaVersion:1,kind:"m86-offline-distribution-diagnostic",hybridCommit,manifestCommit:MANIFEST_PIN,
-  fixtureScheme:"m86-offline-v1",trialCount:TRIALS,buildAndRuntimeIdentity:JSON.parse(pinned),
+  fixtureScheme:"m86-offline-v1",runId,trialCount:TRIALS,buildAndRuntimeIdentity:JSON.parse(pinned),
   intervalMethod:"6th through 15th order statistics (approximately 95.9% sign interval for independent continuous observations; discrete ties conservative; fixed fixture suite is descriptive)",
   parityPolicy:"all twenty trials must satisfy lifecycle and resource parity; target ten percent reported separately",
   workloads,measuredGatesPass:workloads.every(x=>x.measuredGatesPass),

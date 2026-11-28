@@ -21,8 +21,9 @@ test("all trial resource parity and strict median win; target reported separatel
  assert.equal(compareTrialMetrics(z).gates.targetTenPercent,false);
 });
 test("reject missing or malformed raw evidence instead of claiming victory",()=>{
- assert.throws(()=>aggregateOfflineTrials([],{hybridCommit:"a".repeat(40)}),/100 raw/);
- assert.throws(()=>aggregateOfflineTrials(Array(100).fill({}),{hybridCommit:"a".repeat(40)}),/Unknown case/);
+ assert.throws(()=>aggregateOfflineTrials([],{hybridCommit:"a".repeat(40),runId:"123"}),/100 raw/);
+ assert.throws(()=>aggregateOfflineTrials(Array(100).fill({}),{hybridCommit:"a".repeat(40),runId:"123"}),/Unknown case/);
  assert.throws(()=>aggregateOfflineTrials([],{}),/expected exact/);
+ assert.throws(()=>aggregateOfflineTrials([],{hybridCommit:"a".repeat(40)}),/CI run ID/);
  const p=pairs();p[0].hybrid.failedCU=-1;assert.throws(()=>compareTrialMetrics(p),/Invalid paired/);
 });
