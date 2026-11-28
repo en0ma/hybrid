@@ -43,6 +43,16 @@ pub mod client_transport;
 // book consumer supports compact capacity and SBF rollback is verified.
 #[allow(dead_code)]
 mod compact_book_resize;
+// Compile-time only instrumentation: never enable on a release ELF.
+#[inline(always)]
+fn cu_marker(_label: &str) {
+    #[cfg(all(feature = "cu-profile", target_os = "solana"))]
+    {
+        solana_program::msg!(_label);
+        solana_program::log::sol_log_compute_units();
+    }
+}
+
 mod direct_ask_settlement;
 mod frozen_claim_payout;
 mod frozen_claim_preflight;
@@ -1816,6 +1826,8 @@ fn process_deposit(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -
 
 #[inline(never)]
 fn process_withdraw(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> ProgramResult {
+    cu_marker("M86CU withdraw entry");
+    cu_marker("M86CU withdraw calibration");
     if accounts.len() != 9 {
         return Err(ProgramError::NotEnoughAccountKeys);
     }
@@ -1833,18 +1845,23 @@ fn process_withdraw(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) 
         return Err(ProgramError::MissingRequiredSignature);
     }
 
+    cu_marker("M86CU withdraw input");
     let mut custody = load_custody(program_id, market, custody_account)?;
+    cu_marker("M86CU withdraw custody");
     let mut balance = load_maker_balance(program_id, market, balance_account, maker)?;
+    cu_marker("M86CU withdraw maker");
     let (destination_mint, destination_owner) = token_account_fields(destination)?;
     if destination_owner != maker.key.to_bytes() {
         return Err(ProgramError::InvalidAccountData);
     }
+    cu_marker("M86CU withdraw destination");
     let (expected_authority, authority_bump) =
         Pubkey::find_program_address(&[b"vault-authority", market.key.as_ref()], program_id);
     if *vault_authority.key != expected_authority {
         return Err(ProgramError::InvalidSeeds);
     }
 
+    cu_marker("M86CU withdraw authority");
     let (expected_mint, expected_vault, decimals) = if asset == 0 {
         (custody.base_mint, custody.base_vault, custody.base_decimals)
     } else {
@@ -1861,6 +1878,7 @@ fn process_withdraw(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) 
         return Err(ProgramError::InvalidAccountData);
     }
 
+    cu_marker("M86CU withdraw asset");
     if asset == 0 {
         balance.free_base = balance
             .free_base
@@ -1881,6 +1899,7 @@ fn process_withdraw(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) 
             .ok_or(ProgramError::InvalidAccountData)?;
     }
 
+    cu_marker("M86CU withdraw arithmetic");
     let bump = [authority_bump];
     let seeds: &[&[u8]] = &[b"vault-authority", market.key.as_ref(), &bump];
     transfer_checked(
@@ -1892,8 +1911,12 @@ fn process_withdraw(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) 
         (amount, decimals),
         Some(seeds),
     )?;
+    cu_marker("M86CU withdraw spl");
     store_maker_balance(balance_account, &balance)?;
-    store_custody(custody_account, &custody)
+    cu_marker("M86CU withdraw maker_store");
+    store_custody(custody_account, &custody)?;
+    cu_marker("M86CU withdraw custody_store");
+    Ok(())
 }
 
 const MAX_SWAP_MAKER_ACCOUNTS: usize = 8;

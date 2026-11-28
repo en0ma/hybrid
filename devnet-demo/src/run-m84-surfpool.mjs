@@ -23,6 +23,7 @@ const SYS=SystemProgram.programId,Q=1n<<64n,ORDER=100n,FUND=1000000000n,NIL=0xff
 import {fixtureKeyFactory,FIXTURE_SCHEME} from "./m86-fixture.mjs";
 import {runFundedSignedSetup} from "./m86-funded-signed-setup.mjs";
 import {summarizeSignedFullFill} from "./m86-signed-lifecycle.mjs";
+import {parseCuProfile} from "./m86-cu-profile.mjs";
 let key=()=>{throw Error("Fixture not initialized");};
 const bytes=k=>k.toBuffer(),hex=k=>bytes(k).toString("hex"),pk=k=>k.toBase58();
 const meta=(pubkey,isWritable=false,isSigner=false)=>({pubkey,isWritable,isSigner});
@@ -79,6 +80,11 @@ async function send(result,stage,market,program,instructions,payer,others=[],sim
  });
  const proof=auditExecutedReceipt(receipt,{signature,wire,programId:program,market,bs58});
  result.receipts.push({stage,...proof,simulationComputeUnits:sim.value.unitsConsumed});
+ if(process.env.M86_PROFILE_ONLY==="1"&&program.equals(H)&&[14,48].includes(proof.opcode)){
+  const profile=parseCuProfile(receipt.meta.logMessages,{opcode:proof.opcode,totalCU:proof.computeUnits});
+  (result.cuProfiles??=[]).push({signature,market:pk(market),opcode:proof.opcode,...profile});
+  console.log(JSON.stringify({scope:"instrumented diagnostic only",signature,opcode:proof.opcode,...profile}));
+ }
  if(simulateTimeout)Object.assign(result.timeout,{reconciled:true,finalizedSlot:proof.slot,sendAttempts:attempts,acknowledgementLost});
  delete result.pendingAttempt;
  await checkpoint();
@@ -563,7 +569,7 @@ async function main(){
  fail(Number.isSafeInteger(trial)&&trial>=0&&trial<20,"Invalid fixture trial");
  const report={schemaVersion:1,kind:"preliminary-paired-full-fill",network:"offline-surfpool",selectedMakers:selected,
   fixtureScheme:FIXTURE_SCHEME,fixtureTrial:trial,
-  hybridCommit,manifestCommit,genesis:pk(genesis),toolchain:{node:process.version,
+  hybridCommit,manifestCommit,genesis:pk(genesis),...(process.env.M86_PROFILE_ONLY==="1"?{instrumented:true}:{}),toolchain:{node:process.version,
    solana:execFileSync("solana",["--version"],{encoding:"utf8"}).trim(),
    rust:execFileSync("rustc",["--version"],{encoding:"utf8"}).trim(),
    surfpool:execFileSync("surfpool",["--version"],{encoding:"utf8"}).trim(),

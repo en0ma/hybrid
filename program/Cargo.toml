@@ -11,6 +11,7 @@ crate-type = ["cdylib", "lib"]
 default = []
 no-entrypoint = []
 test-sbf = []
+cu-profile = []
 
 [dependencies]
 hybrid-engine.workspace = true

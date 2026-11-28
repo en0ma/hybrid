@@ -15,6 +15,8 @@ const MAX_MAKERS: usize = 16;
 /// No epoch, payer or system program is necessary.
 #[inline(never)]
 pub(super) fn execute(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> ProgramResult {
+    cu_marker("M86CU direct entry");
+    cu_marker("M86CU direct calibration");
     if data.len() != 17
         || data[0] != 48
         || accounts.len() < FIXED + 2
@@ -60,6 +62,7 @@ pub(super) fn execute(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]
     if base_fill == 0 || max_quote == 0 {
         return Err(ProgramError::InvalidInstructionData);
     }
+    cu_marker("M86CU direct input");
     let mut market = hybrid_state::MarketHeader::decode_from(&market_account.try_borrow_data()?)
         .map_err(|_| ProgramError::InvalidAccountData)?;
     if !market.collateralized_active() || market.ask_count == 0 {
@@ -74,6 +77,7 @@ pub(super) fn execute(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]
     if *ask_account.key != expected || market.reserved2 != owner_account.key.to_bytes() {
         return Err(ProgramError::InvalidSeeds);
     }
+    cu_marker("M86CU direct market_head");
     let mut asks = load_active_ask_page(ask_account)?;
     let mut owners = load_owner_page_box(owner_account)?;
     owners
@@ -87,6 +91,7 @@ pub(super) fn execute(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]
     {
         return Err(ProgramError::InvalidAccountData);
     }
+    cu_marker("M86CU direct book_decode");
     let first = asks.as_slice()[0];
     hybrid_engine::validate_limit_ask(first.as_limit_ask())
         .map_err(|_| ProgramError::InvalidAccountData)?;
@@ -114,6 +119,7 @@ pub(super) fn execute(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]
     }
     let allocations = hybrid_state::lazy_pro_rata::allocate_ask(&weights, base_fill, proceeds, fee)
         .map_err(|_| ProgramError::InvalidInstructionData)?;
+    cu_marker("M86CU direct math");
     let mut updated = Vec::with_capacity(balances.len());
     let mut fills = Vec::with_capacity(balances.len());
     for (i, allocation) in allocations.iter().enumerate() {
@@ -135,8 +141,11 @@ pub(super) fn execute(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]
         updated.push(balance);
         fills.push(allocation.base_fill);
     }
+    cu_marker("M86CU direct makers");
     let mut custody = load_custody(program_id, market_account, custody_account)?;
+    cu_marker("M86CU direct custody");
     let mut reserve = lazy_reserve::load_lazy_reserve(program_id, market_account, reserve_account)?;
+    cu_marker("M86CU direct reserve");
     let bump = [lazy_bid_execute::validate_bid_custody_token_accounts(
         program_id,
         market_account,
@@ -150,6 +159,7 @@ pub(super) fn execute(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]
         quote_mint,
         vault_authority,
     )?];
+    cu_marker("M86CU direct tokens");
     let base = lazy_bid_execute::token_amount(base_vault)?;
     let quote = lazy_bid_execute::token_amount(quote_vault)?;
     let old_floor = reserve
@@ -186,12 +196,15 @@ pub(super) fn execute(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]
     {
         return Err(ProgramError::InsufficientFunds);
     }
+    cu_marker("M86CU direct floors");
     let removed = hybrid_state::apply_lazy_ask_fills(&mut asks, &mut owners, &fills)
         .map_err(|_| ProgramError::InvalidAccountData)?;
     market.ask_count = market
         .ask_count
         .checked_sub(removed as u32)
         .ok_or(ProgramError::InvalidAccountData)?;
+
+    cu_marker("M86CU direct compaction");
 
     // Every check above precedes the two token CPIs. A failure in either
     // CPI or any subsequent store rolls back the whole instruction.
@@ -204,6 +217,7 @@ pub(super) fn execute(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]
         (quote_in, custody.quote_decimals),
         None,
     )?;
+    cu_marker("M86CU direct incoming_spl");
     let seeds: &[&[u8]] = &[b"vault-authority", market_account.key.as_ref(), &bump];
     transfer_checked(
         base_vault,
@@ -214,6 +228,7 @@ pub(super) fn execute(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]
         (base_fill, custody.base_decimals),
         Some(seeds),
     )?;
+    cu_marker("M86CU direct outgoing_spl");
     market
         .encode_into(&mut market_account.try_borrow_mut_data()?)
         .map_err(|_| ProgramError::InvalidAccountData)?;
@@ -222,13 +237,17 @@ pub(super) fn execute(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]
     owners
         .encode_into(&mut owner_account.try_borrow_mut_data()?)
         .map_err(|_| ProgramError::InvalidAccountData)?;
+    cu_marker("M86CU direct book_store");
     for (account, balance) in balances.iter().zip(&updated) {
         store_maker_balance(account, balance)?;
     }
+    cu_marker("M86CU direct maker_store");
     store_custody(custody_account, &custody)?;
     reserve
         .encode(&mut reserve_account.try_borrow_mut_data()?)
-        .map_err(|_| ProgramError::InvalidAccountData)
+        .map_err(|_| ProgramError::InvalidAccountData)?;
+    cu_marker("M86CU direct custody_reserve_store");
+    Ok(())
 }
 
 #[cfg(test)]
