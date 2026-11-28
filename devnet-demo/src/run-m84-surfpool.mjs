@@ -15,7 +15,7 @@ import {prepareSettlement} from "../../sdk/src/settlement-plan.mjs";
 import {buildSettlementClaim,recoverEpochProofs,reserveVaultFloor} from "../../sdk/src/settlement.mjs";
 import {loadLiveMakerSnapshot} from "../../sdk/src/maker-live-snapshot.mjs";
 import {canonicalSqrtPriceX64} from "../../sdk/src/quote-orders.mjs";
-import {auditExecutedReceipt,summarizeReceipts,validateFullFillPair,validateTwoMarketPair,validatePartialPair,validateStressPair,submitAndReconcileOnce,waitForFinalized,MANIFEST_PIN} from "./m84-metrics.mjs";
+import {auditExecutedReceipt,summarizeReceipts,validateFullFillPair,validateTwoMarketPair,validatePartialPair,validateStressPair,validateEagerDiagnostic,submitAndReconcileOnce,waitForFinalized,MANIFEST_PIN} from "./m84-metrics.mjs";
 const {PublicKey,Keypair,Connection,SystemProgram,ComputeBudgetProgram,TransactionMessage,VersionedTransaction}=web3;
 const H=new PublicKey(PROGRAM_ID),M=new PublicKey("MNFSTqtC93rEfYHB6hF82sKdZpUDFWkViLByLd1k1Ms");
 const T=new PublicKey(TOKEN_PROGRAM_ID),T22=new PublicKey("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
@@ -256,6 +256,53 @@ async function hybrid(f,accounts,result){
  async function finish(){
  await checkOpen();
  const start=await walletState(accounts,f);
+ if(f.eagerDiagnostic){
+  fail(price===1n&&!f.partial&&[1,8].includes(f.makers.length),"Unsupported eager diagnostic");
+  result.settlementMode="eager-fifo-full-fill";
+  await send(result,"execute",mk,H,[swap(H,{market:mk,custody,page:askPage,ownerPage:askOwner,
+   taker:f.taker.publicKey,takerQuote:taker.quote,takerBase:taker.base,quoteVault,baseVault,
+   vaultAuthority:authority,tokenProgram:T,makerBalances:balances},
+   {side:"buy",mode:"exact-out",amount:fill,limit:gross})],f.taker);
+  // Before external payout, independently reconcile every eager credit.
+  const credited=[];
+  for(const maker of f.makers){
+   const state=await makerSnapshot(maker,"finalized",result.receipts.at(-1).slot);
+   fail(state.ownedOrders.length===0&&state.inventory.freeBase===0n&&state.inventory.lockedBase===0n&&
+    state.inventory.lockedQuote===0n&&state.inventory.freeQuote===ORDER*price&&!state.pendingLazySettlement,
+    "Eager maker credit mismatch");
+   credited.push({owner:pk(maker.publicKey),freeBase:"0",lockedBase:"0",lockedQuote:"0",
+    freeQuote:String(state.inventory.freeQuote),orderCount:0,slot:state.slot});
+  }
+  const cCredit=decodeSettlementCustody((await rpc.getAccountInfo(custody,"finalized")).data);
+  fail(cCredit.totalBase===0n&&cCredit.totalQuote===gross&&
+   await amount(baseVault,f.baseMint,authority)===0n&&await amount(quoteVault,f.quoteMint,authority)===gross,
+   "Eager credited custody mismatch");
+  result.credited=credited;
+  result.creditedVaults={base:"0",quote:String(gross)};
+  await checkpoint();
+  for(const [i,maker] of f.makers.entries()){
+   await send(result,"payout",mk,H,[transferMakerCollateral(H,{market:mk,custody,makerBalance:balances[i],
+    maker:maker.publicKey,vault:quoteVault,destination:accounts[i].quote,mint:f.quoteMint,
+    vaultAuthority:authority,tokenProgram:T},{direction:"withdraw",asset:"quote",amount:ORDER*price})],maker);
+  }
+  const cFinal=decodeSettlementCustody((await rpc.getAccountInfo(custody,"finalized")).data);
+  fail(cFinal.totalBase===0n&&cFinal.totalQuote===0n,"Eager final custody mismatch");
+  const finalMakers=[];
+  for(const maker of f.makers){
+   const state=await makerSnapshot(maker,"finalized",result.receipts.at(-1).slot);
+   fail(state.ownedOrders.length===0&&["freeBase","lockedBase","freeQuote","lockedQuote"].every(k=>state.inventory[k]===0n)&&
+    !state.pendingLazySettlement&&state.reserveState.baseFees===0n&&state.reserveState.quoteFees===0n,
+    "Eager final maker or reserve mismatch");
+   finalMakers.push({owner:pk(maker.publicKey),freeBase:"0",lockedBase:"0",freeQuote:"0",lockedQuote:"0",
+    orderCount:0,slot:state.slot});
+  }
+  const [epochZero]=derive("frozen-epoch",u64(0n));
+  fail(!(await rpc.getAccountInfo(epochZero,"finalized")),"Eager diagnostic unexpectedly sealed epoch");
+  result.noEpoch=true;result.finalMakers=finalMakers;
+  result.footprint=await footprint([mk,askPage,askOwner,bidPage,bidOwner,custody,reserve,baseVault,quoteVault,...balances]);
+  await verifyPayout(result,f,accounts,{base:await amount(baseVault,f.baseMint,authority),quote:await amount(quoteVault,f.quoteMint,authority)},0n,start);
+  return result;
+ }
  const fresh=await snap(),prepared=prepareSettlement(H,fresh,{payer:f.taker.publicKey,systemProgram:SYS},
   {baseFill:fill,quoteLimit:gross+fee});
  await send(result,"execute",mk,H,[prepared.instruction],f.taker);
@@ -550,6 +597,20 @@ async function main(){
    }else{
     await hybrid(f,h,row.hybrid);await manifest(f,m,row.manifest);
     validateFullFillPair(row);
+    // Diagnostic only: keep the primary lazy/Manifest pair intact. New
+    // mints and token accounts isolate funding; same actor identities and
+    // order economics, but eager charges no protocol fee.
+    const eager={...f,eagerDiagnostic:true,baseMint:key().publicKey,quoteMint:key().publicKey};
+    for(const mint of [eager.baseMint,eager.quoteMint]){
+     const data=classicMintBytes(f.payer.publicKey);data.writeBigUInt64LE(BigInt(makers+1)*FUND,36);
+     await seed(mint,T,data);
+    }
+    const eagerAccounts=await externalAccounts(eager);
+    row.eagerDiagnostic={baseMint:pk(eager.baseMint),quoteMint:pk(eager.quoteMint),
+     walletKeys:eagerAccounts.map(a=>({owner:pk(a.owner.publicKey),base:pk(a.base),quote:pk(a.quote)}))};
+    await checkpoint();
+    await hybrid(eager,eagerAccounts,row.eagerDiagnostic);
+    validateEagerDiagnostic(row);
    }
    await checkpoint();
   }

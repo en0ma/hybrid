@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {summarizeReceipts,validateFullFillPair,auditExecutedReceipt,waitForFinalized,validatePairedShard,validateTwoMarketPair,submitAndReconcileOnce,summarizePairedReport,profileReceiptOpcodes,MANIFEST_PIN} from "./m84-metrics.mjs";
+import {summarizeReceipts,validateFullFillPair,auditExecutedReceipt,waitForFinalized,validatePairedShard,validateTwoMarketPair,submitAndReconcileOnce,summarizePairedReport,profileReceiptOpcodes,validateEagerDiagnostic,MANIFEST_PIN} from "./m84-metrics.mjs";
 import {Keypair,TransactionMessage,VersionedTransaction,PublicKey} from "@solana/web3.js";
 import bs58 from "bs58";
 test("aggregate execution and all payout costs, never setup-only costs",()=>{
@@ -172,4 +172,18 @@ test("opcode profile includes successful payout and rejected costs without doubl
   {stage:"payout",opcode:40,count:2,totalCU:500,minCU:200,maxCU:300},
   {stage:"rejected-withdrawal",opcode:14,count:1,totalCU:10,minCU:10,maxCU:10}]);
  assert.throws(()=>profileReceiptOpcodes([{stage:"payout",computeUnits:10}]),/opcode/);
+});
+
+test("eager alternative cannot substitute for required lazy fee-bearing pair",()=>{
+ const receipts=(prefix,ops)=>ops.map(([stage,opcode],i)=>({stage,opcode,slot:i+1,signature:prefix+i,computeUnits:10,
+  packetBytes:200,accountKeys:5,instructionMetas:3,feeLamports:5000}));
+ const fp={bytes:100,lamports:500};
+ const make=(prefix,fee)=>{const r=receipts(prefix,[["execute",41],["payout",40]]);return {verified:true,programId:"hybrid",market:prefix,
+  grossBaseAtoms:"100",grossQuoteAtoms:"100",payouts:["100"],protocolFeeQuoteAtoms:fee,
+  inventoryUtilization:{numerator:"100",denominator:"1000000000"},footprint:fp,receipts:r,metrics:summarizeReceipts(r)};};
+ const row={makers:1,orderBaseAtoms:"100",initialMakerBaseAtoms:"1000000000",baseMint:"b",quoteMint:"q",makerOwners:["maker"],taker:"taker",
+  hybrid:make("h","1"),manifest:make("m","0")};
+ assert.throws(()=>validateEagerDiagnostic(row),/eager diagnostic economics/);
+ row.hybrid.protocolFeeQuoteAtoms="0";
+ assert.throws(()=>validateEagerDiagnostic(row),/protocol fee/);
 });
