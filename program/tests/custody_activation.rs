@@ -378,8 +378,14 @@ async fn signed_market_initialization_creates_canonical_heads_and_custody() {
     let base_vault = Pubkey::new_unique();
     let quote_vault = Pubkey::new_unique();
     let mut test = ProgramTest::new("hybrid_program", ID, None);
-    test.add_account(base_mint, account(2_000_000, mint_data(6), TOKEN_PROGRAM_ID));
-    test.add_account(quote_mint, account(2_000_000, mint_data(6), TOKEN_PROGRAM_ID));
+    test.add_account(
+        base_mint,
+        account(2_000_000, mint_data(6), TOKEN_PROGRAM_ID),
+    );
+    test.add_account(
+        quote_mint,
+        account(2_000_000, mint_data(6), TOKEN_PROGRAM_ID),
+    );
     test.add_account(
         base_vault,
         account(
@@ -400,6 +406,15 @@ async fn signed_market_initialization_creates_canonical_heads_and_custody() {
         TOKEN_PROGRAM_ID,
         account(1_000_000, Vec::new(), Pubkey::default()),
     );
+    // Model preexisting classic token accounts with unsafe state.
+    let mut bad_vaults = Vec::new();
+    for offset in [64, 72, 108, 109, 121, 129] {
+        let key = Pubkey::new_unique();
+        let mut data = token_account_data(base_mint, authority);
+        data[offset] = if offset == 108 { 2 } else { 1 };
+        test.add_account(key, account(2_000_000, data, TOKEN_PROGRAM_ID));
+        bad_vaults.push(key);
+    }
     let mut context = test.start_with_context().await;
     let payer = context.payer.pubkey();
     let mut create_data = 0u32.to_le_bytes().to_vec();
@@ -432,6 +447,24 @@ async fn signed_market_initialization_creates_canonical_heads_and_custody() {
     init.accounts
         .extend(heads.map(|key| AccountMeta::new(key, false)));
 
+    for key in bad_vaults {
+        let mut invalid = init.clone();
+        invalid.accounts[5].pubkey = key;
+        let hash = context.get_new_latest_blockhash().await.unwrap();
+        let tx = Transaction::new_signed_with_payer(
+            &[create.clone(), invalid],
+            Some(&payer),
+            &[&context.payer, &market],
+            hash,
+        );
+        assert!(context.banks_client.process_transaction(tx).await.is_err());
+        assert!(context
+            .banks_client
+            .get_account(market_key)
+            .await
+            .unwrap()
+            .is_none());
+    }
     // Invalid decimals fail after header encoding, rolling back the entire
     // signed account creation and leaving no market or custody account.
     let mut invalid = init.clone();
@@ -445,7 +478,12 @@ async fn signed_market_initialization_creates_canonical_heads_and_custody() {
     );
     assert!(context.banks_client.process_transaction(tx).await.is_err());
     for key in [market_key, custody].into_iter().chain(heads) {
-        assert!(context.banks_client.get_account(key).await.unwrap().is_none());
+        assert!(context
+            .banks_client
+            .get_account(key)
+            .await
+            .unwrap()
+            .is_none());
     }
     let hash = context.get_new_latest_blockhash().await.unwrap();
     let tx = Transaction::new_signed_with_payer(
@@ -455,14 +493,24 @@ async fn signed_market_initialization_creates_canonical_heads_and_custody() {
         hash,
     );
     context.banks_client.process_transaction(tx).await.unwrap();
-    let stored = context.banks_client.get_account(market_key).await.unwrap().unwrap();
+    let stored = context
+        .banks_client
+        .get_account(market_key)
+        .await
+        .unwrap()
+        .unwrap();
     let header = MarketHeader::decode_from(&stored.data).unwrap();
     assert!(header.collateralized_active());
     assert_eq!(header.next_sequence, 1);
     assert_eq!(header.liquidity, 0);
     assert_eq!(header.reserved2, heads[1].to_bytes());
     assert_eq!(header.bid_owner_tag().as_slice(), &heads[3].as_ref()[..16]);
-    let stored_custody = context.banks_client.get_account(custody).await.unwrap().unwrap();
+    let stored_custody = context
+        .banks_client
+        .get_account(custody)
+        .await
+        .unwrap()
+        .unwrap();
     let state = CustodyState::decode_from(&stored_custody.data).unwrap();
     assert_eq!(state.total_base, 0);
     assert_eq!(state.total_quote, 0);
@@ -499,7 +547,13 @@ async fn signed_market_initialization_creates_canonical_heads_and_custody() {
     );
     assert!(context.banks_client.process_transaction(tx).await.is_err());
     assert_eq!(
-        context.banks_client.get_account(market_key).await.unwrap().unwrap().data,
+        context
+            .banks_client
+            .get_account(market_key)
+            .await
+            .unwrap()
+            .unwrap()
+            .data,
         stored.data
     );
 }

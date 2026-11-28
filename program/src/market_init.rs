@@ -39,10 +39,9 @@ pub(super) fn initialize_active_market(
             return Err(ProgramError::InvalidAccountData);
         }
     }
-    // New markets cannot inherit untracked vault inventory.
-    if checked_token_amount(&accounts[5])? != 0 || checked_token_amount(&accounts[6])? != 0 {
-        return Err(ProgramError::InvalidAccountData);
-    }
+    // A new market must not inherit inventory or third-party token authority.
+    validate_empty_vault(&accounts[5])?;
+    validate_empty_vault(&accounts[6])?;
     let index = 0u32.to_le_bytes();
     let specs: [(&[u8], usize); 4] = [
         (b"ask-page", hybrid_state::ASK_PAGE_BYTES),
@@ -85,6 +84,27 @@ pub(super) fn initialize_active_market(
             *space,
         )?;
         encode_empty_head(target, i)?;
+    }
+    Ok(())
+}
+
+// Classic SPL accounts only. Reject frozen, delegated, native and externally
+// closeable vaults before binding them; opcode 11 separately verifies mint
+// and canonical vault authority. No changes to the legacy activation path.
+fn validate_empty_vault(vault: &AccountInfo) -> ProgramResult {
+    if *vault.owner != TOKEN_PROGRAM_ID {
+        return Err(ProgramError::IncorrectProgramId);
+    }
+    let bytes = vault.try_borrow_data()?;
+    if bytes.len() != 165
+        || bytes[64..72] != [0; 8]
+        || bytes[72..76] != [0; 4]
+        || bytes[108] != 1
+        || bytes[109..113] != [0; 4]
+        || bytes[121..129] != [0; 8]
+        || bytes[129..133] != [0; 4]
+    {
+        return Err(ProgramError::InvalidAccountData);
     }
     Ok(())
 }
