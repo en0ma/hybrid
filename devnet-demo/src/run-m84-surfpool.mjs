@@ -21,6 +21,7 @@ const H=new PublicKey(PROGRAM_ID),M=new PublicKey("MNFSTqtC93rEfYHB6hF82sKdZpUDF
 const T=new PublicKey(TOKEN_PROGRAM_ID),T22=new PublicKey("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
 const SYS=SystemProgram.programId,Q=1n<<64n,ORDER=100n,FUND=1000000000n,NIL=0xffffffff;
 import {fixtureKeyFactory,FIXTURE_SCHEME} from "./m86-fixture.mjs";
+import {runFundedSignedSetup} from "./m86-funded-signed-setup.mjs";
 let key=()=>{throw Error("Fixture not initialized");};
 const bytes=k=>k.toBuffer(),hex=k=>bytes(k).toString("hex"),pk=k=>k.toBase58();
 const meta=(pubkey,isWritable=false,isSigner=false)=>({pubkey,isWritable,isSigner});
@@ -611,6 +612,13 @@ async function main(){
     await checkpoint();
     await hybrid(eager,eagerAccounts,row.eagerDiagnostic);
     validateEagerDiagnostic(row);
+   }
+   // Opt-in only, after the original paired workload and eager diagnostic.
+   // Extra fixture keys never replace any primary market or wallet account.
+   if(process.env.M86_SIGNED_SETUP_DIAGNOSTIC==="1"){
+    row.signedSetupDiagnostic={};
+    await runFundedSignedSetup(rpc,{payer:f.payer,market:key(),baseVault:key(),quoteVault:key(),
+     baseMint:f.baseMint,quoteMint:f.quoteMint},row.signedSetupDiagnostic,checkpoint);
    }
    await checkpoint();
   }
