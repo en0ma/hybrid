@@ -1,0 +1,217 @@
+# M86 — Single-market CU architecture study
+
+Status: research and proposed experiments, not a release result. Source snapshot:
+Hybrid `be694b5bb0701a440f16ed3125789c46f899be7d`; Manifest `d04b7aa90b098ba64ebcdf398e9a24d89a9114d8`.
+Preserve all M86 gates, all supported Hybrid features, exact economic/security
+semantics and the M85 dependency. Do not substitute a stripped market for
+the feature-complete protocol or merge based on this study.
+
+## Measured baseline and target
+
+Same pinned Agave v4.3.0/Surfpool 1.8.0, trial 0, exact funded signed receipts,
+external wallet maker payouts. The primary Hybrid fee is 100 bps, Manifest
+zero; direct diagnostic uses the same fee as lazy. Direct, lazy, eager,
+Manifest are separate fixtures with identical actor keys/order economics but
+different market keys and mints; PDA bump variation confounds causal attribution.
+The primary setup is seeded on Hybrid; signed setup must be included for final
+acceptance. These are observations, not distributions.
+
+| Case | Path | Execute CU | All payout CU | Settlement CU | Lifecycle CU | Final lamports |
+|---|---|---:|---:|---:|---:|---:|
+| 1 | Lazy | 64029 | 25894 | 89923 | 135152 | 40162480 |
+| 1 | Direct | 60279 | 19080 | 79359 | 141088 | 37439600 |
+| 1 | Manifest | 8599 | 3253 | 11852 | 41618 | 6553200 |
+| 8 | Lazy | 96593 | 302836 | 399429 | 714801 | 48696880 |
+| 8 | Direct | 102503 | 167640 | 270143 | 660515 | 45974000 |
+| 8 | Manifest | 15136 | 26222 | 41358 | 137262 | 12242800 |
+
+Evidence: [case 1](https://github.com/en0ma/hybrid/actions/runs/46199301912/job/141147674163)
+and [case 8](https://github.com/en0ma/hybrid/actions/runs/46199301912/job/141147674255).
+Observed direct improvement 11.7%/32.4% in settlement, still 6.70x/6.53x
+Manifest. Direct execution actually costs more at eight makers in this
+observation. One-maker lifecycle worsens. Eight-maker average direct payout
+20,955 CU vs Manifest 3,277.75 CU. No competitive wins.
+
+Provisional engineering budgets (not observed): 1 maker execution <= 7800,
+payout <= 2800, total <= 10600; 8 maker execution <= 14500, all payouts <=
+22700, total <= 37200. At 10% lower than same-run Manifest the exact
+illustrative integer ceilings are 10666 and 37222. Final gate remains
+concurrent median/p95 from at least 20 randomized paired fixtures per case;
+do not use these constants as acceptance. Also test single-market partial
+fill/cancel/replace, BID, mixed active/passive, and historical lazy liabilities.
+
+## Source comparison
+
+Manifest pinned source:
+- [entrypoint](https://github.com/Bonasa-Tech/manifest/blob/d04b7aa90b098ba64ebcdf398e9a24d89a9114d8/programs/manifest/src/lib.rs)
+  uses Pinocchio AccountView/entrypoint.
+- [market](https://github.com/Bonasa-Tech/manifest/blob/d04b7aa90b098ba64ebcdf398e9a24d89a9114d8/programs/manifest/src/state/market.rs)
+  has fixed market metadata, dynamic claimed seats/order nodes in one
+  program-owned account; stores both vault addresses and bumps.
+- [loaders](https://github.com/Bonasa-Tech/manifest/blob/d04b7aa90b098ba64ebcdf398e9a24d89a9114d8/programs/manifest/src/validation/loaders.rs)
+  authenticate token accounts against fixed market metadata; classic SPL
+  swap does not need mint accounts in the transaction.
+- [swap](https://github.com/Bonasa-Tech/manifest/blob/d04b7aa90b098ba64ebcdf398e9a24d89a9114d8/programs/manifest/src/program/processor/swap.rs)
+  uses existing or temporary seat, matches IOC, directly credits internal
+  seats, transfers classic SPL tokens using transfer, signs using stored
+  vault bump, releases temporary seat. Its direct exact-out contract has
+  documented caller validation limitations; preserve Hybrid's stronger
+  exact fill/limit checks, do not weaken them to copy Manifest.
+- [withdraw](https://github.com/Bonasa-Tech/manifest/blob/d04b7aa90b098ba64ebcdf398e9a24d89a9114d8/programs/manifest/src/program/processor/withdraw.rs)
+  locates seat (optional verified index hint), debits ledger and sends
+  classic SPL transfer signed by vault itself with stored bump.
+
+Hybrid direct opcode 48 uses Solana AccountInfo, separate market/custody/
+reserve/book/owner/maker-balance accounts. For N makers there are N+4
+explicit find_program_address calls on the path (head, custody, reserve,
+authority, N makers), plus signed CPI's own seed verification. Opcode 14
+withdraw explicitly finds custody, maker balance and vault authority
+again; aggregate guarded markets require extra verification before/after.
+Existing lazy path also creates epoch and commits proof root. Current
+direct path calls general allocate_ask (5 u128 divisions per row,
+two cumulative endpoint recomputations), allocates several Vecs,
+decodes both book/owner pages, rewrites pages/market/custody/reserve and
+maker balances, executes two transfer_checked CPIs. One external payout
+adds another transfer_checked. Count of transfers is identical to
+Manifest in one-maker ordinary two-transaction comparison. This is source
+inspection; no exclusive CU claim for any operation. Even classic SPL
+CPI costs must be measured, not assumed.
+
+Current one-maker direct settlement account-key max 17 vs Manifest 10;
+settlement packet bytes 1177 vs 849; eight-maker 4810 vs 3558.
+Manifest architecture reduces repeated account validation/serialization
+and address searches; its own tree matching is not free. Pinocchio alone
+cannot be assumed to achieve 7x reduction. Lower-level runtime API,
+state locality, exact bounded math, authenticated PDA caching and CPI
+design must be evaluated together. Do not fork Manifest code blindly.
+
+## P0: instrument first; publish a cost ledger
+
+Create a compile-time profiling feature, separate profiled ELF SHA from
+production default; use remaining-CU syscall checkpoints around entry,
+account authentication (each PDA derivation separately), book decode,
+price and pro-rata, maker read/write, aggregate reserve checks, each SPL
+CPI, mutation/store, and return. Profile opcode 14 and 40 as well as
+41,48 and legacy 16. Inspect nested runtime invocation consumption logs.
+Measure marker overhead using adjacent markers. Log raw intervals and
+reconcile sum to whole transaction; do not add nested CPI cost twice.
+Run equivalent uninstrumented transactions for actual competition.
+Pin keys/market/fixture and run alternatives on isolated fresh banks
+with same market keys, mint keys and actor keys, not by cherry picking
+bumps. Keep old artifacts, actual wire/fees, success and rejection logs.
+Do not run full 100-case distribution while exploratory candidates lose.
+
+First characterize classic SPL transfer and transfer_checked with
+same accounts/signers/amount, signed versus unsigned CPI, entrypoint/
+account count overhead and canonical derivation attempts by bump.
+Do not treat a standalone token transaction as CPI cost. Collect
+success and failed-withdraw CU; prove lower bound for remaining work.
+Report separate inclusive/exclusive costs, repeated measures, uncertainty.
+If measured unavoidable SPL+runtime cost exceeds the proposed ceiling,
+redesign rather than pretend a target is proven.
+
+## P1: equivalent classic SPL and authenticated PDA fast path
+
+1. Use fixed canonical address bindings established by signed creation,
+   and persisted canonical bumps with checked one-shot address
+   verification rather than repeated search. Canonicality proved during
+   trusted creation; reject attacker-selected/noncanonical bumps, wrong
+   market/owner/type/key, forged or migrated fields. Legacy existing
+   balances have stored bumps but verify initialization/history and
+   compatibility before trusting them. For new market version persist
+   authenticated vault authority bump, head/reserve bindings. Revalidate
+   identities, owner and immutable fields; never trust an unowned byte
+   array or caller-supplied bump. Compare fixed fixtures and adverse bumps.
+2. Classic SPL-only transfer may replace transfer_checked only if
+   authenticated source/destination mint, token program, decimals,
+   vault/authority, signer and amount checks provide equivalent
+   security. Explicitly reject unsupported Token-2022/extensions,
+   wrong token account types/native/frozen cases per existing policy,
+   aliasing and mint substitution. Preserve checked path when required.
+   Do not assume all existing token semantics equivalent without tests.
+3. Optimize payout first: 19080 CU vs 3253 single-maker; many makers
+   multiply the gap. In-place checked ledger updates, fixed bindings,
+   minimal account roster, no needless heap buffers/full account rewrite.
+   Preserve old pending epoch credits and fees, checked debit, replay,
+   SPL rollback and destination owner/signature.
+
+## P2: hot path math and account locality
+
+Use exact existing pro-rata semantics. For one authenticated weight,
+allocation is exactly fill/proceeds/fee (no division); validate nonzero
+weight and bounds. For all-fill rosters base allocation equals weight,
+carry previous proceeds/fee prefix instead of recomputing prior
+division. General partial allocation retains checked cumulative math;
+differential fuzz full u64 bounds, zero fills, odd rosters, fractional
+prices, overflow and rounding. Never special-case price=1 benchmark.
+
+Prototype bounded in-place byte views, proven alignment/length and
+borrow discipline; don't rewrite immutable headers or unused page tails.
+Persist sufficient authenticated indices/links to avoid scanning unrelated
+orders; mutation checks maintain validated invariants. Compare exact
+bytes, order priority, linked page integrity, full/partial fills, no
+stale indexes/owner substitutions. No unchecked unsafe casting.
+
+If P1/P2 cannot reach target, build a separate feature-complete V2
+single-market hot-state design: authenticated fixed market header with
+mint/vault keys and bumps, custody totals, fee and aggregate liability
+fields; dynamic compact book + indexed maker seats, same account or
+bounded extension pages. This replaces repeated per-maker PDA/sidecar
+lookups for hot work with authenticated indexed ledger references
+(owner and market checks, generation/version tags against stale hints).
+Keep passive position/boundary and frozen epoch extension state when
+needed, with authoritative aggregate coverage in hot state. Do not
+move security checks off-chain or ignore allocated extension state.
+Maintain parallel legacy ABI, migration/versioning and safe recovery.
+Measure write-lock contention/throughput separately; one huge writable
+market can limit concurrency, so evaluate tradeoff before adoption.
+
+## P3: low-overhead runtime
+
+Prototype Pinocchio AccountView and CPI adapter on isolated candidate
+branch with fixed account ABI and reference differential tests against
+existing Solana AccountInfo handlers. Use safe supported API (no raw
+syscall or unchecked pointer shortcut to bypass checks). Validate pinned
+Agave compatibility, allocator, borrow aliasing, duplicate account metas,
+CPI error propagation and SBF build/ELF. Port narrow payout then trade,
+not every feature blindly. Consider common validated account abstractions
+to preserve lazy/passive handlers. Measure instruction receipts before
+choosing; maintain exact semantics even with alternate entrypoint.
+
+## P4: full payout architecture and feature preservation
+
+Keep one signed withdrawal per maker for apples-to-apples first target.
+Optional batched claims/payouts may amortize verification and transaction
+fees, or authorized automatic settlement to an explicitly bound maker
+wallet; do not silently remove signer authorization, alter payout
+timing/availability, custody/fee policy, or replace measured external
+payout with internal credit. Report any alternative separately with
+complete fee, wire, rent, external payout and failure/recovery cost.
+Classic one-maker currently uses 3 SPL transfers across 2 transactions,
+so batching alone is unlikely to deliver required CU reduction.
+For lazy proofs retain immutable roots, pro-rata allocations, domain,
+claim bitmap/replay, all cross-epoch and aggregate liabilities. Profile
+batched proofs/claims with historical mixed epochs. For compressed
+passive/hybrid benchmark independently, include boundary/price crossing
+and real signed position open/close. Use feature-complete market
+configuration with passive/lazy capability enabled; no special benchmark
+only instruction or reduced feature acceptance.
+
+## Decision gates
+
+P0: obtain measured stage CU ledger and minimal CPI/runtime costs.
+P1: payout < concurrent Manifest payout (or quantify why not) with
+hostile SBF tests; run paired funded smoke.
+P2/P3: same economic execution including full external settlement
+beats Manifest across single market one/eight and partial workloads;
+if not, publish failing result and revise design.
+P4: preserve all differentiated paths and their funded regression
+contracts, all five original workloads, 20 trials each, signed setup,
+end-to-end CU/fees/bytes/rent, independent audit, explicit approval.
+No public activation or reduction of existing M86 security gates.
+
+Next deliverable: P0 profiling harness plus pinned same-key isolated
+comparison, and payout microbenchmark. Existing be694b5 direct rollback
+tests must pass and P1 review finding resolved before further public
+candidate code. This study is staged separately to avoid invalidating
+current exact-head CI; no program changes, no runtime test claim.
