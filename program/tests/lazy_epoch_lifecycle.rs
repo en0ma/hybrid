@@ -2,7 +2,9 @@
 
 use hybrid_engine::Q64;
 use hybrid_program::ID;
-use hybrid_state::frozen_epoch::{FrozenEpochView, FROZEN_EPOCH_BYTES};
+use hybrid_state::frozen_epoch::{
+    compact_epoch_bytes, FrozenEpochView, FROZEN_EPOCH_COMPACT_VERSION,
+};
 use hybrid_state::lazy_reserve::{LazyReserve, LAZY_RESERVE_BYTES};
 use hybrid_state::{
     AskEntry, AskOwnerPage, AskPage, BidPage, CustodyState, MakerBalance, MarketHeader, PageLinks,
@@ -25,6 +27,16 @@ use std::borrow::Cow;
 
 const TOKEN: Pubkey = solana_program::pubkey!("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
 const GENESIS: [u8; 32] = [3; 32];
+
+fn assert_compact_epoch(data: &[u8]) -> FrozenEpochView {
+    let epoch = FrozenEpochView::decode(data).unwrap();
+    assert_eq!(data[8], FROZEN_EPOCH_COMPACT_VERSION);
+    assert_eq!(
+        data.len(),
+        compact_epoch_bytes(epoch.header.maker_count).unwrap()
+    );
+    epoch
+}
 
 fn account(data: Vec<u8>, owner: Pubkey) -> Account {
     Account {
@@ -1094,8 +1106,8 @@ async fn funded_eight_maker_multipage_bid_executes_within_budget() {
     let units = outcome.metadata.unwrap().compute_units_consumed;
     eprintln!("opcode 44 eight-maker: {wire_bytes} bytes, {units} CU");
     assert!(units > 0 && units <= 1_400_000);
-    let first = FrozenEpochView::decode(&bytes(&mut context, f.epoch).await).unwrap();
-    let second = FrozenEpochView::decode(&bytes(&mut context, epoch_one).await).unwrap();
+    let first = assert_compact_epoch(&bytes(&mut context, f.epoch).await);
+    let second = assert_compact_epoch(&bytes(&mut context, epoch_one).await);
     assert_eq!(first.header.maker_count, 2);
     assert_eq!(second.header.maker_count, 6);
     assert_eq!(first.header.totals[2] + second.header.totals[2], 600);
@@ -1598,8 +1610,8 @@ async fn funded_two_page_bid_seals_two_epochs_and_compacts_order_chain() {
     .await
     .unwrap();
 
-    let first = FrozenEpochView::decode(&bytes(&mut context, f.epoch).await).unwrap();
-    let second = FrozenEpochView::decode(&bytes(&mut context, epoch_one).await).unwrap();
+    let first = assert_compact_epoch(&bytes(&mut context, f.epoch).await);
+    let second = assert_compact_epoch(&bytes(&mut context, epoch_one).await);
     assert_eq!(first.header.epoch_id, 0);
     assert_eq!(second.header.epoch_id, 1);
     assert_eq!(first.header.tick_sqrt_price_x64, Q64);
@@ -2352,7 +2364,7 @@ async fn paid_bid_execution_seals_and_claims_base_without_spending_other_reserve
         .unwrap();
 
     let epoch_data = bytes(&mut context, f.epoch).await;
-    let epoch = FrozenEpochView::decode(&epoch_data).unwrap();
+    let epoch = assert_compact_epoch(&epoch_data);
     assert_eq!(epoch.header.side, 1);
     assert_eq!(epoch.header.epoch_id, 0);
     assert_eq!(epoch.header.totals, [0, 149, 150, 0, 1, 0]);
@@ -2572,8 +2584,8 @@ async fn paid_execution_seals_on_chain_and_claims_conserve_fees_and_replay() {
         .await
         .unwrap();
     let epoch_bytes = bytes(&mut context, f.epoch).await;
-    assert_eq!(epoch_bytes.len(), FROZEN_EPOCH_BYTES);
-    let epoch = FrozenEpochView::decode(&epoch_bytes).unwrap();
+    let epoch = assert_compact_epoch(&epoch_bytes);
+    assert_eq!(epoch_bytes.len(), 408);
     assert_eq!(epoch.header.epoch_id, 0);
     assert_eq!(epoch.header.totals, [150, 0, 0, 150, 0, 1]);
     assert_eq!(epoch.remaining, epoch.header.totals);
@@ -2940,8 +2952,8 @@ async fn exercise_multipage_ask(freeze_destination: bool) {
     let units = outcome.metadata.unwrap().compute_units_consumed;
     eprintln!("opcode 45 three-maker: {wire_bytes} bytes, {units} CU");
     assert!(units > 0 && units <= 1_400_000);
-    let first = FrozenEpochView::decode(&bytes(&mut context, f.epoch).await).unwrap();
-    let second = FrozenEpochView::decode(&bytes(&mut context, epoch_one).await).unwrap();
+    let first = assert_compact_epoch(&bytes(&mut context, f.epoch).await);
+    let second = assert_compact_epoch(&bytes(&mut context, epoch_one).await);
     assert_eq!(first.header.totals, [300, 0, 0, 300, 0, 3]);
     assert_eq!(second.header.totals, [50, 0, 0, 200, 0, 2]);
     assert_eq!(first.header.side, 0);

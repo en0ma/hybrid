@@ -547,6 +547,8 @@ pub(super) fn execute_and_seal_bid(
     // First initialize the canonical epoch PDA, then atomically perform
     // both checked SPL CPIs and commit all bookkeeping. Any failed CPI
     // reverts the account creation and ALL account and token changes.
+    let epoch_bytes = hybrid_state::frozen_epoch::compact_epoch_bytes(header.maker_count)
+        .map_err(|_| ProgramError::InvalidAccountData)?;
     create_program_pda(
         program_id,
         payer,
@@ -554,12 +556,12 @@ pub(super) fn execute_and_seal_bid(
         system_program,
         &[b"frozen-epoch", market_account.key.as_ref(), &id_bytes],
         epoch_bump,
-        hybrid_state::frozen_epoch::FROZEN_EPOCH_BYTES,
+        epoch_bytes,
     )?;
     {
         let mut bytes = epoch_account.try_borrow_mut_data()?;
         header
-            .initialize(&mut bytes)
+            .initialize_compact(&mut bytes)
             .map_err(|_| ProgramError::InvalidAccountData)?;
     }
     transfer_checked(
