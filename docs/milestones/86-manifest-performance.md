@@ -52,3 +52,19 @@ No claim about passive/AMM superiority, Manifest global/reverse order competitiv
 Source inspection found `FrozenEpochView::decode` scanning 4,096 seats individually, even for a one-maker epoch. Each atomic claim decodes the epoch during verification, again before payout and again inside record_claim. Replace the per-seat loop with 64 little-endian u64 words and population counts; enforce the same roster boundary, zero tail, claimed count, exact account length and existing replay/remaining liability checks. No state layout/ABI change, no omitted check, no migration. Native differential tests compare against the former per-seat reference across every roster boundary and randomized masks, including distant out-of-roster bits and mismatched count. Existing funded claim/replay/rollback and SBF/ELF gates must pass unchanged. This is a source-identified optimization hypothesis, not a measured improvement until exact-head CI runs.
 
 The paired benchmark rollup adds per-stage/opcode transaction CU attribution from the exact finalized signed instruction data, including separately rejected withdrawal receipts. It includes all transaction overhead/CPIs, not exclusive syscall timing; later P0 profiling will isolate claim decode, proof hashes, PDA and SPL CPI. Full 20-trial distributions, matching Manifest, rent/packet parity and all M86 exit gates remain pending.
+
+## P0 increment 1 verified; increment 2 removes redundant authentication work
+
+Exact head `b716326` [five-workload empirical run 46149198461](https://github.com/en0ma/hybrid/actions/runs/46149198461) and funded lifecycle passed; Codex exact-head code review clean. [PR Gate 46149204038](https://github.com/en0ma/hybrid/actions/runs/46149204038) failed Clippy's constant-size chunks_exact lint, not a settlement test. Fix using as_chunks::<8>() with exact existing length check. Do not suppress lint or alter guardrails.
+
+| Workload | M84 closeout settlement CU | M86 first measured settlement CU | Same-run Manifest CU |
+|---|---:|---:|---:|
+| One maker | 309,874 | 106,048 | 11,848 |
+| Eight makers | 1,956,231 | 407,535 | 41,286 |
+| Two markets | 588,231 | 216,579 | 23,696 |
+| Partial fill / replace | 104,131 | 84,631 | 11,736 |
+| Adverse stress | 187,276 | 185,776 | 23,472 |
+
+Single-maker opcode 40 claim 37,124 CU; eight claims total 314,856 CU (36,327–60,351 each); opcode 41 execute 68,924 / 92,679 CU. Active opcode 16 trade 70,048 CU and opcode 14 payout 14,583 CU in partial case. These are transaction totals, not isolated instruction measurements; random PDA bumps can vary across runs. Bitmap change produced a substantial observed gain for lazy claims but no competitive win; active-path fluctuations are not attributable to this change.
+
+Next claim increment returns the already authenticated epoch and maker balance from the private verifier to the immediate atomic payout caller, removing redundant epoch decoding and maker PDA derivation. Check the original discriminator for each mode (38 read-only, 40 writable); remove copying and rewriting the claim input. Retain all existing signer, ownership, proof, seat, reserve, vault floor, CPI, and final record_claim revalidation checks. No CPI or writes between authentication and consumption, no ABI/layout change. Full native, funded SBF, replay/rollback, bytecode, compute, review and empirical checks required on the new head before acceptance.

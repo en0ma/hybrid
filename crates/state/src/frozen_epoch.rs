@@ -123,8 +123,8 @@ fn checked_claim_popcount(bitmap: &[u8], maker_count: u32) -> Result<u32, Frozen
     let full_words = (maker_count / 64) as usize;
     let tail_bits = maker_count % 64;
     let mut count = 0u32;
-    for (index, chunk) in bitmap.chunks_exact(8).enumerate() {
-        let word = u64::from_le_bytes(chunk.try_into().expect("fixed bitmap word"));
+    for (index, chunk) in bitmap.as_chunks::<8>().0.iter().enumerate() {
+        let word = u64::from_le_bytes(*chunk);
         if index < full_words {
             count += word.count_ones();
         } else if index == full_words && tail_bits != 0 {

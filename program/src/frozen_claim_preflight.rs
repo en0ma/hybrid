@@ -24,6 +24,16 @@ pub(super) fn process_frozen_claim_preflight(
     verify_claim(program_id, accounts, data, false).map(|_| ())
 }
 
+/// Internal result of authenticated claim verification. The payout processor
+/// consumes it immediately, before any account mutation or CPI. Never expose
+/// this as an instruction or a persistent authorization capability.
+pub(super) struct VerifiedClaim {
+    pub(super) seat: u32,
+    pub(super) amounts: [u64; 6],
+    pub(super) epoch: hybrid_state::frozen_epoch::FrozenEpochView,
+    pub(super) balance: hybrid_state::MakerBalance,
+}
+
 /// Reusable cryptographic, account/PDA and balance-owner checks.
 /// For an atomic payout, epoch and maker-balance must be writable. Other
 /// accounts may inherit transaction-wide writable privileges (e.g. a claim
@@ -33,8 +43,9 @@ pub(super) fn verify_claim(
     accounts: &[AccountInfo],
     data: &[u8],
     allow_claim_writes: bool,
-) -> Result<(u32, [u64; 6]), ProgramError> {
-    if accounts.len() != 4 || data.len() < CLAIM_PREFIX_BYTES || data[0] != 38 {
+) -> Result<VerifiedClaim, ProgramError> {
+    let expected_opcode = if allow_claim_writes { 40 } else { 38 };
+    if accounts.len() != 4 || data.len() < CLAIM_PREFIX_BYTES || data[0] != expected_opcode {
         return Err(ProgramError::InvalidInstructionData);
     }
     let [market, epoch_account, balance_account, maker] = accounts else {
@@ -192,5 +203,10 @@ pub(super) fn verify_claim(
     if used != siblings.len() || hash != epoch.header.claim_root {
         return Err(ProgramError::InvalidArgument);
     }
-    Ok((seat, amounts))
+    Ok(VerifiedClaim {
+        seat,
+        amounts,
+        epoch,
+        balance,
+    })
 }
