@@ -722,10 +722,16 @@ impl AskPage {
         }
         page.len = len as u16;
         page.reserved.copy_from_slice(&input[2..16]);
-        for (index, entry) in page.entries.iter_mut().enumerate() {
+        let tail = PAGE_HEADER_BYTES + len * ASK_ENTRY_BYTES;
+        if !zero_page_tail(&input[tail..]) {
+            return Err(StateError::Corrupt);
+        }
+        for (index, entry) in page.entries[..len].iter_mut().enumerate() {
             let start = PAGE_HEADER_BYTES + index * ASK_ENTRY_BYTES;
             *entry = AskEntry::decode_from(&input[start..start + ASK_ENTRY_BYTES]);
         }
+        // Scratch may contain a previously larger page.
+        page.entries[len..].fill(AskEntry::EMPTY);
         page.validate_order()
     }
 
@@ -876,16 +882,15 @@ impl AskOwnerPage {
         }
         page.len = len as u16;
         page.reserved.copy_from_slice(&input[2..16]);
-        for (index, owner) in page.owners.iter_mut().enumerate() {
+        let tail = PAGE_HEADER_BYTES + len * ASK_OWNER_BYTES;
+        if !zero_page_tail(&input[tail..]) {
+            return Err(StateError::Corrupt);
+        }
+        for (index, owner) in page.owners[..len].iter_mut().enumerate() {
             let start = PAGE_HEADER_BYTES + index * ASK_OWNER_BYTES;
             owner.copy_from_slice(&input[start..start + ASK_OWNER_BYTES]);
         }
-        if page.owners[page.len()..]
-            .iter()
-            .any(|owner| *owner != [0; ASK_OWNER_BYTES])
-        {
-            return Err(StateError::Corrupt);
-        }
+        page.owners[len..].fill([0; ASK_OWNER_BYTES]);
         Ok(())
     }
 
@@ -1104,10 +1109,16 @@ impl BidPage {
         }
         page.len = len as u16;
         page.reserved.copy_from_slice(&input[2..16]);
-        for (index, entry) in page.entries.iter_mut().enumerate() {
+        let tail = PAGE_HEADER_BYTES + len * BID_ENTRY_BYTES;
+        if !zero_page_tail(&input[tail..]) {
+            return Err(StateError::Corrupt);
+        }
+        for (index, entry) in page.entries[..len].iter_mut().enumerate() {
             let start = PAGE_HEADER_BYTES + index * BID_ENTRY_BYTES;
             *entry = BidEntry::decode_from(&input[start..start + BID_ENTRY_BYTES]);
         }
+        // Scratch may contain a previously larger page.
+        page.entries[len..].fill(BidEntry::EMPTY);
         page.validate_order()
     }
 
@@ -1549,6 +1560,16 @@ pub fn validate_boundary_chain(pages: &[BoundaryPage]) -> Result<(), StateError>
     Ok(())
 }
 
+// Unused serialized order/owner slots must be zero byte-for-byte.
+// Word reads use explicit little-endian conversion, with no alignment
+// assumption or unsafe cast. A remainder is checked even if future layouts
+// change slot widths.
+fn zero_page_tail(bytes: &[u8]) -> bool {
+    let (words, tail) = bytes.as_chunks::<8>();
+    words.iter().all(|word| u64::from_le_bytes(*word) == 0)
+        && tail.iter().all(|byte| *byte == 0)
+}
+
 fn map_quote_error(_: QuoteError) -> StateError {
     StateError::InvalidAsk
 }
@@ -1625,6 +1646,81 @@ mod tests {
             base_qty,
             sequence,
         }
+    }
+
+    #[test]
+    fn sparse_page_decode_preserves_live_entries_and_clears_reused_scratch() {
+        let mut asks = AskPage::default();
+        let mut bids = BidPage::default();
+        let mut owners = AskOwnerPage::default();
+        for i in 0..ASKS_PER_PAGE {
+            let entry = ask(Q64, i as u64 + 1, i as u64 + 1);
+            asks.insert(entry).unwrap();
+            bids.insert(entry).unwrap();
+            owners.insert_at(i, [i as u8 + 1; ASK_OWNER_BYTES]).unwrap();
+        }
+        let full_asks = asks;
+        let full_bids = bids;
+        let full_owners = owners;
+        let mut ask_bytes = [0; ASK_PAGE_BYTES];
+        let mut bid_bytes = [0; BID_PAGE_BYTES];
+        let mut owner_bytes = [0; ASK_OWNER_PAGE_BYTES];
+        for count in (0..=ASKS_PER_PAGE).rev() {
+            let mut expected_asks = full_asks;
+            let mut expected_bids = full_bids;
+            let mut expected_owners = full_owners;
+            expected_asks.len = count as u16;
+            expected_bids.len = count as u16;
+            expected_owners.len = count as u16;
+            expected_asks.entries[count..].fill(AskEntry::EMPTY);
+            expected_bids.entries[count..].fill(BidEntry::EMPTY);
+            expected_owners.owners[count..].fill([0; ASK_OWNER_BYTES]);
+            expected_asks.encode_into(&mut ask_bytes).unwrap();
+            expected_bids.encode_into(&mut bid_bytes).unwrap();
+            expected_owners.encode_into(&mut owner_bytes).unwrap();
+            AskPage::decode_into(&ask_bytes, &mut asks).unwrap();
+            BidPage::decode_into(&bid_bytes, &mut bids).unwrap();
+            AskOwnerPage::decode_into(&owner_bytes, &mut owners).unwrap();
+            assert_eq!(asks, expected_asks);
+            assert_eq!(bids, expected_bids);
+            assert_eq!(owners, expected_owners);
+        }
+    }
+
+    #[test]
+    fn sparse_page_decode_rejects_each_nonzero_unused_byte() {
+        let mut ask_bytes = [0; ASK_PAGE_BYTES];
+        let mut bid_bytes = [0; BID_PAGE_BYTES];
+        let mut owner_bytes = [0; ASK_OWNER_PAGE_BYTES];
+        let mut asks = AskPage::default();
+        let mut bids = BidPage::default();
+        let mut owners = AskOwnerPage::default();
+        for i in PAGE_HEADER_BYTES..ASK_PAGE_BYTES {
+            ask_bytes[i] = 1;
+            assert_eq!(
+                AskPage::decode_into(&ask_bytes, &mut asks),
+                Err(StateError::Corrupt)
+            );
+            ask_bytes[i] = 0;
+        }
+        for i in PAGE_HEADER_BYTES..BID_PAGE_BYTES {
+            bid_bytes[i] = 1;
+            assert_eq!(
+                BidPage::decode_into(&bid_bytes, &mut bids),
+                Err(StateError::Corrupt)
+            );
+            bid_bytes[i] = 0;
+        }
+        for i in PAGE_HEADER_BYTES..ASK_OWNER_PAGE_BYTES {
+            owner_bytes[i] = 1;
+            assert_eq!(
+                AskOwnerPage::decode_into(&owner_bytes, &mut owners),
+                Err(StateError::Corrupt)
+            );
+            owner_bytes[i] = 0;
+        }
+        assert!(!zero_page_tail(&[0, 0, 1]));
+        assert!(zero_page_tail(&[0; 9]));
     }
 
     #[test]

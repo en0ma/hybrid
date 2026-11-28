@@ -101,7 +101,10 @@ export async function waitForFinalized(connection,signature,{receiptRequired=tru
 }
 
 // A CI shard is evidence for exactly one paired workload on one runtime.
-export function validatePairedShard(report,{hybridCommit,manifestCommit,makers}){
+export function validatePairedShard(report,{hybridCommit,manifestCommit,makers,fixtureTrial}){
+ if(fixtureTrial!==undefined&&(!Number.isSafeInteger(fixtureTrial)||fixtureTrial<0||fixtureTrial>=20||
+  report?.fixtureScheme!=="m86-offline-v1"||report.fixtureTrial!==fixtureTrial))
+  throw Error("Wrong deterministic offline fixture trial");
  if(![1,8,2,4,5].includes(makers)||!report||report.complete!==true||report.error!==undefined||
   report.kind!=="preliminary-paired-full-fill"||report.network!=="offline-surfpool"||
   report.hybridCommit!==hybridCommit||report.manifestCommit!==manifestCommit||
@@ -353,7 +356,8 @@ export function summarizePairedReport(report,options){
    preTradeBytes:sum(x=>x.preTradeFootprint.bytes),preTradeLamports:sum(x=>x.preTradeFootprint.lamports),
    finalBytes:sum(x=>x.finalFootprint.bytes),finalLamports:sum(x=>x.finalFootprint.lamports)};
  };
- return {name:row.name,makers:row.makers,genesis:report.genesis,hybridCommit:report.hybridCommit,
+ return {name:row.name,makers:row.makers,fixtureScheme:report.fixtureScheme,fixtureTrial:report.fixtureTrial,
+  genesis:report.genesis,hybridCommit:report.hybridCommit,
   manifestCommit:report.manifestCommit,toolchain:report.toolchain,hybridBuild:report.hybridBuild,manifestBuild:report.manifestBuild,
   hybrid:side(row.hybrid),manifest:side(row.manifest)};
 }

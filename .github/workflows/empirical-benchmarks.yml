@@ -70,7 +70,7 @@ jobs:
         working-directory: devnet-demo
         run: |
           npm install --no-save --no-audit --no-fund
-          node --test src/m84-metrics.test.mjs
+          node --test src/m84-metrics.test.mjs src/m86-fixture.test.mjs
       - name: Start disposable offline Surfpool
         working-directory: devnet-demo
         run: |
@@ -86,6 +86,8 @@ jobs:
       - name: Execute paired full-fill cases
         timeout-minutes: 35
         working-directory: devnet-demo
+        env:
+          M86_FIXTURE_TRIAL: "0"
         run: node src/run-m84-surfpool.mjs
       - name: Require actual paired receipt evidence
         working-directory: devnet-demo
@@ -95,7 +97,7 @@ jobs:
           import {validatePairedShard,MANIFEST_PIN} from "./src/m84-metrics.mjs";
           const r=JSON.parse(readFileSync(".m84-evidence/m84-empirical.json"));
           validatePairedShard(r,{hybridCommit:process.env.HYBRID_BENCHMARK_COMMIT,
-            manifestCommit:MANIFEST_PIN,makers:Number(process.env.M84_CASE_MAKERS)});
+            manifestCommit:MANIFEST_PIN,makers:Number(process.env.M84_CASE_MAKERS),fixtureTrial:0});
           console.log(JSON.stringify(r.cases.map(c=>({name:c.name,hybrid:c.hybrid.metrics??c.hybrid.markets.map(m=>({...m.metrics,rejectedWithdrawal:m.rejectedWithdrawal})),manifest:c.manifest.metrics??c.manifest.markets.map(m=>({...m.metrics,rejectedWithdrawal:m.rejectedWithdrawal}))})),null,2));
           '
       - name: Print bounded partial evidence on failure
@@ -155,14 +157,14 @@ jobs:
           const reports=[1,8,2,4,5].map(makers=>{
             const file="paired-evidence/m84-empirical-"+process.env.GITHUB_RUN_ID+"-"+makers+"-makers/.m84-evidence/m84-empirical.json";
             const report=JSON.parse(readFileSync(file));
-            validatePairedShard(report,{hybridCommit:process.env.HYBRID_BENCHMARK_COMMIT,manifestCommit:MANIFEST_PIN,makers});
+            validatePairedShard(report,{hybridCommit:process.env.HYBRID_BENCHMARK_COMMIT,manifestCommit:MANIFEST_PIN,makers,fixtureTrial:0});
             return report;
           });
           if(new Set(reports.map(r=>r.genesis)).size!==5)
             console.log("Note: disposable runtimes reported the same genesis; compare each pair only within its own runner.");
           const summary={schemaVersion:1,kind:"five-paired-local-ask-workloads",hybridCommit:process.env.HYBRID_BENCHMARK_COMMIT,
             manifestCommit:MANIFEST_PIN,runId:process.env.GITHUB_RUN_ID,
-            workloads:reports.map((r,i)=>summarizePairedReport(r,{hybridCommit:process.env.HYBRID_BENCHMARK_COMMIT,manifestCommit:MANIFEST_PIN,makers:[1,8,2,4,5][i]}))};
+            workloads:reports.map((r,i)=>summarizePairedReport(r,{hybridCommit:process.env.HYBRID_BENCHMARK_COMMIT,manifestCommit:MANIFEST_PIN,makers:[1,8,2,4,5][i],fixtureTrial:0}))};
           writeFileSync("m84-paired-summary.json",JSON.stringify(summary,null,2)+"\n");
           console.log(JSON.stringify(summary,null,2));
           '

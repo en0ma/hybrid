@@ -20,7 +20,9 @@ const {PublicKey,Keypair,Connection,SystemProgram,ComputeBudgetProgram,Transacti
 const H=new PublicKey(PROGRAM_ID),M=new PublicKey("MNFSTqtC93rEfYHB6hF82sKdZpUDFWkViLByLd1k1Ms");
 const T=new PublicKey(TOKEN_PROGRAM_ID),T22=new PublicKey("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
 const SYS=SystemProgram.programId,Q=1n<<64n,ORDER=100n,FUND=1000000000n,NIL=0xffffffff;
-const key=()=>Keypair.generate(),bytes=k=>k.toBuffer(),hex=k=>bytes(k).toString("hex"),pk=k=>k.toBase58();
+import {fixtureKeyFactory,FIXTURE_SCHEME} from "./m86-fixture.mjs";
+let key=()=>{throw Error("Fixture not initialized");};
+const bytes=k=>k.toBuffer(),hex=k=>bytes(k).toString("hex"),pk=k=>k.toBase58();
 const meta=(pubkey,isWritable=false,isSigner=false)=>({pubkey,isWritable,isSigner});
 const u32=n=>{const b=Buffer.alloc(4);b.writeUInt32LE(n);return b;};
 const u64=n=>{const b=Buffer.alloc(8);b.writeBigUInt64LE(n);return b;};
@@ -484,7 +486,10 @@ async function main(){
  const dir=resolve(process.env.M84_EVIDENCE_DIR||".m84-evidence");await mkdir(dir,{recursive:true,mode:0o700});
  const selected=process.env.M84_CASE_MAKERS===undefined?[1,8,2,4,5]:[Number(process.env.M84_CASE_MAKERS)];
  fail(selected.every(m=>[1,8,2,4,5].includes(m)),"Unknown benchmark case selection");
+ const trial=Number(process.env.M86_FIXTURE_TRIAL??"0");
+ fail(Number.isSafeInteger(trial)&&trial>=0&&trial<20,"Invalid fixture trial");
  const report={schemaVersion:1,kind:"preliminary-paired-full-fill",network:"offline-surfpool",selectedMakers:selected,
+  fixtureScheme:FIXTURE_SCHEME,fixtureTrial:trial,
   hybridCommit,manifestCommit,genesis:pk(genesis),toolchain:{node:process.version,
    solana:execFileSync("solana",["--version"],{encoding:"utf8"}).trim(),
    rust:execFileSync("rustc",["--version"],{encoding:"utf8"}).trim(),
@@ -505,11 +510,13 @@ async function main(){
   report.manifestBuild=await deploy(M,process.env.MANIFEST_SBF_PATH);
   await checkpoint();
   for(const selection of selected){
+   key=fixtureKeyFactory(Keypair,{selection,trial,offline:true});
    const makers=selection===2?1:[4,5].includes(selection)?2:selection;
    const f={makers:Array.from({length:makers},key),taker:key(),payer:key(),baseMint:key().publicKey,quoteMint:key().publicKey};
    // Distinct newly generated actor accounts: issue funding once per actor,
    // then wait for all finalized balances concurrently. No trade is parallelized.
    const funding=await Promise.all([f.payer,f.taker,...f.makers].map(async actor=>{
+    fail(!(await rpc.getAccountInfo(actor.publicKey,"confirmed")),"Expected unused disposable actor");
     const signature=await rpc.requestAirdrop(actor.publicKey,2000000000);
     return {actor,signature};
    }));

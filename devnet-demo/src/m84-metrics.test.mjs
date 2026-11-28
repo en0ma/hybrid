@@ -153,7 +153,11 @@ test("consolidated summary checks measured rent footprint and preserves provenan
   hybridBuild:{programId:h,elfSha256:"c".repeat(64)},manifestBuild:{programId:m,elfSha256:"d".repeat(64)},
   cases:[{name:"one-maker-one-level-full-fill",makers:1,orderBaseAtoms:"100",initialMakerBaseAtoms:"1000000000",hybrid:make(h,"1"),manifest:make(m,"0")}]};
  const opts={hybridCommit:report.hybridCommit,manifestCommit:MANIFEST_PIN,makers:1};
- const summary=summarizePairedReport(report,opts);
+ assert.throws(()=>summarizePairedReport(report,{...opts,fixtureTrial:0}),/fixture trial/);
+ report.fixtureScheme="m86-offline-v1";report.fixtureTrial=0;
+ const summary=summarizePairedReport(report,{...opts,fixtureTrial:0});
+ assert.equal(summary.fixtureTrial,0);assert.equal(summary.fixtureScheme,"m86-offline-v1");
+ assert.throws(()=>summarizePairedReport(report,{...opts,fixtureTrial:1}),/fixture trial/);
  assert.equal(summary.hybrid.finalBytes,100);assert.equal(summary.hybrid.finalLamports,500);
  assert.equal(summary.hybrid.incurredCU,20);assert.equal(summary.hybrid.failedCU,0);
  assert.equal(summary.hybridCommit,report.hybridCommit);
