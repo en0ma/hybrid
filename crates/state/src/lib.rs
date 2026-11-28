@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod compact_book_resize;
 pub mod frozen_epoch;
 pub mod lazy_multilevel_ask;
 pub mod lazy_multilevel_bid;
