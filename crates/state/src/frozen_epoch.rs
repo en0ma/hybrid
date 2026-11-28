@@ -235,8 +235,8 @@ impl FrozenEpochView {
         if claimed_count == 0 && remaining != header.totals {
             return Err(FrozenEpochError::InvalidState);
         }
-        if checked_claim_popcount(&data[CLAIM_BITMAP_OFFSET..], header.maker_count)? != claimed_count
-        {
+        let popcount = checked_claim_popcount(&data[CLAIM_BITMAP_OFFSET..], header.maker_count)?;
+        if popcount != claimed_count {
             return Err(FrozenEpochError::InvalidState);
         }
         Ok(Self {
