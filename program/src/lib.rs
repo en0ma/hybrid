@@ -43,6 +43,7 @@ pub mod client_transport;
 // book consumer supports compact capacity and SBF rollback is verified.
 #[allow(dead_code)]
 mod compact_book_resize;
+mod direct_ask_settlement;
 mod frozen_claim_payout;
 mod frozen_claim_preflight;
 mod lazy_ask_execute;
@@ -72,7 +73,7 @@ pub fn process_instruction(
 ) -> ProgramResult {
     if matches!(
         data.first(),
-        Some(13..=18 | 20 | 21 | 23..=26 | 33..=37 | 40..=42 | 44 | 45)
+        Some(13..=18 | 20 | 21 | 23..=26 | 33..=37 | 40..=42 | 44 | 45 | 48)
     ) {
         let market = accounts.first().ok_or(ProgramError::NotEnoughAccountKeys)?;
         if market.owner != program_id {
@@ -267,6 +268,7 @@ fn dispatch_instruction(
         }
         Some(46) => passive_multi::process_hybrid(_program_id, _accounts, data),
         Some(47) => market_init::initialize_active_market(_program_id, _accounts, data),
+        Some(48) => direct_ask_settlement::execute(_program_id, _accounts, data),
         _ => Err(ProgramError::InvalidInstructionData),
     }
 }

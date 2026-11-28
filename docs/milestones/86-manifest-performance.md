@@ -268,3 +268,31 @@ Use a common named inner account lifetime and apply the three exact
 rustfmt diffs. No change to authentication, trading, dispatch or budgets.
 Fresh exact-head checks required. Increment 32 remains staged separately;
 carry this correction into the next integrated candidate.
+
+## M86 settlement-first reset and increment 35
+
+Verified 48fe2c9 all eight workflows, paired smoke and clean exact-head review.
+[Aggregate receipt evidence](https://github.com/en0ma/hybrid/actions/runs/46191925334/job/141128884679):
+one maker 64,030 execute + 25,895 payout vs Manifest 8,599 + 3,253;
+eight makers 96,594 + 302,844 vs 15,136 + 26,222; two markets 143,043 +
+72,790 vs 17,198 + 6,506. Partial 57,076 + 16,081, stress 117,162 +
+33,662. Zero wins across five workloads. Preserve staged compact book
+work on separate branches; no further compatibility expansion until
+settlement cost is addressed.
+
+Candidate opcode 48 directly credits authenticated same-tick ASK maker
+balances using exactly existing lazy pro-rata allocations and 100 bps
+fee. No frozen epoch account, payer/system CPI, Merkle generation or
+claim proof. Maker external wallet withdrawal remains necessary and must
+be counted. Preserve historical pending liabilities, epoch ID and
+reserve fees; verify both vault floors before/after, exact canonical
+maker balances, distinct accounts, checked custody and collateral,
+same price/quantity limits and atomic token CPI. Existing entrypoint
+aggregate guard includes 48. Native accounting test staged; actual
+funded direct comparison and hostile-account/SBF rollback tests still
+required. This is a candidate instruction on PR, not a production
+deployment or competitive acceptance. Primary benchmark unchanged until
+fee-equivalent direct diagnostic is independently reconciled. Next:
+SDK/runner direct mode, exact signed funded receipt evidence for one and
+eight makers, then batch payouts and targeted profile of remaining
+PDA/SPL overhead. No local compile or test result.
