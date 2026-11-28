@@ -22,6 +22,7 @@ const T=new PublicKey(TOKEN_PROGRAM_ID),T22=new PublicKey("TokenzQdBNbLqP5VEhdkA
 const SYS=SystemProgram.programId,Q=1n<<64n,ORDER=100n,FUND=1000000000n,NIL=0xffffffff;
 import {fixtureKeyFactory,FIXTURE_SCHEME} from "./m86-fixture.mjs";
 import {runFundedSignedSetup} from "./m86-funded-signed-setup.mjs";
+import {summarizeSignedFullFill} from "./m86-signed-lifecycle.mjs";
 let key=()=>{throw Error("Fixture not initialized");};
 const bytes=k=>k.toBuffer(),hex=k=>bytes(k).toString("hex"),pk=k=>k.toBase58();
 const meta=(pubkey,isWritable=false,isSigner=false)=>({pubkey,isWritable,isSigner});
@@ -152,24 +153,41 @@ async function verifyPayout(result,f,accounts,vaults,fee,start){
 }
 async function hybrid(f,accounts,result){
  Object.assign(result,{programId:pk(H),receipts:[],verified:false,initialization:"seeded empty market/book/custody; signed balance/reserve initialization"});
- const market=key(),askOwner=key().publicKey,bidOwner=key().publicKey;
+ const market=key();
  const derive=(name,...rest)=>PublicKey.findProgramAddressSync([Buffer.from(name),bytes(market.publicKey),...rest],H);
+ // Keep the legacy deterministic key consumption exactly unchanged.
+ const askOwner=f.signedSetup?derive("ask-owner-page",u32(0))[0]:key().publicKey;
+ const bidOwner=f.signedSetup?derive("bid-owner-page",u32(0))[0]:key().publicKey;
  const [custody,bump]=derive("custody"),[reserve]=derive("lazy-reserve"),[authority]=derive("vault-authority");
  const [askPage]=derive("ask-page",u32(0)),[bidPage]=derive("bid-page",u32(0));
- const baseVault=key().publicKey,quoteVault=key().publicKey;
- const header=marketBytes(askOwner,bidOwner);header.writeUInt16LE(1,10);
- await seed(market.publicKey,H,header);
- for(const [address,sidecar] of [[askPage,false],[bidPage,false],[askOwner,true],[bidOwner,true]])
-  await seed(address,H,detachedBookPage(0,sidecar));
- const c=Buffer.alloc(192);c.write("HYBCUST1");c[8]=1;c[9]=bump;c[10]=6;c[11]=6;
- [market.publicKey,f.baseMint,f.quoteMint,baseVault,quoteVault].forEach((k,i)=>bytes(k).copy(c,16+i*32));
- await seed(custody,H,c);
- await seed(baseVault,T,classicTokenBytes(f.baseMint,authority));
- await seed(quoteVault,T,classicTokenBytes(f.quoteMint,authority));
+ const baseVaultSigner=key(),quoteVaultSigner=key();
+ const baseVault=baseVaultSigner.publicKey,quoteVault=quoteVaultSigner.publicKey;
  const mk=market.publicKey,payer=f.payer,price=f.price??1n,priceX64=price*Q;
  result.market=pk(mk);result.priceAtoms=String(price);
- await send(result,"initialize",mk,H,[ix(H,[meta(mk,false,true),meta(custody),meta(reserve,true),meta(payer.publicKey,true,true),meta(SYS)],
-  Buffer.concat([Buffer.from([39]),bytes(genesis)]))],payer,[market]);
+ if(f.signedSetup){
+  fail(!f.partial&&!f.stress&&!f.eagerDiagnostic&&[1,8].includes(f.makers.length),"Signed full-fill diagnostic only");
+  result.initialization="signed market, vaults, custody, canonical heads and reserve";
+  result.signedSetup={};
+  await runFundedSignedSetup(rpc,{payer,market,baseVault:baseVaultSigner,quoteVault:quoteVaultSigner,
+   baseMint:f.baseMint,quoteMint:f.quoteMint},result.signedSetup,checkpoint);
+  fail(result.signedSetup.verified===true&&result.signedSetup.accounts.market===pk(mk),"Signed market mismatch");
+  // All four signed transactions are lifecycle receipts, not settlement.
+  // Do not submit opcode 39 a second time or add its costs twice.
+  result.receipts.push(...result.signedSetup.receipts.map(proof=>({...proof,stage:"initialize"})));
+  await checkpoint();
+ }else{
+  const header=marketBytes(askOwner,bidOwner);header.writeUInt16LE(1,10);
+  await seed(mk,H,header);
+  for(const [address,sidecar] of [[askPage,false],[bidPage,false],[askOwner,true],[bidOwner,true]])
+   await seed(address,H,detachedBookPage(0,sidecar));
+  const c=Buffer.alloc(192);c.write("HYBCUST1");c[8]=1;c[9]=bump;c[10]=6;c[11]=6;
+  [mk,f.baseMint,f.quoteMint,baseVault,quoteVault].forEach((k,i)=>bytes(k).copy(c,16+i*32));
+  await seed(custody,H,c);
+  await seed(baseVault,T,classicTokenBytes(f.baseMint,authority));
+  await seed(quoteVault,T,classicTokenBytes(f.quoteMint,authority));
+  await send(result,"initialize",mk,H,[ix(H,[meta(mk,false,true),meta(custody),meta(reserve,true),meta(payer.publicKey,true,true),meta(SYS)],
+   Buffer.concat([Buffer.from([39]),bytes(genesis)]))],payer,[market]);
+ }
  const balances=[];
  for(const [i,maker] of f.makers.entries()){
   const [makerBalance]=derive("maker-balance",bytes(maker.publicKey));balances.push(makerBalance);
@@ -619,6 +637,22 @@ async function main(){
     row.signedSetupDiagnostic={};
     await runFundedSignedSetup(rpc,{payer:f.payer,market:key(),baseVault:key(),quoteVault:key(),
      baseMint:f.baseMint,quoteMint:f.quoteMint},row.signedSetupDiagnostic,checkpoint);
+   }
+   // Independent opt-in paired signed-market lifecycle diagnostic. Never
+   // substitute this pair for the historical primary observation.
+   if(process.env.M86_SIGNED_LIFECYCLE_DIAGNOSTIC==="1"&&selection===1&&trial===0){
+    const signed={...f,signedSetup:true,baseMint:key().publicKey,quoteMint:key().publicKey};
+    for(const mint of [signed.baseMint,signed.quoteMint]){
+     const data=classicMintBytes(signed.payer.publicKey);data.writeBigUInt64LE(supply,36);await seed(mint,T,data);
+    }
+    const sh=await externalAccounts(signed),sm=await externalAccounts(signed);
+    const pair={name:"signed-one-maker-full-fill-diagnostic",makers:row.makers,
+     baseMint:pk(signed.baseMint),quoteMint:pk(signed.quoteMint),makerOwners:row.makerOwners,
+     taker:row.taker,orderBaseAtoms:row.orderBaseAtoms,initialMakerBaseAtoms:row.initialMakerBaseAtoms,
+     hybrid:{},manifest:{}};
+    row.signedLifecycleDiagnostic=pair;await checkpoint();
+    await hybrid(signed,sh,pair.hybrid);await manifest(signed,sm,pair.manifest);
+    pair.comparison=summarizeSignedFullFill(pair,row);await checkpoint();
    }
    await checkpoint();
   }
