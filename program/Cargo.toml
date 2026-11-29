@@ -22,6 +22,7 @@ cu-pinocchio-probe = ["dep:pinocchio", "dep:pinocchio-token"]
 cu-pinocchio-cached = ["cu-pinocchio-probe"]
 cu-pinocchio-fields = ["cu-pinocchio-probe"]
 cu-hot-market-probe = ["cu-pinocchio-probe"]
+cu-hot-ask-fast = ["cu-hot-market-probe", "hybrid-state/hot-ask-prefix-fast"]
 
 [dependencies]
 hybrid-engine.workspace = true

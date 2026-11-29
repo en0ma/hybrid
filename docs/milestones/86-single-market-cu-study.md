@@ -488,3 +488,31 @@ Shared fixture mints/source wallets seeded; actual market and vaults
 created via signed instructions. Separate research comparison, not
 acceptance of feature-complete M86; no deployment, no budget change.
 Retain negative results and measure actual CU before optimizations.
+
+## First funded competitive CU win; prefix arithmetic experiment
+
+Exact b8dc417 comparison 46244214144 job 141290659422 passed.
+Speed integrated 1 maker 7,313 execution +3,419 payout =10,732 CU
+vs pinned Manifest 8,599+3,253=11,852 (-9.45%). Lifecycle 26,501
+vs 43,118 CU; final 5,862,320 vs 6,553,200 lamports; settlement
+989 vs 849 packet bytes, same 10,000 fees. Eight makers 19,034+
+27,352=46,386 vs 15,136+26,222=41,358 (+12.16%); lifecycle
+106,729 vs 137,262; final 10,129,520 vs 12,242,800 lamports;
+4,230 vs 3,558 packet bytes, same 45,000 fees. All three negative
+trade receipts passed rollback, including outgoing CPI after incoming
+success. Research only: same tick ASK, one order per seat, trial 0;
+no feature-complete or statistical M86 victory. No packet parity.
+
+New optional hot-ask-prefix-fast feature isolates exact arithmetic
+in the integrated research processor: reuse previous cumulative
+proceeds/fee rather than repeat divisions, endpoints and equal
+denominator fast paths, checked u64 multiplication with exact u128
+fallback, singleton allocation. Preserve roster priority, fee, rounding,
+overflow rejection and original allocation for default builds.
+Differential native tests 8,192 reproducible trials across all 32
+roster sizes, odd weights, partial/full fills, high u64 products,
+invalid/overflow cases. CI compares size, speed, speed-fast at same
+head for both workloads with exact receipt/state/rollback checks.
+No claimed savings until measured. Next reduce packet bytes without
+weakening mint/authority/aggregate coverage; preserve all differentiated
+features and expand signed BID/multi-price/lazy/passive integration.

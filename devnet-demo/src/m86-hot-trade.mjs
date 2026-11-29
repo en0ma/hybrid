@@ -21,7 +21,7 @@ const H=new PublicKey(PROGRAM_ID),M=new PublicKey("MNFSTqtC93rEfYHB6hF82sKdZpUDF
 const T=new PublicKey(TOKEN_PROGRAM_ID),T22=new PublicKey("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
 const mode=process.env.M86_HOT_TRADE_MODE;
 failMode();
-function failMode(){if(!["size","speed"].includes(mode))throw Error("Invalid hot trade mode");}
+function failMode(){if(!["size","speed","speed-fast"].includes(mode))throw Error("Invalid hot trade mode");}
 const SYS=SystemProgram.programId,Q=1n<<64n,ORDER=100n,FUND=1000000000n,NIL=0xffffffff;
 import {fixtureKeyFactory,FIXTURE_SCHEME} from "./m86-fixture.mjs";
 import {runFundedSignedSetup} from "./m86-funded-signed-setup.mjs";

@@ -9,6 +9,55 @@ pub const MAX_SEATS: usize = 4096;
 pub const ORDER: usize = 48;
 pub const TRADE_MAX_SEATS: usize = 32;
 
+/// Exact cumulative prefix quotient. Ordinary token-sized inputs fit
+/// u64; use the original u128 product/division on overflow, never round
+/// differently. Denominator is nonzero and prefix <= denominator.
+#[cfg(any(feature = "hot-ask-prefix-fast", test))]
+fn prefix_floor(value:u64,prefix:u64,denominator:u64)->u64 {
+    if prefix==0 { return 0; }
+    if prefix==denominator { return value; }
+    if value==denominator { return prefix; }
+    match value.checked_mul(prefix) {
+        Some(n)=>n/denominator,
+        None=>((u128::from(value)*u128::from(prefix))/u128::from(denominator)) as u64,
+    }
+}
+
+/// Drop repeated prefix divisions, not per-maker allocations. Same order,
+/// checked weight cap, telescoping amounts and original failure semantics.
+#[cfg(any(feature = "hot-ask-prefix-fast", test))]
+fn allocate_ask_fast(weights:&[u64],fill:u64,proceeds:u64,fee:u64)
+ -> Result<Vec<super::lazy_pro_rata::MakerAllocation>,super::lazy_pro_rata::ProRataError>{
+    use super::lazy_pro_rata::{MakerAllocation,ProRataError};
+    if weights.is_empty()||weights.len()>32||fill==0||proceeds==0{
+        return Err(ProRataError::Invalid);
+    }
+    let total=weights.iter().try_fold(0u64,|sum,w|if *w==0{None}else{sum.checked_add(*w)})
+        .ok_or(ProRataError::Overflow)?;
+    if fill>total{return Err(ProRataError::Invalid);}
+    if weights.len()==1 {
+        return Ok(vec![MakerAllocation{base_fill:fill,quote_proceeds:proceeds,quote_fee:fee}]);
+    }
+    let (mut weight,mut filled,mut paid,mut charged)=(0u64,0u64,0u64,0u64);
+    let mut allocations=Vec::with_capacity(weights.len());
+    for w in weights {
+        weight=weight.checked_add(*w).ok_or(ProRataError::Overflow)?;
+        let next_fill=prefix_floor(fill,weight,total);
+        let next_paid=prefix_floor(proceeds,next_fill,fill);
+        let next_fee=prefix_floor(fee,next_fill,fill);
+        let a=MakerAllocation{
+            base_fill:next_fill.checked_sub(filled).ok_or(ProRataError::Invalid)?,
+            quote_proceeds:next_paid.checked_sub(paid).ok_or(ProRataError::Invalid)?,
+            quote_fee:next_fee.checked_sub(charged).ok_or(ProRataError::Invalid)?,
+        };
+        if a.base_fill==0&&(a.quote_proceeds!=0||a.quote_fee!=0){return Err(ProRataError::Invalid);}
+        allocations.push(a);
+        (filled,paid,charged)=(next_fill,next_paid,next_fee);
+    }
+    if (filled,paid,charged)!=(fill,proceeds,fee){return Err(ProRataError::Invalid);}
+    Ok(allocations)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WithdrawalPlan {
     pub asset: u8,
@@ -148,7 +197,10 @@ impl<'a> HotMarket<'a> {
         let quote=proceeds.checked_add(fee).ok_or(StateError::Corrupt)?;
         if quote>max_quote { return Err(StateError::Unauthorized); }
         let weights:Vec<u64>=roster.iter().map(|r|r.2).collect();
+        #[cfg(not(feature = "hot-ask-prefix-fast"))]
         let allocations=super::lazy_pro_rata::allocate_ask(&weights,fill,proceeds,fee).map_err(|_|StateError::InvalidAsk)?;
+        #[cfg(feature = "hot-ask-prefix-fast")]
+        let allocations=allocate_ask_fast(&weights,fill,proceeds,fee).map_err(|_|StateError::InvalidAsk)?;
         let old_base=get_u64(self.data,176);
         let old_quote=get_u64(self.data,184);
         let old_fee=get_u64(self.data,216);
@@ -346,6 +398,27 @@ mod tests {
         assert!(market.credit(1,0,2,&[7;32],100,[0,0]).is_err());
         assert_eq!(market.credit(1,0,1,&[7;32],100,[0,0]),Ok([0,100]));
         assert_eq!(market.debit(1,0,1,&[7;32],100,[0,100]).unwrap().floor_after,[0,0]);
+    }
+    #[test]
+    fn fast_prefix_matches_original_exactly() {
+        use super::super::lazy_pro_rata::allocate_ask;
+        let mut rng=0x97e5c10fda31b429u64;
+        let mut next=||{rng^=rng<<13;rng^=rng>>7;rng^=rng<<17;rng};
+        for len in 1..=32 {
+            for trial in 0..256 {
+                let weights:Vec<u64>=(0..len).map(|_|if trial%2==0{1+next()%1000000}else{1+next()/(len as u64+1)}).collect();
+                let total=weights.iter().sum::<u64>();
+                let fill=if trial%3==0{total}else{1+next()%total};
+                let proceeds=if trial%2==0{1+next()%1000000000}else{next().max(1)};
+                let fee=next();
+                assert_eq!(allocate_ask_fast(&weights,fill,proceeds,fee),allocate_ask(&weights,fill,proceeds,fee));
+            }
+        }
+        for (w,f,p,q) in [(vec![],1,1,0),(vec![0],1,1,0),(vec![1],2,1,0),(vec![1],0,1,0),
+            (vec![1],1,0,0),(vec![u64::MAX,1],1,1,0),(vec![u64::MAX],u64::MAX,u64::MAX,u64::MAX),
+            (vec![u64::MAX-1,1],u64::MAX,u64::MAX,u64::MAX),(vec![1;33],1,1,0)] {
+            assert_eq!(allocate_ask_fast(&w,f,p,q),allocate_ask(&w,f,p,q));
+        }
     }
     #[test]
     fn trade_roster_rounding_cancel_and_coverage() {

@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [size, speed]
+        mode: [size, speed, speed-fast]
         makers: [1, 8]
     env:
       M86_HOT_TRADE_MODE: ${{ matrix.mode }}
@@ -67,7 +67,10 @@ jobs:
           git -C "$MANIFEST_REPO" checkout --detach d04b7aa90b098ba64ebcdf398e9a24d89a9114d8
           test "$(git -C "$MANIFEST_REPO" rev-parse HEAD)" = d04b7aa90b098ba64ebcdf398e9a24d89a9114d8
           features=(-- --features cu-hot-market-probe)
-          if [ "$M86_HOT_TRADE_MODE" = speed ]; then
+          if [ "$M86_HOT_TRADE_MODE" = speed-fast ]; then
+            features=(-- --features cu-hot-ask-fast)
+          fi
+          if [ "$M86_HOT_TRADE_MODE" != size ]; then
             sed -i 's/opt-level = "z"/opt-level = 3/g' Cargo.toml
             git diff -- Cargo.toml
           fi
@@ -77,7 +80,7 @@ jobs:
           wc -c "$HYBRID_SBF_PATH"
           cargo tree --manifest-path program/Cargo.toml --features cu-pinocchio-probe | grep -E 'pinocchio|solana-account-view|solana-instruction-view' || true
       - name: Test integrated codec and liability invariants
-        run: cargo test -p hybrid-state hot_market_probe
+        run: cargo test -p hybrid-state --features hot-ask-prefix-fast hot_market_probe
       - name: Install fixture runtime
         working-directory: devnet-demo
         run: npm install --no-save --no-audit --no-fund

@@ -7,7 +7,7 @@ const files=d=>readdirSync(d,{withFileTypes:true}).flatMap(e=>e.isDirectory()?fi
 const results=[];
 for(const n of [1,8]){
  const pair=[];
- for(const mode of ["size","speed"]){
+ for(const mode of ["size","speed","speed-fast"]){
   const paths=files(join(root,"m86-hot-trade-"+mode+"-"+n+"-"+run)).filter(x=>x.endsWith("/m86-hot-trade.json"));
   fail(paths.length===1,"Missing unique evidence");
   const r=JSON.parse(readFileSync(paths[0],"utf8"));
@@ -31,8 +31,9 @@ for(const n of [1,8]){
    finalLamports:{hybrid:h.footprint.lamports,manifest:m.footprint.lamports},rejections:h.rejections,
    settlementRatio:h.metrics.settlementComputeUnits/m.metrics.settlementComputeUnits});
  }
- const [a,b]=pair;
- fail(a.r.hybridBuild.elfSha256!==b.r.hybridBuild.elfSha256&&a.r.manifestBuild.elfSha256===b.r.manifestBuild.elfSha256&&
+ const a=pair[0];
+ fail(new Set(pair.map(x=>x.r.hybridBuild.elfSha256)).size===pair.length,"Repeated candidate ELF");
+ for(const b of pair.slice(1))fail(a.r.manifestBuild.elfSha256===b.r.manifestBuild.elfSha256&&
  eq(a.state,b.state)&&eq(a.row.makerOwners,b.row.makerOwners)&&a.row.taker===b.row.taker&&
  a.row.baseMint===b.row.baseMint&&a.row.quoteMint===b.row.quoteMint&&
  ["hybrid","manifest"].every(k=>eq(a.row[k].walletKeys,b.row[k].walletKeys)&&
