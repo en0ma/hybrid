@@ -2,6 +2,8 @@
 use hybrid_state::{hot_market_probe::HotMarket, StateError};
 use pinocchio::{account::AccountView,address::Address,cpi::{Seed, Signer},error::ProgramError,ProgramResult};
 use pinocchio_token::instructions::TransferChecked;
+#[cfg(feature = "cu-hot-compact-cpi")]
+use pinocchio_token::instructions::Transfer;
 use solana_program::{pubkey::Pubkey,rent::Rent,sysvar::Sysvar};
 
 fn map_state(e: StateError) -> ProgramError {
@@ -95,8 +97,14 @@ fn order(program_id:&Address,accounts:&[AccountView],data:&[u8])->ProgramResult 
 }
 
 fn trade(program_id:&Address,accounts:&[AccountView],data:&[u8])->ProgramResult {
-    let [market,taker,base,quote,taker_base,taker_quote,base_mint,quote_mint,authority,token]=accounts else {
-        return Err(ProgramError::NotEnoughAccountKeys);
+    // The shorter ABI is explicitly opt-in and available only in the
+    // research build. All market initialization and deposits retain
+    // TransferChecked and the exact classic mint validation.
+    let (market,taker,base,quote,taker_base,taker_quote,mints,authority,token)=match accounts {
+        [m,t,b,q,tb,tq,bm,qm,a,p] => (m,t,b,q,tb,tq,Some((bm,qm)),a,p),
+        #[cfg(feature = "cu-hot-compact-cpi")]
+        [m,t,b,q,tb,tq,a,p] => (m,t,b,q,tb,tq,None,a,p),
+        _ => return Err(ProgramError::NotEnoughAccountKeys),
     };
     if data.len()!=17{return Err(ProgramError::InvalidInstructionData);}
     if !taker.is_signer(){return Err(ProgramError::MissingRequiredSignature);}
@@ -110,8 +118,10 @@ fn trade(program_id:&Address,accounts:&[AccountView],data:&[u8])->ProgramResult 
         let mut bytes=market.try_borrow_mut()?;
         let mut m=HotMarket::load(&mut bytes,market.address().as_array()).map_err(map_state)?;
         if base.address().as_array()!=m.vault(0)||quote.address().as_array()!=m.vault(1)
-            || base_mint.address().as_array()!=m.mint(0)||quote_mint.address().as_array()!=m.mint(1)
-            || authority.address().as_array()!=m.authority(){return Err(ProgramError::InvalidAccountData);}
+            || mints.is_some_and(|(bm,qm)|bm.address().as_array()!=m.mint(0)||qm.address().as_array()!=m.mint(1))
+            || authority.address().as_array()!=m.authority() || (mints.is_none()&&!m.is_trading()) {
+            return Err(ProgramError::InvalidAccountData);
+        }
         let balances=[amount(base,m.mint(0),m.authority())?,amount(quote,m.mint(1),m.authority())?];
         for (a,mint) in [(taker_base,m.mint(0)),(taker_quote,m.mint(1))] {
             if !a.owned_by(&pinocchio_token::ID){return Err(ProgramError::IncorrectProgramId);}
@@ -123,10 +133,23 @@ fn trade(program_id:&Address,accounts:&[AccountView],data:&[u8])->ProgramResult 
         let (q,f)=m.execute_ask(fill,limit,balances).map_err(map_state)?;
         (q,f,m.authority_bump(),[m.decimals(0),m.decimals(1)])
     };
-    TransferChecked{from:taker_quote,mint:quote_mint,to:quote,authority:taker,amount:quote_in,decimals:decimals[1]}.invoke()?;
     let b=[bump];
     let seeds=[Seed::from(b"vault-authority".as_slice()),Seed::from(market.address().as_array().as_slice()),Seed::from(b.as_slice())];
-    TransferChecked{from:base,mint:base_mint,to:taker_base,authority,amount:fill,decimals:decimals[0]}.invoke_signed(&[Signer::from(&seeds)])?;
+    if let Some((base_mint,quote_mint))=mints {
+        TransferChecked{from:taker_quote,mint:quote_mint,to:quote,authority:taker,amount:quote_in,decimals:decimals[1]}.invoke()?;
+        TransferChecked{from:base,mint:base_mint,to:taker_base,authority,amount:fill,decimals:decimals[0]}.invoke_signed(&[Signer::from(&seeds)])?;
+    } else {
+        // Classic SPL only: immutable mint decimals verified by signed
+        // init; exact source/destination mint and owner checks above.
+        // No Token-2022, unchecked casts or supplied authority bumps.
+        #[cfg(feature = "cu-hot-compact-cpi")]
+        {
+            Transfer{from:taker_quote,to:quote,authority:taker,amount:quote_in}.invoke()?;
+            Transfer{from:base,to:taker_base,authority,amount:fill}.invoke_signed(&[Signer::from(&seeds)])?;
+        }
+        #[cfg(not(feature = "cu-hot-compact-cpi"))]
+        return Err(ProgramError::InvalidInstructionData);
+    }
     let mut bytes=market.try_borrow_mut()?;
     let m=HotMarket::load(&mut bytes,market.address().as_array()).map_err(map_state)?;
     if amount(base,m.mint(0),m.authority())?<floors[0]||amount(quote,m.mint(1),m.authority())?<floors[1] {
@@ -147,8 +170,11 @@ pub(super) fn execute(program_id: &Address, accounts: &[AccountView], data: &[u8
     if data.len() != 20 || !matches!(data[0],13|14) || data[1] > 1 {
         return Err(ProgramError::InvalidInstructionData);
     }
-    let [market,maker,base,quote,destination,mint,authority,token] = accounts else {
-        return Err(ProgramError::NotEnoughAccountKeys);
+    let (market,maker,base,quote,destination,mint,authority,token)=match accounts {
+        [m,k,b,q,d,mi,a,t] => (m,k,b,q,d,Some(mi),a,t),
+        #[cfg(feature = "cu-hot-compact-cpi")]
+        [m,k,b,q,d,a,t] if data[0]==14 => (m,k,b,q,d,None,a,t),
+        _ => return Err(ProgramError::NotEnoughAccountKeys),
     };
     if !maker.is_signer() { return Err(ProgramError::MissingRequiredSignature); }
     if !market.owned_by(program_id) || token.address() != &pinocchio_token::ID
@@ -171,8 +197,9 @@ pub(super) fn execute(program_id: &Address, accounts: &[AccountView], data: &[u8
         let mut bytes = market.try_borrow_mut()?;
         let mut state = HotMarket::load(&mut bytes,market.address().as_array()).map_err(|_| ProgramError::InvalidAccountData)?;
         if base.address().as_array() != state.vault(0) || quote.address().as_array() != state.vault(1)
-            || mint.address().as_array() != state.mint(asset)
-            || authority.address().as_array() != state.authority() {
+            || mint.is_some_and(|m|m.address().as_array()!=state.mint(asset))
+            || authority.address().as_array() != state.authority()
+            || (mint.is_none()&&!state.is_trading()) {
             return Err(ProgramError::InvalidAccountData);
         }
         // Preserve rejection order for signed seat/amount errors before CPI.
@@ -197,11 +224,19 @@ pub(super) fn execute(program_id: &Address, accounts: &[AccountView], data: &[u8
     };
     let bump_seed=[bump];
     let seeds=[Seed::from(b"vault-authority".as_slice()),Seed::from(market.address().as_array().as_slice()),Seed::from(bump_seed.as_slice())];
-    if deposit {
-        TransferChecked {from:destination,mint,to:vault,authority:maker,amount:amount_out,decimals}.invoke()?;
+    if let Some(mint)=mint {
+        if deposit {
+            TransferChecked {from:destination,mint,to:vault,authority:maker,amount:amount_out,decimals}.invoke()?;
+        } else {
+            TransferChecked {from:vault,mint,to:destination,authority,amount:amount_out,decimals}
+                .invoke_signed(&[Signer::from(&seeds)])?;
+        }
     } else {
-        TransferChecked {from:vault,mint,to:destination,authority,amount:amount_out,decimals}
+        #[cfg(feature = "cu-hot-compact-cpi")]
+        Transfer{from:vault,to:destination,authority,amount:amount_out}
             .invoke_signed(&[Signer::from(&seeds)])?;
+        #[cfg(not(feature = "cu-hot-compact-cpi"))]
+        return Err(ProgramError::InvalidInstructionData);
     }
     // Verify real post-CPI amounts, not simply projected arithmetic.
     let mut bytes=market.try_borrow_mut()?;

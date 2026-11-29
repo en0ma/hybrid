@@ -516,3 +516,36 @@ head for both workloads with exact receipt/state/rollback checks.
 No claimed savings until measured. Next reduce packet bytes without
 weakening mint/authority/aggregate coverage; preserve all differentiated
 features and expand signed BID/multi-price/lazy/passive integration.
+
+## Two funded ASK CU wins; compact classic-token ABI experiment
+
+Exact a321549 run 46246855104 compare 141299481281 passed all
+seven funded jobs, native 8,192 randomized differential allocations,
+and signed/seeded withdrawal regression run 46246855084. Speed-fast
+1 maker 6,386 execute +3,419 payout =9,805 CU vs 11,852 (-17.27%);
+8 makers 12,547 execute +27,352 payout =39,899 vs 41,358 (-3.53%).
+Original speed control 10,732/46,386; savings 927/6,487 CU.
+Lifecycle 25,574/100,242 vs Manifest 43,118/137,262. Rent unchanged
+5,862,320/10,129,520 vs 6,553,200/12,242,800; fees equal. Still
+989/4,230 settlement packet bytes vs 849/3,558. Eight-maker target
+37,200 not yet reached. Trial 0, restricted integrated ASK, not M86
+acceptance.
+
+New research feature cu-hot-compact-cpi adds explicit shorter account
+roster for integrated trading layout ASK and withdrawal only. Existing
+checked path remains available, initialization and deposits unchanged.
+Classic SPL immutable mint decimals authenticated at signed init;
+stored mint/vault/authority keys, token account owner/mint/authority
+and state checks, both vault floors before/after, checked amount,
+signer seeds and SPL Transfer enforcement remain. Omit two mint keys
+from trade, one from each payout. No Token-2022 or public deployment.
+The old legacy classic eligibility experiment regressed; this is
+a different architecture with already-authenticated classic mint binding.
+New wrong-mint taker token substitution negative across all builds,
+existing limit/vault/frozen late CPI rollback tests. Size/speed/fast/
+compact same-head paired comparisons require identical final account
+bytes, economics, stages, fees; exact 66 + 33*n byte packet reduction
+only for compact settlement. Expected 890/3,900 bytes still above
+Manifest; further ABI improvement and full feature integration needed.
+Actual CU, security parity on wider cases, and canonical signed
+provenance require verification. No production change or budget increase.

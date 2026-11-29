@@ -21,7 +21,8 @@ const H=new PublicKey(PROGRAM_ID),M=new PublicKey("MNFSTqtC93rEfYHB6hF82sKdZpUDF
 const T=new PublicKey(TOKEN_PROGRAM_ID),T22=new PublicKey("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
 const mode=process.env.M86_HOT_TRADE_MODE;
 failMode();
-function failMode(){if(!["size","speed","speed-fast"].includes(mode))throw Error("Invalid hot trade mode");}
+function failMode(){if(!["size","speed","speed-fast","speed-compact"].includes(mode))throw Error("Invalid hot trade mode");}
+const compact=mode==="speed-compact";
 const SYS=SystemProgram.programId,Q=1n<<64n,ORDER=100n,FUND=1000000000n,NIL=0xffffffff;
 import {fixtureKeyFactory,FIXTURE_SCHEME} from "./m86-fixture.mjs";
 import {runFundedSignedSetup} from "./m86-funded-signed-setup.mjs";
@@ -192,7 +193,7 @@ async function hybrid(f,accounts,result){
  const seat=i=>320+i*72,order=i=>320+n*72+i*48;
  const collateral=(op,i,asset,atoms)=>{const data=Buffer.alloc(20);data[0]=op;data[1]=asset;data.writeBigUInt64LE(atoms,2);data.writeUInt16LE(i,10);data.writeBigUInt64LE(1n,12);
   return ix(H,[meta(mk,true),meta(f.makers[i].publicKey,false,true),meta(baseVault,asset===0),meta(quoteVault,asset===1),
-   meta(asset===0?accounts[i].base:accounts[i].quote,true),meta(asset===0?f.baseMint:f.quoteMint),meta(authority),meta(T)],data);};
+   meta(asset===0?accounts[i].base:accounts[i].quote,true),...((compact&&op===14)?[]:[meta(asset===0?f.baseMint:f.quoteMint)]),meta(authority),meta(T)],data);};
  const place=i=>{const data=Buffer.alloc(51);data[0]=6;data.writeUInt16LE(i,1);data.writeBigUInt64LE(1n,3);data.writeBigUInt64LE(ORDER,11);
   data.writeBigUInt64LE(1n,27);data.writeBigUInt64LE(1n,43);
   return ix(H,[meta(mk,true),meta(f.makers[i].publicKey,false,true)],data);};
@@ -215,16 +216,19 @@ async function hybrid(f,accounts,result){
  fail(start.every((a,i)=>a.base===(i<n?FUND-ORDER:FUND)&&a.quote===FUND)&&await amount(baseVault,f.baseMint,authority)===fill&&await amount(quoteVault,f.quoteMint,authority)===0n,"Pretrade conservation");
  const trade=(limit,dest=taker.base,swapVaults=false)=>ix(H,[meta(mk,true),meta(f.taker.publicKey,false,true),
   meta(swapVaults?quoteVault:baseVault,true),meta(swapVaults?baseVault:quoteVault,true),meta(dest,true),meta(taker.quote,true),
-  meta(f.baseMint),meta(f.quoteMint),meta(authority),meta(T)],Buffer.concat([Buffer.from([48]),u64(fill),u64(limit)]));
+  ...(compact?[]:[meta(f.baseMint),meta(f.quoteMint)]),meta(authority),meta(T)],Buffer.concat([Buffer.from([48]),u64(fill),u64(limit)]));
  // Failed limit, swapped vaults and late outgoing CPI failure, no state
  // changes including every external wallet and the incoming quote vault.
  const frozen=key().publicKey,fd=classicTokenBytes(f.baseMint,f.taker.publicKey,0n);fd[108]=2;
  await seed(frozen,T,fd);
- const observed=[mk,baseVault,quoteVault,...accounts.flatMap(a=>[a.base,a.quote]),frozen];
+ const wrongMint=key().publicKey;
+ await seed(wrongMint,T,classicTokenBytes(f.quoteMint,f.taker.publicKey,0n));
+ const observed=[mk,baseVault,quoteVault,...accounts.flatMap(a=>[a.base,a.quote]),frozen,wrongMint];
  const snapshot=async()=>{const a=await rpc.getMultipleAccountsInfo(observed,"finalized");fail(a.every(Boolean),"Missing rollback account");return a.map(x=>({owner:pk(x.owner),lamports:x.lamports,bytes:x.data.toString("hex")}));};
  for(const [name,instruction,error] of [
   ["price-limit",trade(fill+fee-1n),{InstructionError:[1,"InsufficientFunds"]}],
   ["swapped-vaults",trade(fill+fee,taker.base,true),{InstructionError:[1,"InvalidAccountData"]}],
+  ["wrong-mint",trade(fill+fee,wrongMint),{InstructionError:[1,"InvalidAccountData"]}],
   ["frozen-outgoing",trade(fill+fee,frozen),{InstructionError:[1,{Custom:17}]}]
  ]){
   const before=await snapshot();

@@ -303,6 +303,7 @@ impl<'a> HotMarket<'a> {
     pub fn authority(&self) -> &[u8] {
         &self.data[224..256]
     }
+    pub fn is_trading(&self) -> bool { self.trading }
     pub fn authority_bump(&self) -> u8 {
         self.data[9]
     }
