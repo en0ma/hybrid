@@ -1,7 +1,7 @@
 name: M86 integrated funded multi-price feature regression
 on:
   push:
-    branches: [research/m86-hot-bid-funded]
+    branches: [research/m86-hot-bid-funded, research/m86-hot-bid-funded-multi-order]
   workflow_dispatch:
 permissions:
   contents: read
