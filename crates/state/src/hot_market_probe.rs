@@ -1,6 +1,5 @@
-//! Research-only V2 integrated market wire format. No legacy migration or
-//! production initializer. Seat uniqueness/canonical authority provenance
-//! must be enforced by future signed initialization and seat lifecycle.
+//! Research-only V2 integrated market wire format. Signed initialization
+//! and append-only seat claims; no legacy migration or seat recycling.
 use super::{get_u16, get_u64, put_u64, StateError};
 
 pub const HEADER: usize = 320;
@@ -23,7 +22,75 @@ pub struct HotMarket<'a> {
     count: usize,
 }
 
+/// Initialize only a zero-filled, fixed-capacity account. Processor
+/// authenticates signer, rent, mints, empty vaults and canonical authority.
+pub fn initialize(data: &mut [u8], keys: [[u8; 32]; 6], bump: u8, decimals: [u8; 2])
+    -> Result<(), StateError>
+{
+    if data.len() < HEADER || (data.len() - HEADER) % SEAT != 0
+        || data.iter().any(|b| *b != 0)
+        || keys.iter().any(|k| *k == [0;32])
+        || keys.iter().enumerate().any(|(i,k)| keys[i+1..].contains(k))
+    {
+        return Err(StateError::Corrupt);
+    }
+    let count = (data.len() - HEADER) / SEAT;
+    if count == 0 || count > MAX_SEATS { return Err(StateError::Corrupt); }
+    data[..8].copy_from_slice(&MAGIC);
+    data[8] = 2;
+    data[9] = bump;
+    data[10..12].copy_from_slice(&decimals);
+    data[12..14].copy_from_slice(&(count as u16).to_le_bytes());
+    for (i,key) in keys[..5].iter().enumerate() {
+        data[16+i*32..48+i*32].copy_from_slice(key);
+    }
+    data[224..256].copy_from_slice(&keys[5]);
+    Ok(())
+}
+
 impl<'a> HotMarket<'a> {
+    /// Fixed capacity, no recycle. Reject duplicate owner and occupied or
+    /// malformed target seat. Generation is assigned by program, not user.
+    pub fn claim_seat(&mut self, index: u16, owner: &[u8;32]) -> Result<(),StateError> {
+        let i = usize::from(index);
+        if i >= self.count || *owner == [0;32] { return Err(StateError::Corrupt); }
+        let offset = HEADER + i*SEAT;
+        if self.data[offset..offset+SEAT].iter().any(|b| *b != 0)
+            || self.data[HEADER..].chunks_exact(SEAT).any(|seat| seat[..32] == *owner)
+        { return Err(StateError::InvalidOwner); }
+        self.data[offset..offset+32].copy_from_slice(owner);
+        put_u64(self.data,offset+32,1);
+        Ok(())
+    }
+
+    /// Deposit into authenticated seat. All additions and both projected
+    /// coverage checks precede mutation. Caller verifies actual post-CPI.
+    pub fn credit(&mut self, asset:u8, index:u16, generation:u64, owner:&[u8;32],
+        amount:u64, vault_amounts:[u64;2]) -> Result<[u64;2],StateError>
+    {
+        if asset > 1 || amount == 0 || generation == 0 || usize::from(index) >= self.count {
+            return Err(StateError::Corrupt);
+        }
+        let seat=HEADER+usize::from(index)*SEAT;
+        if *owner == [0;32] || self.data[seat..seat+32] != *owner
+            || get_u64(self.data,seat+32) != generation { return Err(StateError::InvalidOwner); }
+        let a=usize::from(asset);
+        let totals=[get_u64(self.data,176),get_u64(self.data,184)];
+        let old=[self.floor(0,totals[0])?,self.floor(1,totals[1])?];
+        let free=get_u64(self.data,seat+40+a*16).checked_add(amount).ok_or(StateError::Corrupt)?;
+        let total=totals[a].checked_add(amount).ok_or(StateError::Corrupt)?;
+        let mut next=old;
+        next[a]=self.floor(a,total)?;
+        let mut projected=vault_amounts;
+        projected[a]=projected[a].checked_add(amount).ok_or(StateError::Corrupt)?;
+        if (0..2).any(|i| vault_amounts[i]<old[i] || projected[i]<next[i]) {
+            return Err(StateError::Unauthorized);
+        }
+        put_u64(self.data,seat+40+a*16,free);
+        put_u64(self.data,176+a*8,total);
+        Ok(next)
+    }
+
     pub fn load(data: &'a mut [u8], market: &[u8; 32]) -> Result<Self, StateError> {
         if data.len() < HEADER || data[..8] != MAGIC || data[8] != 2
             || data[14..16] != [0; 2] || data[16..48] != *market
@@ -128,6 +195,23 @@ mod tests {
         b[HEADER+SEAT..HEADER+SEAT+32].fill(8);
         put_u64(&mut b,HEADER+SEAT+32,2);
         b
+    }
+    #[test]
+    fn signed_layout_init_claim_credit_and_replay() {
+        let mut b=vec![0;HEADER+2*SEAT];
+        let keys=[[1;32],[2;32],[3;32],[4;32],[5;32],[6;32]];
+        initialize(&mut b,keys,254,[6,9]).unwrap();
+        let before=b.clone();
+        assert!(initialize(&mut b,keys,254,[6,9]).is_err());
+        assert_eq!(b,before);
+        let mut market=HotMarket::load(&mut b,&[1;32]).unwrap();
+        market.claim_seat(0,&[7;32]).unwrap();
+        assert!(market.claim_seat(1,&[7;32]).is_err());
+        assert!(market.claim_seat(0,&[8;32]).is_err());
+        market.claim_seat(1,&[8;32]).unwrap();
+        assert!(market.credit(1,0,2,&[7;32],100,[0,0]).is_err());
+        assert_eq!(market.credit(1,0,1,&[7;32],100,[0,0]),Ok([0,100]));
+        assert_eq!(market.debit(1,0,1,&[7;32],100,[0,100]).unwrap().floor_after,[0,0]);
     }
     #[test]
     fn only_two_counters_change_and_all_liabilities_remain() {

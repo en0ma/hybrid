@@ -16,8 +16,9 @@ const fail=(ok,msg)=>{if(!ok)throw Error(msg);};
 const hash=b=>createHash("sha256").update(b).digest("hex");
 const pk=k=>k.toBase58(), meta=(pubkey,isWritable=false,isSigner=false)=>({pubkey,isWritable,isSigner});
 const mode=process.env.M86_RUNTIME_MODE;
-fail(["control","pinocchio","speed","pinocchio-cached","pinocchio-hot","pinocchio-hot-speed","integrated","integrated-speed"].includes(mode),"Unknown research mode");
+fail(["control","pinocchio","speed","pinocchio-cached","pinocchio-hot","pinocchio-hot-speed","integrated","integrated-speed","integrated-signed","integrated-signed-speed"].includes(mode),"Unknown research mode");
 const integrated=mode.startsWith("integrated");
+const signed=mode.startsWith("integrated-signed");
 const endpoint=new URL(process.env.SOLANA_RPC_URL||"http://127.0.0.1:8899");
 fail(endpoint.protocol==="http:"&&endpoint.hostname==="127.0.0.1"&&endpoint.port&&endpoint.pathname==="/"&&
  !endpoint.username&&!endpoint.password&&!endpoint.search&&!endpoint.hash&&process.env.M84_OFFLINE_FIXTURE==="1","Explicit offline fixture required");
@@ -42,8 +43,8 @@ fail(!(await rpc.getAccountInfo(H,"confirmed"))?.executable,"Require fresh bank"
 for(const chunk of programChunks(elf))await cheat("surfnet_writeProgram",[pk(H),chunk.data,chunk.offset]);
 fail((await rpc.getAccountInfo(H,"confirmed"))?.executable&&(await rpc.getAccountInfo(T,"confirmed"))?.executable,"Program unavailable");
 const key=fixtureKeyFactory(Keypair,{selection:1,trial:0,offline:true});
-const payer=key(),maker=key(),other=key(),market=key().publicKey,baseMint=key().publicKey,quoteMint=key().publicKey,
- baseVault=key().publicKey,quoteVault=key().publicKey,baseDest=key().publicKey,quoteDest=key().publicKey,frozenDest=key().publicKey;
+const payer=key(),maker=key(),other=key(),marketSigner=key(),market=marketSigner.publicKey,baseMint=key().publicKey,quoteMint=key().publicKey,
+ baseVaultSigner=key(),baseVault=baseVaultSigner.publicKey,quoteVaultSigner=key(),quoteVault=quoteVaultSigner.publicKey,baseDest=key().publicKey,quoteDest=key().publicKey,frozenDest=key().publicKey;
 const derive=(name,...rest)=>PublicKey.findProgramAddressSync([Buffer.from(name),market.toBuffer(),...rest],H);
 const [custody,cb]=derive("custody"),[balance,bb]=derive("maker-balance",maker.publicKey.toBuffer()),[authority,ab]=derive("vault-authority");
 const header=marketBytes(key().publicKey,key().publicKey);header.writeUInt16LE(1,10);
@@ -62,10 +63,63 @@ const hot=Buffer.alloc(320+2*72);hot.write("HYBHOTP2");hot[8]=2;hot[9]=ab;hot[10
 authority.toBuffer().copy(hot,224);maker.publicKey.toBuffer().copy(hot,320);other.publicKey.toBuffer().copy(hot,392);
 for(const [offset,value] of [[176,20n],[184,100n],[192,7n],[200,11n],[208,2n],[216,3n],[256,5n],[264,9n],[272,13n],[280,17n],[352,1n],[360,20n],[376,100n],[424,2n]])hot.writeBigUInt64LE(value,offset);
 const ledgers=integrated?[[market,H,hot]]:[[market,H,header],[custody,H,c],[balance,H,b]];
-for(const [k,o,d] of [...ledgers,
+for(const [k,o,d] of [
+ ...(!signed?[...ledgers,[baseVault,T,classicTokenBytes(baseMint,authority,integrated?34n:20n)],[quoteVault,T,classicTokenBytes(quoteMint,authority,integrated?123n:100n)]]:[]),
  [baseMint,T,classicMintBytes(payer.publicKey)],[quoteMint,T,classicMintBytes(payer.publicKey)],
- [baseVault,T,classicTokenBytes(baseMint,authority,integrated?34n:20n)],[quoteVault,T,classicTokenBytes(quoteMint,authority,integrated?123n:100n)],
- [baseDest,T,classicTokenBytes(baseMint,maker.publicKey,0n)],[quoteDest,T,classicTokenBytes(quoteMint,maker.publicKey,0n)],[frozenDest,T,frozen]])await seed(k,o,d);
+ [baseDest,T,classicTokenBytes(baseMint,maker.publicKey,signed?20n:0n)],[quoteDest,T,classicTokenBytes(quoteMint,maker.publicKey,signed?100n:0n)],[frozenDest,T,frozen]])await seed(k,o,d);
+const setup=[];
+async function submitSetup(name,instructions,signers,program=H,target=market,error=null){
+ const {blockhash}=await rpc.getLatestBlockhash("confirmed");
+ const msg=new TransactionMessage({payerKey:payer.publicKey,recentBlockhash:blockhash,
+ instructions:[ComputeBudgetProgram.setComputeUnitLimit({units:400000}),...instructions]}).compileToV0Message();
+ const tx=new VersionedTransaction(msg);tx.sign([payer,...signers]);
+ const wire=Buffer.from(tx.serialize()),signature=bs58.encode(tx.signatures[0]);
+ const sim=await rpc.simulateTransaction(tx,{sigVerify:true,replaceRecentBlockhash:false,commitment:"confirmed"});
+ fail(JSON.stringify(sim.value.err)===JSON.stringify(error),"Unexpected setup "+name+": "+JSON.stringify(sim.value.err));
+ const {receipt}=await submitAndReconcileOnce({signature,
+ sendOnce:()=>rpc.sendRawTransaction(wire,{maxRetries:0,skipPreflight:error!==null}),
+ reconcile:sig=>waitForFinalized(rpc,sig,{expectedError:error})});
+ setup.push({name,error,...auditExecutedReceipt(receipt,{signature,wire,programId:program,market:target,bs58,expectedError:error})});
+}
+const initKeys=[meta(market,true,true),meta(baseMint),meta(quoteMint),meta(baseVault),meta(quoteVault),meta(authority),meta(T)];
+const init={programId:H,keys:initKeys,data:Buffer.from([47])};
+const claim=(who,index)=>({programId:H,keys:[meta(market,true),meta(who.publicKey,false,true)],data:Buffer.from([12,index,0])});
+if(signed){
+ for(const [v,m] of [[baseVaultSigner,baseMint],[quoteVaultSigner,quoteMint]]){
+  const rent=await rpc.getMinimumBalanceForRentExemption(165);
+  await submitSetup("vault-"+pk(v.publicKey),[
+   SystemProgram.createAccount({fromPubkey:payer.publicKey,newAccountPubkey:v.publicKey,lamports:rent,space:165,programId:T}),
+   {programId:T,keys:[meta(v.publicKey,true),meta(m)],data:Buffer.concat([Buffer.from([18]),authority.toBuffer()])}
+  ],[v],T,v.publicKey);
+ }
+ const rent=await rpc.getMinimumBalanceForRentExemption(hot.length);
+ await submitSetup("market-init",[SystemProgram.createAccount({fromPubkey:payer.publicKey,newAccountPubkey:market,lamports:rent,space:hot.length,programId:H}),init],[marketSigner]);
+ const empty=Buffer.from(hot);empty.fill(0,176,224);empty.fill(0,256);
+ const read=async()=>{const a=await rpc.getAccountInfo(market,"finalized");fail(a?.owner.equals(H)&&a.lamports===rent,"Market owner/rent mismatch");return a.data;};
+ fail((await read()).equals(empty),"Signed initialization bytes mismatch");
+ await submitSetup("replayed-init",[init],[marketSigner],H,market,{InstructionError:[1,"InvalidAccountData"]});
+ fail((await read()).equals(empty),"Replay mutated market");
+ await submitSetup("claim-maker",[claim(maker,0)],[maker]);
+ const claimed=Buffer.from(empty);maker.publicKey.toBuffer().copy(claimed,320);claimed.writeBigUInt64LE(1n,352);
+ fail((await read()).equals(claimed),"First seat mismatch");
+ await submitSetup("duplicate-owner",[claim(maker,1)],[maker],H,market,{InstructionError:[1,"InvalidSeeds"]});
+ await submitSetup("occupied-seat",[claim(other,0)],[other],H,market,{InstructionError:[1,"InvalidSeeds"]});
+ fail((await read()).equals(claimed),"Rejected seat changed market");
+ await submitSetup("claim-other",[claim(other,1)],[other]);
+ other.publicKey.toBuffer().copy(claimed,392);claimed.writeBigUInt64LE(1n,424);
+ fail((await read()).equals(claimed),"Second seat mismatch");
+ for(const [asset,atoms,source] of [[0,20n,baseDest],[1,100n,quoteDest]]){
+  const data=Buffer.alloc(20);data[0]=13;data[1]=asset;data.writeBigUInt64LE(atoms,2);data.writeBigUInt64LE(1n,12);
+  const keys=[meta(market,true),meta(maker.publicKey,false,true),meta(baseVault,asset===0),meta(quoteVault,asset===1),meta(source,true),meta(asset===0?baseMint:quoteMint),meta(authority),meta(T)];
+  await submitSetup("deposit-"+asset,[{programId:H,keys,data}],[maker]);
+  claimed.writeBigUInt64LE(atoms,176+asset*8);claimed.writeBigUInt64LE(atoms,360+asset*16);
+  fail((await read()).equals(claimed),"Deposit ledger mismatch");
+ }
+ for(const [v,src,n] of [[baseVault,baseDest,20n],[quoteVault,quoteDest,100n]]){
+  const [a,b]=await Promise.all([rpc.getAccountInfo(v,"finalized"),rpc.getAccountInfo(src,"finalized")]);
+  fail(a?.data.readBigUInt64LE(64)===n&&b?.data.readBigUInt64LE(64)===0n,"Signed funding mismatch");
+ }
+}
 const observed=[...ledgers.map(x=>x[0]),baseMint,quoteMint,baseVault,quoteVault,baseDest,quoteDest,frozenDest];
 const snapshot=async()=>{
  const r=await rpc.getMultipleAccountsInfoAndContext(observed,{commitment:"finalized"});
@@ -103,7 +157,7 @@ await withdraw({name:"unsigned-maker",sign:false,error:{InstructionError:[1,"Mis
 await withdraw({name:"frozen-destination",dest:frozenDest,error:{InstructionError:[1,{Custom:17}]}});
 if(integrated){
  await withdraw({name:"stale-generation",generation:2n,error:{InstructionError:[1,"InvalidSeeds"]}});
- await withdraw({name:"wrong-seat",index:1,generation:2n,error:{InstructionError:[1,"InvalidSeeds"]}});
+ await withdraw({name:"wrong-seat",index:1,generation:signed?1n:2n,error:{InstructionError:[1,"InvalidSeeds"]}});
  await withdraw({name:"invalid-index",index:2,error:{InstructionError:[1,"InvalidAccountData"]}});
 }
 await withdraw({name:"quote-payout"});
@@ -113,18 +167,18 @@ const expected=initial.map(x=>({...x}));
 function patch(i,offset,value){const d=Buffer.from(expected[i].bytes,"hex");d.writeBigUInt64LE(value,offset);expected[i].bytes=d.toString("hex");}
 if(integrated){
  patch(0,176,0n);patch(0,184,0n);patch(0,360,0n);patch(0,376,0n);
- patch(3,64,14n);patch(4,64,23n);patch(5,64,20n);patch(6,64,100n);
+ patch(3,64,signed?0n:14n);patch(4,64,signed?0n:23n);patch(5,64,20n);patch(6,64,100n);
 }else{
  patch(1,176,0n);patch(1,184,0n);patch(2,80,0n);patch(2,96,0n);
  patch(5,64,0n);patch(6,64,0n);patch(7,64,20n);patch(8,64,100n);
 }
 fail(JSON.stringify(final)===JSON.stringify(expected),"Final state not exact reference");
-const report={scope:integrated?"integrated market withdrawal research; seeded liabilities and indexed seats; not competitive lifecycle":"withdrawal-only research microbenchmark, seeded isolated bank; not competitive lifecycle",
+const report={scope:signed?"signed integrated init/seat/deposit/payout research; no trade":integrated?"integrated market withdrawal research; seeded liabilities and indexed seats; not competitive lifecycle":"withdrawal-only research microbenchmark, seeded isolated bank; not competitive lifecycle",
  mode,head:rev,run:process.env.GITHUB_RUN_ID,genesis:await rpc.getGenesisHash(),elfSha256:hash(elf),elfBytes:elf.length,
  configSha256:hash(await readFile("../Cargo.toml")),lockSha256:hash(await readFile("../Cargo.lock")),
  toolchain:{solana:execFileSync("solana",["--version"],{encoding:"utf8"}).trim(),
  rust:execFileSync("rustc",["--version"],{encoding:"utf8"}).trim(),surfpool:execFileSync("surfpool",["--version"],{encoding:"utf8"}).trim(),
  surfpoolSha256:process.env.M84_SURFPOOL_SHA256,node:process.version,arch:process.arch},
- initial,final,receipts,complete:true};
+ initial,final,setup,receipts,complete:true};
 await writeFile("m86-runtime-probe.json",JSON.stringify(report,null,2)+"\n");
-console.log(JSON.stringify({mode,elfBytes:report.elfBytes,receipts:receipts.map(({after,...r})=>r)},null,2));
+console.log(JSON.stringify({mode,elfBytes:report.elfBytes,setup,receipts:receipts.map(({after,...r})=>r)},null,2));

@@ -424,3 +424,29 @@ handlers yet. Seeded binding provenance is not production proof.
 No merge/deployment; fresh native and SBF evidence required. Next:
 signed initialization and complete feature-preserving integration,
 then actual trade and all external payout comparison.
+
+## Signed market provenance and indexed seat lifecycle
+
+Verified integrated run 46213240574 / compare 141192212813:
+size 5,666 CU, speed 3,348 CU for either asset; historical Manifest
+withdrawal 3,253 (95 CU gap). Seeded nonzero passive/lazy/fee liabilities
+and adverse receipts verified; distinct fixture, not a competitive win.
+New research-only opcode 47 initializes exact zero-filled rent-exempt
+market signed by its keypair, authenticates canonical authority via
+find_program_address, exact classic SPL mints and empty non-native,
+nondelegated vaults, stores keys and canonical bump, no caller-selected
+liabilities. Opcode 12 claims fixed-capacity seat with signed owner,
+duplicate/occupied rejection, generation 1, no recycling. Opcode 13
+credits exact authenticated seat and custody with signed TransferChecked,
+pre/projected/post aggregate coverage. Existing withdrawal unchanged
+in guarantees. Signed setup probe creates both vaults with System and
+SPL InitializeAccount3, creates market and initializes atomically, tests
+replay/duplicate owner/occupied seat, claims two seats, deposits actual
+base/quote inventory then runs signed withdrawals/negative rollback.
+Mints and maker source token wallets still seeded offline; no preseeded
+market, custody, seat or vault balances in signed mode. Keep old seeded
+liability probe as separate regression. Four arms compare exact matching
+fixtures per pair, record actual signed setup receipt metrics, no fake
+liabilities injected in signed mode. No trade, migration, seat recycle,
+passive/epoch handlers or public activation. Require exact-head CI;
+research-only, not production program or competitive lifecycle.

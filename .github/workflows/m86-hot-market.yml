@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [integrated, integrated-speed]
+        mode: [integrated, integrated-speed, integrated-signed, integrated-signed-speed]
     env:
       M86_RUNTIME_MODE: ${{ matrix.mode }}
       M84_OFFLINE_FIXTURE: "1"
@@ -61,8 +61,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/m84-deploy"
           features=()
           case "$M86_RUNTIME_MODE" in
-            integrated) features=(-- --features cu-hot-market-probe) ;;
-            integrated-speed)
+            integrated|integrated-signed) features=(-- --features cu-hot-market-probe) ;;
+            integrated-speed|integrated-signed-speed)
               features=(-- --features cu-hot-market-probe)
               sed -i 's/opt-level = "z"/opt-level = 3/g' Cargo.toml
               git diff -- Cargo.toml

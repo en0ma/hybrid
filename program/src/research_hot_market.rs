@@ -1,7 +1,64 @@
-//! Withdrawal-only integrated-state research ELF. Never deploy.
+//! Integrated-state initialization/seat/deposit/withdraw research ELF. Never deploy.
 use hybrid_state::{hot_market_probe::HotMarket, StateError};
 use pinocchio::{account::AccountView,address::Address,cpi::{Seed, Signer},error::ProgramError,ProgramResult};
 use pinocchio_token::instructions::TransferChecked;
+use solana_program::{pubkey::Pubkey,rent::Rent,sysvar::Sysvar};
+
+fn map_state(e: StateError) -> ProgramError {
+    match e {
+        StateError::InvalidOwner => ProgramError::InvalidSeeds,
+        StateError::Unauthorized => ProgramError::InsufficientFunds,
+        _ => ProgramError::InvalidAccountData,
+    }
+}
+
+fn initialize(program_id:&Address, accounts:&[AccountView], data:&[u8]) -> ProgramResult {
+    let [market,base_mint,quote_mint,base,quote,authority,token]=accounts else {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    };
+    if data.len()!=1 { return Err(ProgramError::InvalidInstructionData); }
+    if !market.is_signer() { return Err(ProgramError::MissingRequiredSignature); }
+    if !market.is_writable() || !market.owned_by(program_id) || token.address()!=&pinocchio_token::ID
+        || accounts.iter().enumerate().any(|(i,a)| accounts[i+1..].iter().any(|b| a.address()==b.address()))
+    { return Err(ProgramError::InvalidAccountData); }
+    let pid=Pubkey::new_from_array(*program_id.as_array());
+    let (expected,bump)=Pubkey::find_program_address(&[b"vault-authority",market.address().as_array()],&pid);
+    if authority.address().as_array()!=&expected.to_bytes() { return Err(ProgramError::InvalidSeeds); }
+    let mut decimals=[0;2];
+    for (i,(mint,vault)) in [(base_mint,base),(quote_mint,quote)].into_iter().enumerate() {
+        if !mint.owned_by(&pinocchio_token::ID) || !vault.owned_by(&pinocchio_token::ID) {
+            return Err(ProgramError::IncorrectProgramId);
+        }
+        let m=mint.try_borrow()?;
+        let v=vault.try_borrow()?;
+        if m.len()!=82 || m[45]!=1 || !matches!(&m[0..4],[0,0,0,0]|[1,0,0,0])
+            || !matches!(&m[46..50],[0,0,0,0]|[1,0,0,0])
+            || v.len()!=165 || v[..32]!=*mint.address().as_array()
+            || v[32..64]!=*authority.address().as_array() || v[64..72]!=[0;8]
+            || v[72..76]!=[0;4] || v[108]!=1 || v[109..113]!=[0;4]
+            || v[121..129]!=[0;8] || v[129..133]!=[0;4] {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        decimals[i]=m[44];
+    }
+    let rent=Rent::get().map_err(|e|ProgramError::from(u64::from(e)))?;
+    if !rent.is_exempt(market.lamports(),market.data_len()) { return Err(ProgramError::InvalidAccountData); }
+    hybrid_state::hot_market_probe::initialize(&mut market.try_borrow_mut()?,
+        [*market.address().as_array(),*base_mint.address().as_array(),*quote_mint.address().as_array(),
+        *base.address().as_array(),*quote.address().as_array(),*authority.address().as_array()],
+        bump,decimals).map_err(map_state)
+}
+
+fn claim(program_id:&Address, accounts:&[AccountView], data:&[u8]) -> ProgramResult {
+    let [market,maker]=accounts else { return Err(ProgramError::NotEnoughAccountKeys); };
+    if data.len()!=3 { return Err(ProgramError::InvalidInstructionData); }
+    if !maker.is_signer() { return Err(ProgramError::MissingRequiredSignature); }
+    if !market.owned_by(program_id) || !market.is_writable() { return Err(ProgramError::InvalidAccountData); }
+    let index=u16::from_le_bytes([data[1],data[2]]);
+    let mut bytes=market.try_borrow_mut()?;
+    HotMarket::load(&mut bytes,market.address().as_array()).map_err(map_state)?
+        .claim_seat(index,maker.address().as_array()).map_err(map_state)
+}
 
 fn amount(account: &AccountView, mint: &[u8], owner: &[u8]) -> Result<u64, ProgramError> {
     if !account.owned_by(&pinocchio_token::ID) {
@@ -15,8 +72,13 @@ fn amount(account: &AccountView, mint: &[u8], owner: &[u8]) -> Result<u64, Progr
 }
 
 pub(super) fn execute(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> ProgramResult {
-    if *program_id.as_array() != super::ID.to_bytes() || data.len() != 20
-        || data[0] != 14 || data[1] > 1 {
+    if *program_id.as_array() != super::ID.to_bytes() { return Err(ProgramError::IncorrectProgramId); }
+    match data.first() {
+        Some(47) => return initialize(program_id,accounts,data),
+        Some(12) => return claim(program_id,accounts,data),
+        _ => {}
+    }
+    if data.len() != 20 || !matches!(data[0],13|14) || data[1] > 1 {
         return Err(ProgramError::InvalidInstructionData);
     }
     let [market,maker,base,quote,destination,mint,authority,token] = accounts else {
@@ -27,6 +89,7 @@ pub(super) fn execute(program_id: &Address, accounts: &[AccountView], data: &[u8
         || !destination.owned_by(&pinocchio_token::ID) {
         return Err(ProgramError::IncorrectProgramId);
     }
+    let deposit = data[0]==13;
     let asset = usize::from(data[1]);
     let vaults = [base,quote];
     let vault = vaults[asset];
@@ -46,12 +109,8 @@ pub(super) fn execute(program_id: &Address, accounts: &[AccountView], data: &[u8
             || authority.address().as_array() != state.authority() {
             return Err(ProgramError::InvalidAccountData);
         }
-        let plan = state.plan(data[1],index,generation,maker.address().as_array(),amount_out)
-            .map_err(|e| match e {
-                StateError::InvalidOwner => ProgramError::InvalidSeeds,
-                StateError::Unauthorized => ProgramError::InsufficientFunds,
-                _ => ProgramError::InvalidAccountData,
-            })?;
+        // Preserve rejection order for signed seat/amount errors before CPI.
+        if !deposit { state.plan(data[1],index,generation,maker.address().as_array(),amount_out).map_err(map_state)?; }
         {
             let d = destination.try_borrow()?;
             if d.len()!=165 || d[..32]!=*state.mint(asset) || d[32..64]!=*maker.address().as_array() || d[108]==0 {
@@ -63,14 +122,21 @@ pub(super) fn execute(program_id: &Address, accounts: &[AccountView], data: &[u8
         let decimals=state.decimals(asset);
         // Stored binding is trusted only for this seeded research fixture.
         // CPI verifies signer seeds; no caller-provided bump is accepted.
-        state.debit(data[1],index,generation,maker.address().as_array(),amount_out,balances)
-            .map_err(|e| if e==StateError::Unauthorized { ProgramError::InsufficientFunds } else { ProgramError::InvalidAccountData })?;
-        (bump,decimals,plan.floor_after)
+        let floors=if deposit {
+            state.credit(data[1],index,generation,maker.address().as_array(),amount_out,balances).map_err(map_state)?
+        } else {
+            state.debit(data[1],index,generation,maker.address().as_array(),amount_out,balances).map_err(map_state)?.floor_after
+        };
+        (bump,decimals,floors)
     };
     let bump_seed=[bump];
     let seeds=[Seed::from(b"vault-authority".as_slice()),Seed::from(market.address().as_array().as_slice()),Seed::from(bump_seed.as_slice())];
-    TransferChecked {from:vault,mint,to:destination,authority,amount:amount_out,decimals}
-        .invoke_signed(&[Signer::from(&seeds)])?;
+    if deposit {
+        TransferChecked {from:destination,mint,to:vault,authority:maker,amount:amount_out,decimals}.invoke()?;
+    } else {
+        TransferChecked {from:vault,mint,to:destination,authority,amount:amount_out,decimals}
+            .invoke_signed(&[Signer::from(&seeds)])?;
+    }
     // Verify real post-CPI amounts, not simply projected arithmetic.
     let mut bytes=market.try_borrow_mut()?;
     let state=HotMarket::load(&mut bytes,market.address().as_array()).map_err(|_|ProgramError::InvalidAccountData)?;
