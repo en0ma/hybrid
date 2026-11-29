@@ -468,3 +468,23 @@ and verified before drawing compute conclusions. Not a complete book
 replacement: multiple price levels, BID, multiple orders per seat,
 lazy claims, passive paths and migration remain unimplemented in
 this research ELF. Never deploy. No production or PR 86 changes.
+
+## Funded paired integrated trade lane
+
+22953ac exact-head run 46239906099 passed native integrated state tests
+and four signed/seeded withdrawal regression lanes; funded trade not
+executed by that run. New dedicated workflow runs signed market/vault
+creation, maker claim, deposit, same-tick ASK placement, actual trade
+and each external maker payout for 1 and 8 makers at original 100 atoms,
+price 1 and original 100 bps fee; pinned Manifest full-fill comparison
+uses the existing M84 parser and signed runner. Both size/speed builds
+use identical deterministic fixture keys, signed receipts, exact
+integrated ledger bytes after every successful stage, wallet and vault
+conservation, rent footprint and transaction metrics. Price limit,
+swapped vault and frozen outgoing token CPI are finalized negative
+transactions with full observed-account rollback and CPI log ordering;
+negative diagnostic receipts separate from successful lifecycle totals.
+Shared fixture mints/source wallets seeded; actual market and vaults
+created via signed instructions. Separate research comparison, not
+acceptance of feature-complete M86; no deployment, no budget change.
+Retain negative results and measure actual CU before optimizations.
