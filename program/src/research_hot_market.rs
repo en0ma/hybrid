@@ -364,7 +364,7 @@ fn lazy_collateral(program_id:&Address,accounts:&[AccountView],data:&[u8])->Prog
     }
     // Verify real post-CPI amounts, not simply projected arithmetic.
     let mut bytes=market.try_borrow_mut()?;
-    let state=HotMarket::load(&mut bytes,market.address().as_array()).map_err(|_|ProgramError::InvalidAccountData)?;
+    let state=load_lazy(&mut bytes,market.address())?;
     if amount(base,state.mint(0),state.authority())?<floors[0]
         || amount(quote,state.mint(1),state.authority())?<floors[1] {
         return Err(ProgramError::InsufficientFunds);
