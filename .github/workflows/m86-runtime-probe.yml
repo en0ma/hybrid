@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [control, pinocchio, speed]
+        mode: [control, pinocchio, speed, pinocchio-cached, pinocchio-hot, pinocchio-hot-speed]
     env:
       M86_RUNTIME_MODE: ${{ matrix.mode }}
       M84_OFFLINE_FIXTURE: "1"
@@ -63,6 +63,13 @@ jobs:
           case "$M86_RUNTIME_MODE" in
             control) ;;
             pinocchio) features=(-- --features cu-pinocchio-probe) ;;
+            pinocchio-cached) features=(-- --features cu-pinocchio-cached) ;;
+            pinocchio-hot) features=(-- --features cu-pinocchio-cached,cu-pinocchio-fields) ;;
+            pinocchio-hot-speed)
+              features=(-- --features cu-pinocchio-cached,cu-pinocchio-fields)
+              sed -i 's/opt-level = "z"/opt-level = 3/g' Cargo.toml
+              git diff -- Cargo.toml
+              ;;
             speed)
               sed -i 's/opt-level = "z"/opt-level = 3/g' Cargo.toml
               git diff -- Cargo.toml

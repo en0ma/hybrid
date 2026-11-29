@@ -1,0 +1,159 @@
+name: M86 full-program compiler and combined optimization
+on:
+  push:
+    branches: [research/m86-pinocchio-probe]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  profile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [control, combined, combined-speed]
+    env:
+      M86_PROFILE_ONLY: "0"
+      M86_DIRECT_DIAGNOSTIC: "1"
+      M84_CASE_MAKERS: "1"
+      M86_FIXTURE_TRIAL: "0"
+      SOLANA_RPC_URL: http://127.0.0.1:8899
+      M84_OFFLINE_FIXTURE: "1"
+      HYBRID_BENCHMARK_COMMIT: ${{ github.sha }}
+      SOLANA_VERSION: v4.3.0
+      SURFPOOL_VERSION: "1.8.0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Configure runner-local paths
+        run: |
+          set -euo pipefail
+          {
+            echo "MANIFEST_REPO=$RUNNER_TEMP/manifest-m84"
+            echo "MANIFEST_SBF_PATH=$RUNNER_TEMP/m84-deploy/manifest.so"
+            echo "HYBRID_SBF_PATH=$RUNNER_TEMP/m84-deploy/hybrid_program.so"
+          } >> "$GITHUB_ENV"
+      - name: Cache Solana CLI and SBF tools
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/share/solana/install
+          key: ${{ runner.os }}-solana-v4.3.0-v1
+      - name: Install pinned Solana toolchain
+        run: source ci/install-solana.sh
+      - name: Install exact funded-lifecycle Surfpool release
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 "https://github.com/solana-foundation/surfpool/releases/download/v$SURFPOOL_VERSION/surfpool-linux-x64.tar.gz" -o "$RUNNER_TEMP/surfpool.tar.gz"
+          mkdir -p "$RUNNER_TEMP/m84-surfpool"
+          tar -xzf "$RUNNER_TEMP/surfpool.tar.gz" -C "$RUNNER_TEMP/m84-surfpool"
+          bin="$(find "$RUNNER_TEMP/m84-surfpool" -type f -name surfpool -print -quit)"
+          test -n "$bin"
+          chmod +x "$bin"
+          test "$("$bin" --version)" = "surfpool $SURFPOOL_VERSION"
+          echo "$(dirname "$bin")" >> "$GITHUB_PATH"
+          echo "M84_SURFPOOL_SHA256=$(sha256sum "$bin" | cut -d' ' -f1)" >> "$GITHUB_ENV"
+      - name: Build exact Hybrid and Manifest programs
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$HYBRID_BENCHMARK_COMMIT"
+          git clone --filter=blob:none https://github.com/Bonasa-Tech/manifest.git "$MANIFEST_REPO"
+          git -C "$MANIFEST_REPO" checkout --detach d04b7aa90b098ba64ebcdf398e9a24d89a9114d8
+          test "$(git -C "$MANIFEST_REPO" rev-parse HEAD)" = d04b7aa90b098ba64ebcdf398e9a24d89a9114d8
+          mkdir -p "$RUNNER_TEMP/m84-deploy"
+          case "${{ matrix.mode }}" in
+            profile) features=(-- --features cu-profile) ;;
+            cached-pda) features=(-- --features cu-cached-pda) ;;
+            inplace-book) features=(-- --features cu-inplace-book) ;;
+            classic-cpi) features=(-- --features cu-classic-cpi) ;;
+            inplace-withdraw) features=(-- --features cu-inplace-withdraw) ;;
+            combined) features=(-- --features cu-cached-pda,cu-inplace-book,cu-inplace-withdraw) ;;
+            combined-speed)
+              features=(-- --features cu-cached-pda,cu-inplace-book,cu-inplace-withdraw)
+              sed -i 's/opt-level = "z"/opt-level = 3/g' Cargo.toml
+              git diff -- Cargo.toml
+              ;;
+            control) features=() ;;
+            *) exit 1 ;;
+          esac
+          cargo build-sbf --manifest-path program/Cargo.toml --sbf-out-dir "$RUNNER_TEMP/m84-deploy" "${features[@]}"
+          cargo build-sbf --manifest-path "$MANIFEST_REPO/programs/manifest/Cargo.toml" --sbf-out-dir "$RUNNER_TEMP/m84-deploy"
+          sha256sum "$HYBRID_SBF_PATH" "$MANIFEST_SBF_PATH" Cargo.toml Cargo.lock
+          wc -c "$HYBRID_SBF_PATH"
+      - name: Install runner and test receipt auditor
+        working-directory: devnet-demo
+        run: |
+          npm install --no-save --no-audit --no-fund
+          node --test src/m86-full-speed-profile.test.mjs src/m84-metrics.test.mjs src/m86-fixture.test.mjs src/m86-distribution.test.mjs src/m86-signed-setup.test.mjs src/m86-signed-setup-receipts.test.mjs src/m86-signed-lifecycle.test.mjs
+      - name: Test in-place book reference equivalence
+        if: matrix.mode == 'inplace-book'
+        run: cargo test -p hybrid-state direct_ask_book
+      - name: Test classic CPI eligibility
+        if: matrix.mode == 'classic-cpi'
+        run: cargo test -p hybrid-program --features cu-classic-cpi research_classic_transfer
+      - name: Test partial withdrawal fields
+        if: matrix.mode == 'inplace-withdraw' || matrix.mode == 'combined'
+        run: cargo test -p hybrid-state withdrawal_fields
+      - name: Start disposable offline Surfpool
+        working-directory: devnet-demo
+        run: |
+          set -euo pipefail
+          NO_DNA=1 surfpool start --offline --ci --no-deploy > m84-surfpool.log 2>&1 &
+          echo $! > m84-surfpool.pid
+          for i in $(seq 1 40); do
+            if curl -fsS -X POST -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"getGenesisHash"}' "$SOLANA_RPC_URL" | grep -q '"result"'; then exit 0; fi
+            sleep 2
+          done
+          cat m84-surfpool.log
+          exit 1
+      - name: Execute paired full-fill cases
+        timeout-minutes: 35
+        working-directory: devnet-demo
+        run: node src/run-m84-surfpool.mjs
+      - name: Require instrumented direct and payout evidence
+        if: matrix.mode == 'profile'
+        working-directory: devnet-demo
+        run: |
+          node --input-type=module -e '
+          import {readFileSync} from "node:fs";
+          import {validateDirectDiagnostic} from "./src/m84-metrics.mjs";
+          const r=JSON.parse(readFileSync(".m84-evidence/m84-empirical.json"));
+          if(r.instrumented!==true||r.complete!==true||r.hybridCommit!==process.env.HYBRID_BENCHMARK_COMMIT||r.fixtureTrial!==0)throw Error("Wrong profiled build");
+          const row=r.cases[0];validateDirectDiagnostic(row);
+          const v=row.directDiagnostic,profiles=v.cuProfiles;
+          if(profiles?.length!==2||profiles.map(p=>p.opcode).join(",")!=="48,14"||
+             profiles.some(p=>!v.receipts.some(x=>x.signature===p.signature&&x.opcode===p.opcode&&x.computeUnits===p.totalCU)))throw Error("Missing exact receipt profiles");
+          console.log(JSON.stringify({instrumented:true,elf:r.hybridBuild,profiles},null,2));
+          '
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: m86-full-speed-${{ matrix.mode }}-${{ github.run_id }}
+          include-hidden-files: true
+          if-no-files-found: warn
+          path: |
+            devnet-demo/.m84-evidence/m84-empirical.json
+            devnet-demo/m84-surfpool.log
+  compare:
+    needs: profile
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: m86-full-speed-*-${{ github.run_id }}
+          path: cu-evidence
+      - name: Compare same-key isolated banks
+        run: |
+          node devnet-demo/src/m86-compare-full-speed.mjs cu-evidence "${{ github.run_id }}" "${{ github.sha }}" | tee cu-comparison.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: m86-full-speed-comparison-${{ github.run_id }}
+          path: cu-comparison.json

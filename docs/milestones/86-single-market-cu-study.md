@@ -364,3 +364,31 @@ fixture conditions. No release comparison or promotion; no local Rust
 build. Optional dependency resolution and API compatibility require CI.
 If successful next port full aggregate guard and add feature-complete
 Pinocchio architecture before funded lifecycle comparison.
+
+## Verified combined/runtime results and next controlled experiments
+
+2026-11-29 UTC: [full combined comparison](https://github.com/en0ma/hybrid/actions/runs/46208911876/job/141180661179)
+control 79,319 CU, combined 57,222 (44,666 execute +12,556 payout),
+22,097 saved (27.9%); final account and wallet equivalence passed.
+Partial withdrawal alone saves 550. Classic remains rejected (-498).
+[Runtime probe](https://github.com/en0ma/hybrid/actions/runs/46209275564/job/141179854867)
+control quote 17,586, speed 14,007, Pinocchio 13,559; all positive and
+negative cases passed same-key rollback parity. Full speed ELF 473,960
+bytes exceeds current 458,752-byte production ceiling; narrow Pinocchio
+29,328-byte ELF is not a feature-complete comparison. No budget change.
+
+Extend narrow Pinocchio probe with cached canonical bumps and partial
+ledger writes in separate feature combinations, plus speed configuration.
+Same canonical authority search, strict codecs, checked CPI and signed
+negative/positive fixture; no new public instruction, no aggregate guard
+port, no deploy. Cached provenance remains unproved for arbitrary
+production state. Also add isolated full-program comparison of control,
+combined, and speed-optimized combined with actual funded direct trade
+and external wallet payout plus original lazy/Manifest benchmarks.
+Exact-key economic and byte parity remains mandatory, actual ELF size
+and over-budget condition reported. No additive savings inferred.
+New changes are unverified until CI; no merge or production promotion.
+Next architecture priority: authenticated versioned integrated market
+hot state and indexed maker ledger, keeping all differentiated features
+and guarded settlement. Do not compare withdrawal-only ELF as a complete
+protocol.

@@ -16,7 +16,7 @@ const fail=(ok,msg)=>{if(!ok)throw Error(msg);};
 const hash=b=>createHash("sha256").update(b).digest("hex");
 const pk=k=>k.toBase58(), meta=(pubkey,isWritable=false,isSigner=false)=>({pubkey,isWritable,isSigner});
 const mode=process.env.M86_RUNTIME_MODE;
-fail(["control","pinocchio","speed"].includes(mode),"Unknown research mode");
+fail(["control","pinocchio","speed","pinocchio-cached","pinocchio-hot","pinocchio-hot-speed"].includes(mode),"Unknown research mode");
 const endpoint=new URL(process.env.SOLANA_RPC_URL||"http://127.0.0.1:8899");
 fail(endpoint.protocol==="http:"&&endpoint.hostname==="127.0.0.1"&&endpoint.port&&endpoint.pathname==="/"&&
  !endpoint.username&&!endpoint.password&&!endpoint.search&&!endpoint.hash&&process.env.M84_OFFLINE_FIXTURE==="1","Explicit offline fixture required");

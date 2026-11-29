@@ -64,25 +64,41 @@ pub(super) fn execute(
     let pid = Pubkey::new_from_array(*program_id.as_array());
     let mk = key(market);
     let owner = key(maker);
-    let (expected_custody, _) =
-        Pubkey::find_program_address(&[b"custody", mk.as_ref()], &pid);
+    #[cfg(not(feature = "cu-pinocchio-cached"))]
+    let expected_custody = Pubkey::find_program_address(&[b"custody", mk.as_ref()], &pid).0;
+    #[cfg(not(feature = "cu-pinocchio-cached"))]
     if key(custody_account) != expected_custody {
         return Err(ProgramError::InvalidSeeds);
     }
     let mut custody = CustodyState::decode_from(&custody_account.try_borrow()?)
         .map_err(|_| ProgramError::InvalidAccountData)?;
+    // Research on canonical initialization only; provenance is not yet
+    // independently established for all production/migrated state.
+    #[cfg(feature = "cu-pinocchio-cached")]
+    if key(custody_account) != Pubkey::create_program_address(
+        &[b"custody", mk.as_ref(), &[custody.bump]], &pid,
+    ).map_err(|_| ProgramError::InvalidSeeds)? {
+        return Err(ProgramError::InvalidSeeds);
+    }
     if custody.market != mk.to_bytes() {
         return Err(ProgramError::InvalidAccountData);
     }
-    let (expected_balance, _) = Pubkey::find_program_address(
-        &[b"maker-balance", mk.as_ref(), owner.as_ref()],
-        &pid,
-    );
+    #[cfg(not(feature = "cu-pinocchio-cached"))]
+    let expected_balance = Pubkey::find_program_address(
+        &[b"maker-balance", mk.as_ref(), owner.as_ref()], &pid,
+    ).0;
+    #[cfg(not(feature = "cu-pinocchio-cached"))]
     if key(balance_account) != expected_balance {
         return Err(ProgramError::InvalidSeeds);
     }
     let mut balance = MakerBalance::decode_from(&balance_account.try_borrow()?)
         .map_err(|_| ProgramError::InvalidAccountData)?;
+    #[cfg(feature = "cu-pinocchio-cached")]
+    if key(balance_account) != Pubkey::create_program_address(
+        &[b"maker-balance", mk.as_ref(), owner.as_ref(), &[balance.bump]], &pid,
+    ).map_err(|_| ProgramError::InvalidSeeds)? {
+        return Err(ProgramError::InvalidSeeds);
+    }
     if balance.market != mk.to_bytes() || balance.owner != owner.to_bytes() {
         return Err(ProgramError::InvalidAccountData);
     }
@@ -140,8 +156,25 @@ pub(super) fn execute(
         decimals,
     }
     .invoke_signed(&[Signer::from(&seeds)])?;
-    balance.encode_into(&mut balance_account.try_borrow_mut()?)
-        .map_err(|_| ProgramError::InvalidAccountData)?;
-    custody.encode_into(&mut custody_account.try_borrow_mut()?)
-        .map_err(|_| ProgramError::InvalidAccountData)
+    #[cfg(not(feature = "cu-pinocchio-fields"))]
+    {
+        balance.encode_into(&mut balance_account.try_borrow_mut()?)
+            .map_err(|_| ProgramError::InvalidAccountData)?;
+        custody.encode_into(&mut custody_account.try_borrow_mut()?)
+            .map_err(|_| ProgramError::InvalidAccountData)?;
+    }
+    #[cfg(feature = "cu-pinocchio-fields")]
+    {
+        let (free, total) = if data[1] == 0 {
+            (balance.free_base, custody.total_base)
+        } else {
+            (balance.free_quote, custody.total_quote)
+        };
+        let mut maker_data = balance_account.try_borrow_mut()?;
+        let mut custody_data = custody_account.try_borrow_mut()?;
+        hybrid_state::withdrawal_fields::store_withdrawal_fields(
+            &mut maker_data, &mut custody_data, data[1], free, total,
+        ).map_err(|_| ProgramError::InvalidAccountData)?;
+    }
+    Ok(())
 }

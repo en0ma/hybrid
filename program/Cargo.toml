@@ -19,6 +19,8 @@ cu-classic-cpi = []
 cu-inplace-withdraw = []
 # Isolated research ELF: supports only legacy opcode 14. Never deploy.
 cu-pinocchio-probe = ["dep:pinocchio", "dep:pinocchio-token"]
+cu-pinocchio-cached = ["cu-pinocchio-probe"]
+cu-pinocchio-fields = ["cu-pinocchio-probe"]
 
 [dependencies]
 hybrid-engine.workspace = true
