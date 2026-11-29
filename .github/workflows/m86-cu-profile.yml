@@ -1,7 +1,7 @@
 name: M86 isolated single-market CU profiling
 on:
   push:
-    branches: [research/m86-cu-profile]
+    branches: [research/m86-cu-profile, research/m86-combined]
   workflow_dispatch:
 permissions:
   contents: read
@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [control, profile, cached-pda, inplace-book, classic-cpi]
+        mode: [control, profile, cached-pda, inplace-book, classic-cpi, combined]
     env:
       M86_PROFILE_ONLY: ${{ matrix.mode == 'profile' && '1' || '0' }}
       M86_DIRECT_DIAGNOSTIC: "1"
@@ -70,6 +70,7 @@ jobs:
             cached-pda) features=(-- --features cu-cached-pda) ;;
             inplace-book) features=(-- --features cu-inplace-book) ;;
             classic-cpi) features=(-- --features cu-classic-cpi) ;;
+            combined) features=(-- --features cu-cached-pda,cu-inplace-book) ;;
             control) features=() ;;
             *) exit 1 ;;
           esac
@@ -87,6 +88,15 @@ jobs:
       - name: Test classic CPI eligibility
         if: matrix.mode == 'classic-cpi'
         run: cargo test -p hybrid-program --features cu-classic-cpi research_classic_transfer
+      - name: Verify combined research build and rollback
+        if: matrix.mode == 'combined'
+        run: |
+          set -euo pipefail
+          SBF_OUT_DIR="$RUNNER_TEMP/m84-deploy" bash ci/bytecode-check.sh
+          cargo test -p hybrid-state direct_ask_book
+          cargo test -p hybrid-program --features cu-cached-pda,cu-inplace-book stored_bump_reproduces_canonical_address_and_rejects_substitution
+          cargo test-sbf --manifest-path program/Cargo.toml --features test-sbf,cu-cached-pda,cu-inplace-book -- direct_ask_preserves_pending_epochs_and_rolls_back_hostile_accounts --nocapture --test-threads=1 | tee "$RUNNER_TEMP/combined-sbf.log"
+          grep -E 'test .*direct_ask_preserves_pending_epochs_and_rolls_back_hostile_accounts .*ok' "$RUNNER_TEMP/combined-sbf.log"
       - name: Start disposable offline Surfpool
         working-directory: devnet-demo
         run: |

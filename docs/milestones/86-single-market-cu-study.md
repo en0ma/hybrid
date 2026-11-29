@@ -308,3 +308,9 @@ CPI comparison and malformed/frozen/native/delegate/authority rollback
 tests are necessary before any promotion. This is not a Pinocchio
 migration, no production or default build changes. No compilation
 or measurement yet; promote for CI only after book experiment completes.
+
+## Combined cached PDA and in-place book experiment
+
+[Exact-head five-mode run 46207727188](https://github.com/en0ma/hybrid/actions/runs/46207727188/job/141176940751) passed. Control 60,234 execute + 19,085 payout = 79,319 CU; cached PDA 73,315 total (-6,004); in-place book 63,751 (-15,568); classic CPI 79,817 (+498); Manifest 11,852. Retain the unfavorable classic CPI result; do not include that feature in the combined candidate. These are same-key local single-trial observations, not a distribution or a release acceptance.
+
+Stage a sixth isolated build enabling only cu-cached-pda and cu-inplace-book on research/m86-combined. Use the existing same-key fresh-bank auditor, exact head, pinned tools, receipt roster, economics, allocated footprint and conditional final byte hash comparisons. Report measured combined execute/payout/settlement deltas and interaction (positive means savings beyond the sum of isolated savings). Require combined ELF budget, native book/reference and cached-key tests, and actual hostile direct settlement SBF rollback test (fail if filtered out). Default build, active PR #86, all primary workloads and M85 gates remain unchanged. The existing rollback test covers direct settlement, not all cached withdrawal provenance or migration cases; these still block promotion. No new measured savings claimed before CI. Add a separate candidate for further withdrawal/account-locality optimization only after reviewing the results; no release activation.
