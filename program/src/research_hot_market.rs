@@ -18,7 +18,7 @@ fn initialize(program_id:&Address, accounts:&[AccountView], data:&[u8]) -> Progr
     let [market,base_mint,quote_mint,base,quote,authority,token]=accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    if data!=[47] && data!=[47,1] && data!=[47,2] { return Err(ProgramError::InvalidInstructionData); }
+    if data!=[47] && data!=[47,1] && data!=[47,2] && data!=[47,3] { return Err(ProgramError::InvalidInstructionData); }
     if !market.is_signer() { return Err(ProgramError::MissingRequiredSignature); }
     if !market.is_writable() || !market.owned_by(program_id) || token.address()!=&pinocchio_token::ID
         || accounts.iter().enumerate().any(|(i,a)| accounts[i+1..].iter().any(|b| a.address()==b.address()))
@@ -48,7 +48,9 @@ fn initialize(program_id:&Address, accounts:&[AccountView], data:&[u8]) -> Progr
     let keys=[*market.address().as_array(),*base_mint.address().as_array(),*quote_mint.address().as_array(),
         *base.address().as_array(),*quote.address().as_array(),*authority.address().as_array()];
     let mut bytes=market.try_borrow_mut()?;
-    if data==[47,2] {
+    if data==[47,3] {
+        hybrid_state::hot_market_probe::initialize_multi_price(&mut bytes,keys,bump,decimals).map_err(map_state)
+    } else if data==[47,2] {
         hybrid_state::hot_market_probe::initialize_two_sided(&mut bytes,keys,bump,decimals).map_err(map_state)
     } else if data.len()==2 {
         hybrid_state::hot_market_probe::initialize_trading(&mut bytes,keys,bump,decimals).map_err(map_state)
