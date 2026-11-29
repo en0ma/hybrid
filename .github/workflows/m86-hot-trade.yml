@@ -122,7 +122,11 @@ jobs:
         with:
           pattern: m86-hot-trade-*-${{ github.run_id }}
           path: runtime-evidence
-      - run: node devnet-demo/src/m86-compare-hot-trade.mjs runtime-evidence "${{ github.run_id }}" "${{ github.sha }}" | tee m86-hot-trade-comparison.json
+      - name: Audit evidence (fail closed)
+        run: |
+          set -euo pipefail
+          node devnet-demo/src/m86-compare-hot-trade.mjs runtime-evidence "${{ github.run_id }}" "${{ github.sha }}" | tee m86-hot-trade-comparison.json
+          test -s m86-hot-trade-comparison.json
       - uses: actions/upload-artifact@v4
         with:
           name: m86-hot-trade-comparison-${{ github.run_id }}
