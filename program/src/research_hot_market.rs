@@ -2,6 +2,8 @@
 use hybrid_state::{hot_market_probe::HotMarket, StateError};
 #[cfg(feature = "cu-hot-lazy")]
 use hybrid_state::hot_market_probe::HotLazyMarket;
+#[cfg(feature = "cu-hot-passive")]
+use hybrid_state::hot_market_probe::HotPassiveMarket;
 use pinocchio::{account::AccountView,address::Address,cpi::{Seed, Signer},error::ProgramError,ProgramResult};
 use pinocchio_token::instructions::TransferChecked;
 #[cfg(feature = "cu-hot-compact-cpi")]
@@ -23,7 +25,8 @@ fn initialize(program_id:&Address, accounts:&[AccountView], data:&[u8]) -> Progr
     // A two-seat diagnostic cap bounds scratch allocations in the SBF
     // bump allocator. Wider native layouts are not on-chain enabled.
     let lazy=cfg!(feature="cu-hot-lazy")&&matches!(data,[47,5,1|2]);
-    if data!=[47] && data!=[47,1] && data!=[47,2] && data!=[47,3] && data!=[47,4] && !lazy { return Err(ProgramError::InvalidInstructionData); }
+    let passive=cfg!(feature="cu-hot-passive")&&data.len()==19&&matches!(&data[..3],[47,6,1|2]);
+    if data!=[47] && data!=[47,1] && data!=[47,2] && data!=[47,3] && data!=[47,4] && !lazy && !passive { return Err(ProgramError::InvalidInstructionData); }
     if !market.is_signer() { return Err(ProgramError::MissingRequiredSignature); }
     if !market.is_writable() || !market.owned_by(program_id) || token.address()!=&pinocchio_token::ID
         || accounts.iter().enumerate().any(|(i,a)| accounts[i+1..].iter().any(|b| a.address()==b.address()))
@@ -53,6 +56,11 @@ fn initialize(program_id:&Address, accounts:&[AccountView], data:&[u8]) -> Progr
     let keys=[*market.address().as_array(),*base_mint.address().as_array(),*quote_mint.address().as_array(),
         *base.address().as_array(),*quote.address().as_array(),*authority.address().as_array()];
     let mut bytes=market.try_borrow_mut()?;
+    #[cfg(feature = "cu-hot-passive")]
+    if passive {
+        let sqrt=u128::from_le_bytes(data[3..19].try_into().unwrap());
+        return hybrid_state::hot_market_probe::initialize_passive_market(&mut bytes,usize::from(data[2]),keys,bump,decimals,sqrt).map_err(map_state);
+    }
     #[cfg(feature = "cu-hot-lazy")]
     if lazy {
         return hybrid_state::hot_market_probe::initialize_lazy_market(&mut bytes,usize::from(data[2]),keys,bump,decimals).map_err(map_state);
@@ -78,7 +86,7 @@ fn claim(program_id:&Address, accounts:&[AccountView], data:&[u8]) -> ProgramRes
     let index=u16::from_le_bytes([data[1],data[2]]);
     let mut bytes=market.try_borrow_mut()?;
     #[cfg(feature = "cu-hot-lazy")]
-    if bytes.get(296)==Some(&5){
+    if is_lazy_layout(bytes.get(296)){
         return load_lazy(&mut bytes,market.address())?.claim_seat(index,maker.address().as_array()).map_err(map_state);
     }
     HotMarket::load(&mut bytes,market.address().as_array()).map_err(map_state)?
@@ -106,7 +114,7 @@ fn order(program_id:&Address,accounts:&[AccountView],data:&[u8])->ProgramResult 
     let n=u64::from_le_bytes(data[11..19].try_into().unwrap());
     let mut bytes=market.try_borrow_mut()?;
     #[cfg(feature = "cu-hot-lazy")]
-    if bytes.get(296)==Some(&5){
+    if is_lazy_layout(bytes.get(296)){
         let mut m=load_lazy(&mut bytes,market.address())?;
         let bid=matches!(data[0],8|9);
         return if matches!(data[0],6|8){
@@ -202,11 +210,141 @@ fn trade(program_id:&Address,accounts:&[AccountView],data:&[u8])->ProgramResult 
 }
 
 #[cfg(feature = "cu-hot-lazy")]
+fn is_lazy_layout(layout:Option<&u8>)->bool{layout==Some(&5)||(cfg!(feature="cu-hot-passive")&&layout==Some(&6))}
+
+#[cfg(all(feature = "cu-hot-lazy",not(feature = "cu-hot-passive")))]
 fn load_lazy<'a>(bytes:&'a mut [u8],market:&Address)->Result<HotLazyMarket<'a>,ProgramError>{
     // Reject wider layouts before any scratch allocation.
     if bytes.len()<320||!matches!(&bytes[12..14],[1,0]|[2,0]){return Err(ProgramError::InvalidAccountData);}
     HotLazyMarket::load(bytes,market.as_array()).map_err(map_state)
 }
+
+#[cfg(feature = "cu-hot-passive")]
+enum Integrated<'a>{Lazy(HotLazyMarket<'a>),Passive(HotPassiveMarket<'a>)}
+#[cfg(feature = "cu-hot-passive")]
+impl Integrated<'_>{
+    fn mint(&self,asset:usize)->&[u8]{match self{Self::Lazy(m)=>m.mint(asset),Self::Passive(m)=>m.mint(asset)}}
+    fn vault(&self,asset:usize)->&[u8]{match self{Self::Lazy(m)=>m.vault(asset),Self::Passive(m)=>m.vault(asset)}}
+    fn authority(&self)->&[u8]{match self{Self::Lazy(m)=>m.authority(),Self::Passive(m)=>m.authority()}}
+    fn authority_bump(&self)->u8{match self{Self::Lazy(m)=>m.authority_bump(),Self::Passive(m)=>m.authority_bump()}}
+    fn decimals(&self,asset:usize)->u8{match self{Self::Lazy(m)=>m.decimals(asset),Self::Passive(m)=>m.decimals(asset)}}
+    fn claim_seat(&mut self,index:u16,owner:&[u8;32])->Result<(),StateError>{match self{Self::Lazy(m)=>m.claim_seat(index,owner),Self::Passive(m)=>m.claim_seat(index,owner)}}
+    fn place(&mut self,bid:bool,index:u16,generation:u64,owner:&[u8;32],qty:u64,price:u128,sqrt:u128)->Result<(),StateError>{match self{Self::Lazy(m)=>m.place(bid,index,generation,owner,qty,price,sqrt),Self::Passive(m)=>m.place(bid,index,generation,owner,qty,price,sqrt)}}
+    fn cancel(&mut self,bid:bool,index:u16,generation:u64,owner:&[u8;32],seq:u64)->Result<(),StateError>{match self{Self::Lazy(m)=>m.cancel(bid,index,generation,owner,seq),Self::Passive(m)=>m.cancel(bid,index,generation,owner,seq)}}
+    fn credit(&mut self,asset:u8,index:u16,generation:u64,owner:&[u8;32],n:u64,vaults:[u64;2])->Result<[u64;2],StateError>{match self{Self::Lazy(m)=>m.credit(asset,index,generation,owner,n,vaults),Self::Passive(m)=>m.credit(asset,index,generation,owner,n,vaults)}}
+    fn debit(&mut self,asset:u8,index:u16,generation:u64,owner:&[u8;32],n:u64,vaults:[u64;2])->Result<hybrid_state::hot_market_probe::WithdrawalPlan,StateError>{match self{Self::Lazy(m)=>m.debit(asset,index,generation,owner,n,vaults),Self::Passive(m)=>m.debit(asset,index,generation,owner,n,vaults)}}
+    fn execute(&mut self,bid:bool,fill:u64,limit:u64,vaults:[u64;2])->Result<(u64,[u64;2],Vec<u64>),StateError>{match self{Self::Lazy(m)=>m.execute(bid,fill,limit,vaults),Self::Passive(m)=>m.execute_active(bid,fill,limit,vaults)}}
+    fn claim(&mut self,id:u64,index:u16,generation:u64,owner:&[u8;32],vaults:[u64;2])->Result<(u8,u64,[u64;2]),StateError>{match self{Self::Lazy(m)=>m.claim(id,index,generation,owner,vaults),Self::Passive(m)=>m.claim(id,index,generation,owner,vaults)}}
+}
+#[cfg(feature = "cu-hot-passive")]
+fn load_passive<'a>(bytes:&'a mut [u8],market:&Address)->Result<HotPassiveMarket<'a>,ProgramError>{
+    if bytes.len()<320||!matches!(&bytes[12..14],[1,0]|[2,0]){return Err(ProgramError::InvalidAccountData);}
+    HotPassiveMarket::load(bytes,market.as_array()).map_err(map_state)
+}
+#[cfg(feature = "cu-hot-passive")]
+fn load_lazy<'a>(bytes:&'a mut [u8],market:&Address)->Result<Integrated<'a>,ProgramError>{
+    if bytes.len()<320||!matches!(&bytes[12..14],[1,0]|[2,0]){return Err(ProgramError::InvalidAccountData);}
+    if bytes[296]==6{Ok(Integrated::Passive(load_passive(bytes,market)?))}
+    else{Ok(Integrated::Lazy(HotLazyMarket::load(bytes,market.as_array()).map_err(map_state)?))}
+}
+
+#[cfg(feature = "cu-hot-passive")]
+fn range_lifecycle(program_id:&Address,accounts:&[AccountView],data:&[u8])->ProgramResult{
+    let [market,maker,base,quote,authority]=accounts else{return Err(ProgramError::NotEnoughAccountKeys);};
+    if !matches!((data[0],data.len()),(53,59)|(54,11)){return Err(ProgramError::InvalidInstructionData);}
+    if !maker.is_signer(){return Err(ProgramError::MissingRequiredSignature);}
+    if !market.is_writable()||!market.owned_by(program_id)||accounts.iter().enumerate().any(|(i,a)|accounts[i+1..].iter().any(|b|a.address()==b.address())){return Err(ProgramError::InvalidAccountData);}
+    let index=u16::from_le_bytes(data[1..3].try_into().unwrap());
+    let generation=u64::from_le_bytes(data[3..11].try_into().unwrap());
+    let mut bytes=market.try_borrow_mut()?;
+    let mut m=load_passive(&mut bytes,market.address())?;
+    if base.address().as_array()!=m.vault(0)||quote.address().as_array()!=m.vault(1)||authority.address().as_array()!=m.authority(){return Err(ProgramError::InvalidAccountData);}
+    let balances=[amount(base,m.mint(0),m.authority())?,amount(quote,m.mint(1),m.authority())?];
+    if data[0]==53{
+        let range=hybrid_engine::range_position::RangePosition{
+            lower_sqrt_price_x64:u128::from_le_bytes(data[11..27].try_into().unwrap()),
+            upper_sqrt_price_x64:u128::from_le_bytes(data[27..43].try_into().unwrap()),
+            liquidity:u128::from_le_bytes(data[43..59].try_into().unwrap())};
+        m.open_range(index,generation,maker.address().as_array(),range,balances).map_err(map_state)?;
+    }else{m.redeem(index,generation,maker.address().as_array(),balances).map_err(map_state)?;}
+    Ok(())
+}
+
+#[cfg(feature = "cu-hot-passive")]
+fn passive_trade(program_id:&Address,accounts:&[AccountView],data:&[u8])->ProgramResult {
+    // The shorter ABI is explicitly opt-in and available only in the
+    // research build. All market initialization and deposits retain
+    // TransferChecked and the exact classic mint validation.
+    let (market,taker,base,quote,taker_base,taker_quote,mints,authority,token)=match accounts {
+        [m,t,b,q,tb,tq,bm,qm,a,p] => (m,t,b,q,tb,tq,Some((bm,qm)),a,p),
+        #[cfg(feature = "cu-hot-compact-cpi")]
+        [m,t,b,q,tb,tq,a,p] => (m,t,b,q,tb,tq,None,a,p),
+        _ => return Err(ProgramError::NotEnoughAccountKeys),
+    };
+    if data.len()!=17{return Err(ProgramError::InvalidInstructionData);}
+    if !taker.is_signer(){return Err(ProgramError::MissingRequiredSignature);}
+    if !market.owned_by(program_id)||token.address()!=&pinocchio_token::ID
+        || !market.is_writable() || accounts[2..6].iter().any(|a|!a.is_writable())
+        || accounts.iter().enumerate().any(|(i,a)|accounts[i+1..].iter().any(|b|a.address()==b.address()))
+    {return Err(ProgramError::InvalidAccountData);}
+    let bid=data[0]==56;
+    let fill=u64::from_le_bytes(data[1..9].try_into().unwrap());
+    let limit=u64::from_le_bytes(data[9..17].try_into().unwrap());
+    let (fill,quote_in,floors,bump,decimals)={
+        let mut bytes=market.try_borrow_mut()?;
+        let mut m=load_passive(&mut bytes,market.address())?;
+        if base.address().as_array()!=m.vault(0)||quote.address().as_array()!=m.vault(1)
+            || mints.is_some_and(|(bm,qm)|bm.address().as_array()!=m.mint(0)||qm.address().as_array()!=m.mint(1))
+            || authority.address().as_array()!=m.authority() {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        let balances=[amount(base,m.mint(0),m.authority())?,amount(quote,m.mint(1),m.authority())?];
+        for (a,mint) in [(taker_base,m.mint(0)),(taker_quote,m.mint(1))] {
+            if !a.owned_by(&pinocchio_token::ID){return Err(ProgramError::IncorrectProgramId);}
+            let b=a.try_borrow()?;
+            if b.len()!=165||b[..32]!=*mint||b[32..64]!=*taker.address().as_array()||b[108]==0 {
+                return Err(ProgramError::InvalidAccountData);
+            }
+        }
+        let (priced,f)=m.swap_passive(!bid,fill,limit,balances).map_err(map_state)?;
+        let (base_amount,quote_amount)=if bid{(fill,priced.output)}else{(priced.output,fill)};
+        (base_amount,quote_amount,f,m.authority_bump(),[m.decimals(0),m.decimals(1)])
+    };
+    let b=[bump];
+    let seeds=[Seed::from(b"vault-authority".as_slice()),Seed::from(market.address().as_array().as_slice()),Seed::from(b.as_slice())];
+    if let Some((base_mint,quote_mint))=mints {
+        if bid {
+            TransferChecked{from:taker_base,mint:base_mint,to:base,authority:taker,amount:fill,decimals:decimals[0]}.invoke()?;
+            TransferChecked{from:quote,mint:quote_mint,to:taker_quote,authority,amount:quote_in,decimals:decimals[1]}.invoke_signed(&[Signer::from(&seeds)])?;
+        } else {
+            TransferChecked{from:taker_quote,mint:quote_mint,to:quote,authority:taker,amount:quote_in,decimals:decimals[1]}.invoke()?;
+            TransferChecked{from:base,mint:base_mint,to:taker_base,authority,amount:fill,decimals:decimals[0]}.invoke_signed(&[Signer::from(&seeds)])?;
+        }
+    } else {
+        // Classic SPL only: immutable mint decimals verified by signed
+        // init; exact source/destination mint and owner checks above.
+        // No Token-2022, unchecked casts or supplied authority bumps.
+        #[cfg(feature = "cu-hot-compact-cpi")]
+        {
+            if bid {
+                Transfer{from:taker_base,to:base,authority:taker,amount:fill}.invoke()?;
+                Transfer{from:quote,to:taker_quote,authority,amount:quote_in}.invoke_signed(&[Signer::from(&seeds)])?;
+            } else {
+                Transfer{from:taker_quote,to:quote,authority:taker,amount:quote_in}.invoke()?;
+                Transfer{from:base,to:taker_base,authority,amount:fill}.invoke_signed(&[Signer::from(&seeds)])?;
+            }
+        }
+        #[cfg(not(feature = "cu-hot-compact-cpi"))]
+        return Err(ProgramError::InvalidInstructionData);
+    }
+    let mut bytes=market.try_borrow_mut()?;
+    let m=load_passive(&mut bytes,market.address())?;
+    if amount(base,m.mint(0),m.authority())?<floors[0]||amount(quote,m.mint(1),m.authority())?<floors[1] {
+        return Err(ProgramError::InsufficientFunds);
+    }
+    Ok(())
+}
+
 
 #[cfg(feature = "cu-hot-lazy")]
 fn lazy_trade(program_id:&Address,accounts:&[AccountView],data:&[u8])->ProgramResult {
@@ -383,12 +521,16 @@ pub(super) fn execute(program_id: &Address, accounts: &[AccountView], data: &[u8
         Some(50|51) => return lazy_trade(program_id,accounts,data),
         #[cfg(feature = "cu-hot-lazy")]
         Some(52) => return lazy_collateral(program_id,accounts,data),
+        #[cfg(feature = "cu-hot-passive")]
+        Some(53|54) => return range_lifecycle(program_id,accounts,data),
+        #[cfg(feature = "cu-hot-passive")]
+        Some(55|56) => return passive_trade(program_id,accounts,data),
         _ => {}
     }
     #[cfg(feature = "cu-hot-lazy")]
     if matches!(data.first(),Some(13|14)){
         let market=accounts.first().ok_or(ProgramError::NotEnoughAccountKeys)?;
-        let lazy={let bytes=market.try_borrow()?;bytes.get(296)==Some(&5)};
+        let lazy={let bytes=market.try_borrow()?;is_lazy_layout(bytes.get(296))};
         if lazy{return lazy_collateral(program_id,accounts,data);}
     }
     if data.len() != 20 || !matches!(data[0],13|14) || data[1] > 1 {
