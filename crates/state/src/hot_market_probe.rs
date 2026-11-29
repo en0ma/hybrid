@@ -501,6 +501,12 @@ impl<'a> HotMarket<'a> {
     /// sequence and independent rounding/fees within each tick. Build all
     /// ledger updates before changing any byte; caller makes two atomic CPIs.
     fn execute_multi_price(&mut self,bid:bool,fill:u64,limit:u64,vaults:[u64;2])->Result<(u64,[u64;2]),StateError>{
+        self.execute_multi_price_capture(bid,fill,limit,vaults,None)
+    }
+    /// Same checked engine, optionally capture the actual ordered allocations
+    /// before applying the eager scratch transition. Eager callers allocate
+    /// no claim roster. A failed preflight cannot publish captured ticks.
+    fn execute_multi_price_capture(&mut self,bid:bool,fill:u64,limit:u64,vaults:[u64;2],mut capture:Option<&mut Vec<HotLazyTick>>)->Result<(u64,[u64;2]),StateError>{
         let slots=self.slots();
         let mut rows=Vec::with_capacity(self.count*slots);
         let mut locks=vec![0u64;self.count];
@@ -551,6 +557,15 @@ impl<'a> HotMarket<'a> {
             let fee=if bid{filled/100}else{quote/100};
             gross=gross.checked_add(quote).ok_or(StateError::Corrupt)?;
             fees=fees.checked_add(fee).ok_or(StateError::Corrupt)?;
+            let mut claims=if capture.is_some(){Vec::with_capacity(tick.len())}else{Vec::new()};
+            let mut record=|row:&AskEntry,index:usize,totals:[u64;6],quote_surplus:u64|->Result<(),StateError>{
+                if capture.is_some(){
+                    let i=index/slots;
+                    let seat=HEADER+i*SEAT;
+                    claims.push(HotLazyClaim{index:i as u16,generation:get_u64(self.data,seat+32),owner:self.data[seat..seat+32].try_into().map_err(|_|StateError::Corrupt)?,sequence:row.sequence,weight:row.base_qty,totals,quote_surplus});
+                }
+                Ok(())
+            };
             if bid{
                 let allocations=super::lazy_pro_rata::allocate_bid_at_price(&weights,filled,price,fee).map_err(|_|StateError::InvalidAsk)?;
                 for ((row,i,lock),a) in tick.iter().zip(allocations){
@@ -564,6 +579,7 @@ impl<'a> HotMarket<'a> {
                     b[2]=b[2].checked_add(surplus).ok_or(StateError::Corrupt)?;
                     b[0]=b[0].checked_add(a.base_proceeds).ok_or(StateError::Corrupt)?;
                     updates.push((self.bid_order(*i),left));
+                    record(row,*i,[0,a.base_proceeds,a.quote_spent,0,a.base_fee,0],surplus)?;
                 }
             }else{
                 #[cfg(not(feature = "hot-ask-prefix-fast"))]
@@ -577,7 +593,15 @@ impl<'a> HotMarket<'a> {
                     b[1]=b[1].checked_sub(a.base_fill).ok_or(StateError::Corrupt)?;
                     b[2]=b[2].checked_add(a.quote_proceeds).ok_or(StateError::Corrupt)?;
                     updates.push((self.order(*i),left));
+                    record(row,*i,[a.base_fill,0,0,a.quote_proceeds,0,a.quote_fee],0)?;
                 }
+            }
+            if let Some(out)=capture.as_deref_mut(){
+                let totals=if bid{[0,filled-fee,quote,0,fee,0]}else{[filled,0,0,quote,0,fee]};
+                let mut actual=[0u64;6];
+                for c in &claims{for j in 0..6{actual[j]=actual[j].checked_add(c.totals[j]).ok_or(StateError::Corrupt)?;}}
+                if actual!=totals{return Err(StateError::Corrupt);}
+                out.push(HotLazyTick{price_x64:price,sqrt_price_x64:tick[0].0.sqrt_price_x64,totals,claims});
             }
             remaining-=filled;
             start=end;
@@ -625,6 +649,25 @@ impl<'a> HotMarket<'a> {
     /// is authorized by this plan. Future lazy execution must update
     /// custody/reserve and epoch data atomically, and track pending spent
     /// locks independently of resting orders before exposing a handler.
+    /// Single-pass planner consumes a private eager scratch buffer and
+    /// captures the exact same allocation rows used to mutate it. Retain
+    /// the independent two-pass oracle for differential native tests.
+    fn plan_lazy_owned(mut reference:Vec<u8>,market:&[u8;32],bid:bool,fill:u64,limit:u64,vaults:[u64;2])->Result<HotLazyPlan,StateError>{
+        if fill==0||limit==0{return Err(StateError::Corrupt);}
+        let mut ticks=Vec::new();
+        let (quote,floors)={
+            let mut m=HotMarket::load(&mut reference,market)?;
+            if m.data[296]!=4{return Err(StateError::Corrupt);}
+            m.execute_multi_price_capture(bid,fill,limit,vaults,Some(&mut ticks))?
+        };
+        let mut totals=[0u64;6];
+        for tick in &ticks{for j in 0..6{totals[j]=totals[j].checked_add(tick.totals[j]).ok_or(StateError::Corrupt)?;}}
+        if ticks.is_empty(){return Err(StateError::Corrupt);}
+        if bid{
+            if totals[1].checked_add(totals[4])!=Some(fill)||totals[2]!=quote{return Err(StateError::Corrupt);}
+        }else if totals[0]!=fill||totals[3].checked_add(totals[5])!=Some(quote){return Err(StateError::Corrupt);}
+        Ok(HotLazyPlan{bid,fill,quote,floors,totals,ticks,immediate_reference:reference})
+    }
     pub fn plan_lazy_execution(&self,bid:bool,fill:u64,limit:u64,vaults:[u64;2])->Result<HotLazyPlan,StateError>{
         if self.data[296]!=4{return Err(StateError::Corrupt);}
         let market:[u8;32]=self.data[16..48].try_into().map_err(|_|StateError::Corrupt)?;
@@ -1027,9 +1070,9 @@ impl<'a> HotLazyMarket<'a>{
     /// atomically transfer the taker amounts before this can be dispatched.
     pub fn execute(&mut self,bid:bool,fill:u64,limit:u64,vaults:[u64;2])->Result<(u64,[u64;2],Vec<u64>),StateError>{
         self.validate_journal()?;
-        let mut scratch=self.scratch();
+        let scratch=self.scratch();
         let market:[u8;32]=self.data[16..48].try_into().map_err(|_|StateError::Corrupt)?;
-        let plan=HotMarket::load(&mut scratch,&market)?.plan_lazy_execution(bid,fill,limit,vaults)?;
+        let plan=HotMarket::plan_lazy_owned(scratch,&market,bid,fill,limit,vaults)?;
         let side=usize::from(bid);
         let mut free=Vec::new();
         for slot in 0..HOT_LAZY_EPOCHS{
@@ -1825,6 +1868,16 @@ mod tests {
             let before=m.data.to_vec();
             let limit=if bid{450}else{303};
             let plan=m.plan_lazy_execution(bid,150,limit,vaults).unwrap();
+            // Compare all fills, including partial/dust allocations,
+            // exact limits, failures and complete eager scratch bytes.
+            for fill in [0,1,2,49,50,51,99,100,101,149,150,199,200,201]{
+                for l in [0,1,limit,u64::MAX]{
+                    let oracle=m.plan_lazy_execution(bid,fill,l,vaults);
+                    let single=HotMarket::plan_lazy_owned(m.data.to_vec(),&[1;32],bid,fill,l,vaults);
+                    assert_eq!(single,oracle,"bid={bid} fill={fill} limit={l}");
+                }
+            }
+            assert_eq!(HotMarket::plan_lazy_owned(m.data.to_vec(),&[1;32],bid,150,limit,vaults).unwrap(),plan);
             assert_eq!(m.data,&before[..]);
             assert_eq!(plan.ticks.len(),2);
             assert_eq!(plan.ticks[0].price_x64,best);
