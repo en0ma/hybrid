@@ -19,8 +19,12 @@ solana_program::entrypoint!(process_instruction);
 
 // Research-only ELF: never used for full lifecycle or production.
 // Default binary and all existing features keep their original dispatch.
-#[cfg(all(not(feature = "no-entrypoint"), feature = "cu-pinocchio-probe"))]
+#[cfg(all(not(feature = "no-entrypoint"), feature = "cu-pinocchio-probe", not(feature = "cu-hot-market-probe")))]
 use research_pinocchio_withdraw::execute as process_pinocchio_probe;
+#[cfg(all(not(feature = "no-entrypoint"), feature = "cu-hot-market-probe"))]
+use research_hot_market::execute as process_pinocchio_probe;
+#[cfg(feature = "cu-hot-market-probe")]
+mod research_hot_market;
 #[cfg(all(not(feature = "no-entrypoint"), feature = "cu-pinocchio-probe"))]
 pinocchio::program_entrypoint!(process_pinocchio_probe, 32);
 #[cfg(all(not(feature = "no-entrypoint"), feature = "cu-pinocchio-probe"))]

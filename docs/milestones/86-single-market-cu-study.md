@@ -392,3 +392,35 @@ Next architecture priority: authenticated versioned integrated market
 hot state and indexed maker ledger, keeping all differentiated features
 and guarded settlement. Do not compare withdrawal-only ELF as a complete
 protocol.
+
+## Verified speed experiment; integrated hot-state withdrawal
+
+Run 46212376197 job 141190343291: combined-speed 41,932 CU
+(32,525 execute, 9,407 payout), vs combined 57,222 and control 79,319;
+ELF 483,360 > 458,752 budget by 24,608. No budget change.
+Run 46212376106 job 141189440191: Pinocchio cached+field+speed
+quote payout 9,968 CU, base 9,950; all six same-key legacy probe
+modes passed. Still above Manifest and not production evidence.
+
+New research/m86-hot-market branch: versioned 320-byte integrated
+header with custody totals, lazy credits/debits, fee and passive
+liabilities, vault/mint binding and authority bump/key; 72-byte
+indexed seats with owner/generation, free and locked balances.
+Exact size/version, owner, market identity, checked floor arithmetic,
+both vault identities and actual before/after coverage, checked SPL
+CPI, no unchecked casts or caller-selected bumps. Only two counters
+change on withdrawal; historical liabilities untouched. Alternate
+withdrawal-only Pinocchio ELF, eight accounts, explicit seat index and
+generation. Unit tests cover stale/substituted hints, overflow/coverage
+and exact field preservation. Independent seeded fixture with two
+seats, nonzero aggregate liabilities, signed base/quote payouts and
+failed overdraw, wrong signer, stale generation, wrong seat, invalid
+index and frozen destination, full rollback and expected final bytes.
+Size/speed builds compared on identical integrated fixtures. Do NOT
+compare these as full lifecycle or attribute all changes to runtime;
+fixture/ABI differs from prior legacy probe. No signed initializer,
+seat lifecycle/uniqueness proof, book/trade, migration, claims or passive
+handlers yet. Seeded binding provenance is not production proof.
+No merge/deployment; fresh native and SBF evidence required. Next:
+signed initialization and complete feature-preserving integration,
+then actual trade and all external payout comparison.

@@ -16,7 +16,8 @@ const fail=(ok,msg)=>{if(!ok)throw Error(msg);};
 const hash=b=>createHash("sha256").update(b).digest("hex");
 const pk=k=>k.toBase58(), meta=(pubkey,isWritable=false,isSigner=false)=>({pubkey,isWritable,isSigner});
 const mode=process.env.M86_RUNTIME_MODE;
-fail(["control","pinocchio","speed","pinocchio-cached","pinocchio-hot","pinocchio-hot-speed"].includes(mode),"Unknown research mode");
+fail(["control","pinocchio","speed","pinocchio-cached","pinocchio-hot","pinocchio-hot-speed","integrated","integrated-speed"].includes(mode),"Unknown research mode");
+const integrated=mode.startsWith("integrated");
 const endpoint=new URL(process.env.SOLANA_RPC_URL||"http://127.0.0.1:8899");
 fail(endpoint.protocol==="http:"&&endpoint.hostname==="127.0.0.1"&&endpoint.port&&endpoint.pathname==="/"&&
  !endpoint.username&&!endpoint.password&&!endpoint.search&&!endpoint.hash&&process.env.M84_OFFLINE_FIXTURE==="1","Explicit offline fixture required");
@@ -44,7 +45,7 @@ const key=fixtureKeyFactory(Keypair,{selection:1,trial:0,offline:true});
 const payer=key(),maker=key(),other=key(),market=key().publicKey,baseMint=key().publicKey,quoteMint=key().publicKey,
  baseVault=key().publicKey,quoteVault=key().publicKey,baseDest=key().publicKey,quoteDest=key().publicKey,frozenDest=key().publicKey;
 const derive=(name,...rest)=>PublicKey.findProgramAddressSync([Buffer.from(name),market.toBuffer(),...rest],H);
-const [custody,cb]=derive("custody"),[balance,bb]=derive("maker-balance",maker.publicKey.toBuffer()),[authority]=derive("vault-authority");
+const [custody,cb]=derive("custody"),[balance,bb]=derive("maker-balance",maker.publicKey.toBuffer()),[authority,ab]=derive("vault-authority");
 const header=marketBytes(key().publicKey,key().publicKey);header.writeUInt16LE(1,10);
 const c=Buffer.alloc(192);c.write("HYBCUST1");c[8]=1;c[9]=cb;c[10]=6;c[11]=6;
 [market,baseMint,quoteMint,baseVault,quoteVault].forEach((k,i)=>k.toBuffer().copy(c,16+i*32));
@@ -56,21 +57,30 @@ for(const a of [payer,maker,other]){
  await waitForFinalized(rpc,sig,{receiptRequired:false});
 }
 const frozen=classicTokenBytes(quoteMint,maker.publicKey,0n);frozen[108]=2;
-for(const [k,o,d] of [[market,H,header],[custody,H,c],[balance,H,b],
+const hot=Buffer.alloc(320+2*72);hot.write("HYBHOTP2");hot[8]=2;hot[9]=ab;hot[10]=6;hot[11]=6;hot.writeUInt16LE(2,12);
+[market,baseMint,quoteMint,baseVault,quoteVault].forEach((k,i)=>k.toBuffer().copy(hot,16+i*32));
+authority.toBuffer().copy(hot,224);maker.publicKey.toBuffer().copy(hot,320);other.publicKey.toBuffer().copy(hot,392);
+for(const [offset,value] of [[176,20n],[184,100n],[192,7n],[200,11n],[208,2n],[216,3n],[256,5n],[264,9n],[272,13n],[280,17n],[352,1n],[360,20n],[376,100n],[424,2n]])hot.writeBigUInt64LE(value,offset);
+const ledgers=integrated?[[market,H,hot]]:[[market,H,header],[custody,H,c],[balance,H,b]];
+for(const [k,o,d] of [...ledgers,
  [baseMint,T,classicMintBytes(payer.publicKey)],[quoteMint,T,classicMintBytes(payer.publicKey)],
- [baseVault,T,classicTokenBytes(baseMint,authority,20n)],[quoteVault,T,classicTokenBytes(quoteMint,authority,100n)],
+ [baseVault,T,classicTokenBytes(baseMint,authority,integrated?34n:20n)],[quoteVault,T,classicTokenBytes(quoteMint,authority,integrated?123n:100n)],
  [baseDest,T,classicTokenBytes(baseMint,maker.publicKey,0n)],[quoteDest,T,classicTokenBytes(quoteMint,maker.publicKey,0n)],[frozenDest,T,frozen]])await seed(k,o,d);
-const observed=[market,custody,balance,baseMint,quoteMint,baseVault,quoteVault,baseDest,quoteDest,frozenDest];
+const observed=[...ledgers.map(x=>x[0]),baseMint,quoteMint,baseVault,quoteVault,baseDest,quoteDest,frozenDest];
 const snapshot=async()=>{
  const r=await rpc.getMultipleAccountsInfoAndContext(observed,{commitment:"finalized"});
  fail(r.value.every(Boolean),"Missing fixture state");
  return r.value.map((a,i)=>({address:pk(observed[i]),owner:pk(a.owner),lamports:a.lamports,bytes:a.data.toString("hex")}));
 };
 const initial=await snapshot(),receipts=[];
-async function withdraw({name,asset=1,amount=100n,who=maker,dest=asset===0?baseDest:quoteDest,sign=true,error=null}){
- const data=Buffer.alloc(10);data[0]=14;data[1]=asset;data.writeBigUInt64LE(amount,2);
- const ix={programId:H,keys:[meta(market),meta(custody,true),meta(balance,true),meta(who.publicKey,false,sign),
- meta(asset===0?baseVault:quoteVault,true),meta(dest,true),meta(asset===0?baseMint:quoteMint),meta(authority),meta(T)],data};
+async function withdraw({name,asset=1,amount=100n,who=maker,dest=asset===0?baseDest:quoteDest,sign=true,index=0,generation=1n,error=null}){
+ const data=Buffer.alloc(integrated?20:10);data[0]=14;data[1]=asset;data.writeBigUInt64LE(amount,2);
+ if(integrated){data.writeUInt16LE(index,10);data.writeBigUInt64LE(generation,12);}
+ const keys=integrated?[meta(market,true),meta(who.publicKey,false,sign),meta(baseVault,asset===0),meta(quoteVault,asset===1),
+ meta(dest,true),meta(asset===0?baseMint:quoteMint),meta(authority),meta(T)]:
+ [meta(market),meta(custody,true),meta(balance,true),meta(who.publicKey,false,sign),
+ meta(asset===0?baseVault:quoteVault,true),meta(dest,true),meta(asset===0?baseMint:quoteMint),meta(authority),meta(T)];
+ const ix={programId:H,keys,data};
  const {blockhash}=await rpc.getLatestBlockhash("confirmed");
  const msg=new TransactionMessage({payerKey:payer.publicKey,recentBlockhash:blockhash,
  instructions:[ComputeBudgetProgram.setComputeUnitLimit({units:400000}),ix]}).compileToV0Message();
@@ -91,15 +101,25 @@ await withdraw({name:"overdraw",amount:101n,error:{InstructionError:[1,"Insuffic
 await withdraw({name:"substituted-maker",who:other,error:{InstructionError:[1,"InvalidSeeds"]}});
 await withdraw({name:"unsigned-maker",sign:false,error:{InstructionError:[1,"MissingRequiredSignature"]}});
 await withdraw({name:"frozen-destination",dest:frozenDest,error:{InstructionError:[1,{Custom:17}]}});
+if(integrated){
+ await withdraw({name:"stale-generation",generation:2n,error:{InstructionError:[1,"InvalidSeeds"]}});
+ await withdraw({name:"wrong-seat",index:1,generation:2n,error:{InstructionError:[1,"InvalidSeeds"]}});
+ await withdraw({name:"invalid-index",index:2,error:{InstructionError:[1,"InvalidAccountData"]}});
+}
 await withdraw({name:"quote-payout"});
 await withdraw({name:"base-payout",asset:0,amount:20n});
 const final=await snapshot();
 const expected=initial.map(x=>({...x}));
 function patch(i,offset,value){const d=Buffer.from(expected[i].bytes,"hex");d.writeBigUInt64LE(value,offset);expected[i].bytes=d.toString("hex");}
-patch(1,176,0n);patch(1,184,0n);patch(2,80,0n);patch(2,96,0n);
-patch(5,64,0n);patch(6,64,0n);patch(7,64,20n);patch(8,64,100n);
+if(integrated){
+ patch(0,176,0n);patch(0,184,0n);patch(0,360,0n);patch(0,376,0n);
+ patch(3,64,14n);patch(4,64,23n);patch(5,64,20n);patch(6,64,100n);
+}else{
+ patch(1,176,0n);patch(1,184,0n);patch(2,80,0n);patch(2,96,0n);
+ patch(5,64,0n);patch(6,64,0n);patch(7,64,20n);patch(8,64,100n);
+}
 fail(JSON.stringify(final)===JSON.stringify(expected),"Final state not exact reference");
-const report={scope:"withdrawal-only research microbenchmark, seeded isolated bank; not competitive lifecycle",
+const report={scope:integrated?"integrated market withdrawal research; seeded liabilities and indexed seats; not competitive lifecycle":"withdrawal-only research microbenchmark, seeded isolated bank; not competitive lifecycle",
  mode,head:rev,run:process.env.GITHUB_RUN_ID,genesis:await rpc.getGenesisHash(),elfSha256:hash(elf),elfBytes:elf.length,
  configSha256:hash(await readFile("../Cargo.toml")),lockSha256:hash(await readFile("../Cargo.lock")),
  toolchain:{solana:execFileSync("solana",["--version"],{encoding:"utf8"}).trim(),

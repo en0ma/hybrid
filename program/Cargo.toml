@@ -21,6 +21,7 @@ cu-inplace-withdraw = []
 cu-pinocchio-probe = ["dep:pinocchio", "dep:pinocchio-token"]
 cu-pinocchio-cached = ["cu-pinocchio-probe"]
 cu-pinocchio-fields = ["cu-pinocchio-probe"]
+cu-hot-market-probe = ["cu-pinocchio-probe"]
 
 [dependencies]
 hybrid-engine.workspace = true
