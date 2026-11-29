@@ -1,7 +1,7 @@
 name: M86 integrated funded trade research
 on:
   push:
-    branches: [research/m86-hot-market]
+    branches: [research/m86-hot-market, research/m86-hot-bid-funded]
   workflow_dispatch:
 permissions:
   contents: read

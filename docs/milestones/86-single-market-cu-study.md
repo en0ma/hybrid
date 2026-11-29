@@ -593,3 +593,11 @@ Checked/compact builds compared with same deterministic keys and
 explicit packet differences; no Manifest BID claim, no production
 activation. Source wallet/mint seeding remains offline. Native and
 funded evidence pending; multi-price and lazy/passive integration next.
+
+## Funded BID verified; consolidate exact-head regression lanes
+
+Exact head eee13c1 [BID comparison 46256911601](https://github.com/en0ma/hybrid/actions/runs/46256911601/job/141328990200) passed both checked and compact signed funded regressions, including all seven finalized negative cases with state rollback. Checked execution 10,683/8,159 CU, three payouts 3,443 each, settlement 29,171 CU, successful lifecycle 56,518 CU. Compact execution 10,267/7,743, three payouts 3,324 each, settlement 27,982 CU, successful lifecycle 55,439 CU. Compact saves 1,189 settlement CU in this fixture; no Manifest BID comparison. Research ELF 117,968 bytes is not a feature-complete program.
+
+Parent 8fa963f [funded ASK comparison 46256596259](https://github.com/en0ma/hybrid/actions/runs/46256596259/job/141330031201) and [withdrawal regression 46256596263](https://github.com/en0ma/hybrid/actions/runs/46256596263) also passed. Compact ASK settlement 9,324/38,739 CU versus Manifest 11,852/41,358 for one/eight makers, respectively; settlement packets remain 890/3,900 versus 849/3,558. These are parent-head observations, not exact-head evidence for this increment.
+
+Continue from research/m86-hot-bid-funded. Enable funded ASK and seeded/signed withdrawal regression workflows on pushes to this branch alongside existing funded BID workflow, without removing any matrix lanes or altering program behavior. Require all three exact-head results for further integrated feature increments. Next architecture increment: multi-price ASK/BID with explicit price ordering and sequence within a tick; preserve same-tick allocation/rounding, checked quote locks and aggregate floors, partial fill/cancel, limit enforcement and complete external payouts. Stage native differential and signed funded adversarial coverage before promotion. Multiple orders per seat, lazy and passive/mixed execution, migration, packet parity, signed equivalent end-to-end five-workload distributions and M85 remain outstanding. No production activation or M86 acceptance.
