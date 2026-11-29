@@ -95,8 +95,19 @@ jobs:
           SBF_OUT_DIR="$RUNNER_TEMP/m84-deploy" bash ci/bytecode-check.sh
           cargo test -p hybrid-state direct_ask_book
           cargo test -p hybrid-program --features cu-cached-pda,cu-inplace-book stored_bump_reproduces_canonical_address_and_rejects_substitution
-          cargo test-sbf --manifest-path program/Cargo.toml --features test-sbf,cu-cached-pda,cu-inplace-book -- direct_ask_preserves_pending_epochs_and_rolls_back_hostile_accounts --nocapture --test-threads=1 | tee "$RUNNER_TEMP/combined-sbf.log"
-          grep -E 'test .*direct_ask_preserves_pending_epochs_and_rolls_back_hostile_accounts .*ok' "$RUNNER_TEMP/combined-sbf.log"
+          export M86_COMBINED_SBF_RECEIPT="$RUNNER_TEMP/combined-sbf.receipt"
+          rm -f "$M86_COMBINED_SBF_RECEIPT"
+          cargo test-sbf --manifest-path program/Cargo.toml --features test-sbf,cu-cached-pda,cu-inplace-book -- direct_ask_preserves_pending_epochs_and_rolls_back_hostile_accounts --nocapture --test-threads=1 2>&1 | tee "$RUNNER_TEMP/combined-sbf.log"
+          test -f "$M86_COMBINED_SBF_RECEIPT"
+          test "$(cat "$M86_COMBINED_SBF_RECEIPT")" = "M86_COMBINED_HOSTILE_SBF_OK"
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.mode == 'combined'
+        with:
+          name: combined-sbf-${{ github.run_id }}
+          if-no-files-found: warn
+          path: |
+            ${{ runner.temp }}/combined-sbf.log
+            ${{ runner.temp }}/combined-sbf.receipt
       - name: Start disposable offline Surfpool
         working-directory: devnet-demo
         run: |

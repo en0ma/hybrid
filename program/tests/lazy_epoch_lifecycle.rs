@@ -3802,4 +3802,11 @@ async fn direct_ask_preserves_pending_epochs_and_rolls_back_hostile_accounts() {
     let b = MakerBalance::decode_from(&bytes(&mut context, f.balance_b).await).unwrap();
     assert_eq!((a.locked_base, a.free_quote), (0, 50));
     assert_eq!((b.locked_base, b.free_quote), (0, 100));
+
+    // The SBF runner may suppress libtest's success line. Emit a receipt
+    // only after every rollback, epoch and conservation assertion passes.
+    if let Some(path) = std::env::var_os("M86_COMBINED_SBF_RECEIPT") {
+        assert!(cfg!(all(feature = "cu-cached-pda", feature = "cu-inplace-book")));
+        std::fs::write(path, "M86_COMBINED_HOSTILE_SBF_OK\n").unwrap();
+    }
 }
