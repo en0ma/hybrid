@@ -909,6 +909,12 @@ impl<'a> HotLazyMarket<'a>{
         state.validate_journal()?;
         Ok(state)
     }
+    pub fn mint(&self,asset:usize)->&[u8]{&self.data[48+asset*32..80+asset*32]}
+    pub fn vault(&self,asset:usize)->&[u8]{&self.data[112+asset*32..144+asset*32]}
+    pub fn authority(&self)->&[u8]{&self.data[224..256]}
+    pub fn authority_bump(&self)->u8{self.data[9]}
+    pub fn decimals(&self,asset:usize)->u8{self.data[10+asset]}
+    pub fn seat_count(&self)->usize{self.count}
     fn scratch(&self)->Vec<u8>{
         let mut b=self.data[..self.prefix].to_vec();
         b[296]=4;
