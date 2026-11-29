@@ -16,6 +16,7 @@ cu-profile = []
 cu-cached-pda = []
 cu-inplace-book = []
 cu-classic-cpi = []
+cu-inplace-withdraw = []
 
 [dependencies]
 hybrid-engine.workspace = true

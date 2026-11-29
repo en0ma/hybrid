@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [control, profile, cached-pda, inplace-book, classic-cpi]
+        mode: [control, profile, cached-pda, inplace-book, classic-cpi, inplace-withdraw, combined]
     env:
       M86_PROFILE_ONLY: ${{ matrix.mode == 'profile' && '1' || '0' }}
       M86_DIRECT_DIAGNOSTIC: "1"
@@ -70,6 +70,8 @@ jobs:
             cached-pda) features=(-- --features cu-cached-pda) ;;
             inplace-book) features=(-- --features cu-inplace-book) ;;
             classic-cpi) features=(-- --features cu-classic-cpi) ;;
+            inplace-withdraw) features=(-- --features cu-inplace-withdraw) ;;
+            combined) features=(-- --features cu-cached-pda,cu-inplace-book,cu-inplace-withdraw) ;;
             control) features=() ;;
             *) exit 1 ;;
           esac
@@ -87,6 +89,9 @@ jobs:
       - name: Test classic CPI eligibility
         if: matrix.mode == 'classic-cpi'
         run: cargo test -p hybrid-program --features cu-classic-cpi research_classic_transfer
+      - name: Test partial withdrawal fields
+        if: matrix.mode == 'inplace-withdraw' || matrix.mode == 'combined'
+        run: cargo test -p hybrid-state withdrawal_fields
       - name: Start disposable offline Surfpool
         working-directory: devnet-demo
         run: |

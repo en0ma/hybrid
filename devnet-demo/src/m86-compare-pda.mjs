@@ -5,7 +5,7 @@ const [root,run,head]=process.argv.slice(2);
 const fail=(ok,msg)=>{if(!ok)throw Error(msg);};
 const files=dir=>readdirSync(dir,{withFileTypes:true}).flatMap(e=>e.isDirectory()?files(join(dir,e.name)):[join(dir,e.name)]);
 const reports={};
-for(const mode of ["control","profile","cached-pda","inplace-book","classic-cpi"]){
+for(const mode of ["control","profile","cached-pda","inplace-book","classic-cpi","inplace-withdraw","combined"]){
  const paths=files(join(root,"m86-cu-"+mode+"-"+run)).filter(p=>p.endsWith("/m84-empirical.json"));
  fail(paths.length===1,"Expected one evidence report for "+mode);
  const r=JSON.parse(readFileSync(paths[0],"utf8"));
@@ -17,7 +17,7 @@ for(const mode of ["control","profile","cached-pda","inplace-book","classic-cpi"
 }
 const c=reports.control,base=c.cases[0],bv=base.directDiagnostic;
 const eq=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
-for(const mode of ["profile","cached-pda","inplace-book","classic-cpi"]){
+for(const mode of ["profile","cached-pda","inplace-book","classic-cpi","inplace-withdraw","combined"]){
  const r=reports[mode],row=r.cases[0],v=row.directDiagnostic;
  fail(r.manifestBuild.elfSha256===c.manifestBuild.elfSha256&&
   r.hybridBuild.elfSha256!==c.hybridBuild.elfSha256&&
@@ -43,4 +43,6 @@ console.log(JSON.stringify({scope:"isolated research only; no competitive accept
  inplaceSettlementSavingsCU:metrics.control.direct.settlementComputeUnits-metrics["inplace-book"].direct.settlementComputeUnits,
  classicExecuteSavingsCU:metrics.control.direct.executeComputeUnits-metrics["classic-cpi"].direct.executeComputeUnits,
  classicPayoutSavingsCU:metrics.control.direct.payoutComputeUnits-metrics["classic-cpi"].direct.payoutComputeUnits,
- classicSettlementSavingsCU:metrics.control.direct.settlementComputeUnits-metrics["classic-cpi"].direct.settlementComputeUnits},null,2));
+ classicSettlementSavingsCU:metrics.control.direct.settlementComputeUnits-metrics["classic-cpi"].direct.settlementComputeUnits,
+ inplaceWithdrawalSavingsCU:metrics.control.direct.payoutComputeUnits-metrics["inplace-withdraw"].direct.payoutComputeUnits,
+ combinedSettlementSavingsCU:metrics.control.direct.settlementComputeUnits-metrics.combined.direct.settlementComputeUnits},null,2));

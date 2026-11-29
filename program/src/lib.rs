@@ -1926,9 +1926,31 @@ fn process_withdraw(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) 
         Some(seeds),
     )?;
     cu_marker("M86CU withdraw spl");
-    store_maker_balance(balance_account, &balance)?;
-    cu_marker("M86CU withdraw maker_store");
-    store_custody(custody_account, &custody)?;
+    #[cfg(not(feature = "cu-inplace-withdraw"))]
+    {
+        store_maker_balance(balance_account, &balance)?;
+        cu_marker("M86CU withdraw maker_store");
+        store_custody(custody_account, &custody)?;
+    }
+    #[cfg(feature = "cu-inplace-withdraw")]
+    {
+        let (free, total) = if asset == 0 {
+            (balance.free_base, custody.total_base)
+        } else {
+            (balance.free_quote, custody.total_quote)
+        };
+        let mut maker_data = balance_account.try_borrow_mut_data()?;
+        let mut custody_data = custody_account.try_borrow_mut_data()?;
+        hybrid_state::withdrawal_fields::store_withdrawal_fields(
+            &mut maker_data,
+            &mut custody_data,
+            asset,
+            free,
+            total,
+        )
+        .map_err(|_| ProgramError::InvalidAccountData)?;
+        cu_marker("M86CU withdraw maker_store");
+    }
     cu_marker("M86CU withdraw custody_store");
     Ok(())
 }

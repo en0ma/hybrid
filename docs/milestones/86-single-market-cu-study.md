@@ -308,3 +308,29 @@ CPI comparison and malformed/frozen/native/delegate/authority rollback
 tests are necessary before any promotion. This is not a Pinocchio
 migration, no production or default build changes. No compilation
 or measurement yet; promote for CI only after book experiment completes.
+
+## Verified in-place book result and staged withdrawal field experiment
+
+Run 46205386682 comparison job 141168634496 passed. Same-head control
+execution/payout/settlement 60,234/19,085/79,319; in-place book
+44,666/19,085/63,751, saving 15,568 CU (25.8% execution, 19.6% total).
+Cached PDA same run 60,234/13,081/73,315. Manifest 8,599/3,253/11,852.
+No competitive win. Native differential tests and controlled funded
+identity/economics/footprint checks passed. Active PR a0ed602 all eight
+workflows green, specific P1 review resolved. Classic CPI promoted
+to research/m86-cu-profile at aec2468; separate verification pending.
+
+Research-only cu-inplace-withdraw keeps existing authentication, checked
+arithmetic, token CPI and guard; instead of serializing full ledgers after
+CPI, acquire both mutable borrows and write only validated changed free
+balance and custody total (legacy base offsets 80/176, quote 96/184).
+Both lengths and asset checked before mutation; no unchecked casting,
+no immutable header or locked-balance writes. Reference-byte parity
+tests for both assets and malformed inputs. Staged separately while
+classic comparison runs. Add standalone withdrawal field build and
+combined cached-PDA + in-place-book + in-place-withdraw build, deliberately
+exclude unverified classic CPI from combined. No additive savings claim:
+combined must be measured on its own, with complete identical receipt
+and state checks. Native/SBF execution not performed locally; require
+candidate feature-specific hostile real-SPL and pending-epoch tests
+before promotion. No ABI change or removal of any existing features.
