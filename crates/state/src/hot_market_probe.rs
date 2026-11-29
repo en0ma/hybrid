@@ -72,6 +72,7 @@ pub struct HotMarket<'a> {
     data: &'a mut [u8],
     count: usize,
     trading: bool,
+    two_sided: bool,
 }
 
 /// Initialize only a zero-filled, fixed-capacity account. Processor
@@ -112,7 +113,134 @@ pub fn initialize_trading(data:&mut [u8], keys:[[u8;32];6], bump:u8, decimals:[u
     Ok(())
 }
 
+/// Separate opt-in layout with independent ASK and BID slots per seat.
+/// Neither the original withdrawal layout nor ASK-only layout changes.
+pub fn initialize_two_sided(data:&mut [u8], keys:[[u8;32];6], bump:u8, decimals:[u8;2])->Result<(),StateError>{
+    if data.len()<HEADER || (data.len()-HEADER)%(SEAT+2*ORDER)!=0
+        || data.iter().any(|b|*b!=0){return Err(StateError::Corrupt);}
+    let count=(data.len()-HEADER)/(SEAT+2*ORDER);
+    if count==0||count>TRADE_MAX_SEATS{return Err(StateError::Corrupt);}
+    initialize(&mut data[..HEADER+count*SEAT],keys,bump,decimals)?;
+    put_u64(data,288,1);
+    data[296]=2;
+    Ok(())
+}
+
 impl<'a> HotMarket<'a> {
+    fn bid_order(&self,index:usize)->usize{ self.order(self.count)+index*ORDER }
+
+    pub fn place_bid(&mut self,index:u16,generation:u64,owner:&[u8;32],qty:u64,price:u128,sqrt:u128)->Result<(),StateError>{
+        if !self.two_sided{return Err(StateError::Corrupt);}
+        let seat=self.seat(index,generation,owner)?;
+        let o=self.bid_order(usize::from(index));
+        let seq=get_u64(self.data,288);
+        AskEntry{price_x64:price,sqrt_price_x64:sqrt,base_qty:qty,sequence:seq}.validate()?;
+        if self.data[o..o+ORDER].iter().any(|b|*b!=0){return Err(StateError::Full);}
+        for i in 0..self.count{
+            let b=self.bid_order(i);
+            let a=self.order(i);
+            if (get_u64(self.data,b+32)!=0 && (get_u128(self.data,b)!=price||get_u128(self.data,b+16)!=sqrt))
+                || (get_u64(self.data,a+32)!=0 && get_u128(self.data,a)<=price){
+                return Err(StateError::InvalidAsk);
+            }
+        }
+        let lock=hybrid_engine::quote_for_base_at_price(qty,price).map_err(|_|StateError::InvalidAsk)?;
+        if lock==0{return Err(StateError::InvalidAsk);}
+        let free=get_u64(self.data,seat+56).checked_sub(lock).ok_or(StateError::Unauthorized)?;
+        let locked=get_u64(self.data,seat+64).checked_add(lock).ok_or(StateError::Corrupt)?;
+        let next=seq.checked_add(1).ok_or(StateError::Corrupt)?;
+        put_u64(self.data,seat+56,free);
+        put_u64(self.data,seat+64,locked);
+        put_u128(self.data,o,price);
+        put_u128(self.data,o+16,sqrt);
+        put_u64(self.data,o+32,qty);
+        put_u64(self.data,o+40,seq);
+        put_u64(self.data,288,next);
+        Ok(())
+    }
+
+    pub fn cancel_bid(&mut self,index:u16,generation:u64,owner:&[u8;32],sequence:u64)->Result<(),StateError>{
+        if !self.two_sided{return Err(StateError::Corrupt);}
+        let seat=self.seat(index,generation,owner)?;
+        let o=self.bid_order(usize::from(index));
+        let qty=get_u64(self.data,o+32);
+        if qty==0||sequence==0||get_u64(self.data,o+40)!=sequence{return Err(StateError::NotFound);}
+        let release=hybrid_engine::quote_for_base_at_price(qty,get_u128(self.data,o)).map_err(|_|StateError::Corrupt)?;
+        let locked=get_u64(self.data,seat+64).checked_sub(release).ok_or(StateError::Corrupt)?;
+        let free=get_u64(self.data,seat+56).checked_add(release).ok_or(StateError::Corrupt)?;
+        put_u64(self.data,seat+64,locked);
+        put_u64(self.data,seat+56,free);
+        self.data[o..o+ORDER].fill(0);
+        Ok(())
+    }
+
+    /// Immediate BID credit equivalent to lazy allocation + claim.
+    /// Release exact ceil collateral difference, spend allocated quote,
+    /// unlock only unused rounding surplus, credit base net of fee.
+    pub fn execute_bid(&mut self,fill:u64,min_quote:u64,vaults:[u64;2])->Result<(u64,[u64;2]),StateError>{
+        if !self.two_sided||fill==0||min_quote==0{return Err(StateError::Corrupt);}
+        let mut roster=Vec::new();
+        let mut price=0;
+        let mut sqrt=0;
+        for i in 0..self.count{
+            let o=self.bid_order(i);
+            let qty=get_u64(self.data,o+32);
+            if qty==0{
+                if self.data[o..o+ORDER].iter().any(|b|*b!=0){return Err(StateError::Corrupt);}
+                continue;
+            }
+            let row=AskEntry{price_x64:get_u128(self.data,o),sqrt_price_x64:get_u128(self.data,o+16),base_qty:qty,sequence:get_u64(self.data,o+40)};
+            row.validate()?;
+            if roster.is_empty(){price=row.price_x64;sqrt=row.sqrt_price_x64;}
+            if row.price_x64!=price||row.sqrt_price_x64!=sqrt||row.sequence>=get_u64(self.data,288){return Err(StateError::Corrupt);}
+            let seat=HEADER+i*SEAT;
+            let lock=hybrid_engine::quote_for_base_at_price(qty,price).map_err(|_|StateError::Corrupt)?;
+            if self.data[seat..seat+32]==[0;32]||get_u64(self.data,seat+32)==0||get_u64(self.data,seat+64)<lock{return Err(StateError::Corrupt);}
+            roster.push((row.sequence,i,qty,lock));
+        }
+        if roster.is_empty(){return Err(StateError::NotFound);}
+        roster.sort_unstable_by_key(|r|r.0);
+        if roster.windows(2).any(|r|r[0].0==r[1].0){return Err(StateError::Corrupt);}
+        let quote=hybrid_engine::quote_for_base_at_price(fill,price).map_err(|_|StateError::InvalidAsk)?;
+        if quote<min_quote{return Err(StateError::Unauthorized);}
+        let fee=fill/100;
+        let weights:Vec<u64>=roster.iter().map(|r|r.2).collect();
+        let allocations=super::lazy_pro_rata::allocate_bid_at_price(&weights,fill,price,fee).map_err(|_|StateError::InvalidAsk)?;
+        let old_base=get_u64(self.data,176);
+        let old_quote=get_u64(self.data,184);
+        let total_base=old_base.checked_add(fill-fee).ok_or(StateError::Corrupt)?;
+        let total_quote=old_quote.checked_sub(quote).ok_or(StateError::Unauthorized)?;
+        let total_fee=get_u64(self.data,208).checked_add(fee).ok_or(StateError::Corrupt)?;
+        let old=[self.floor(0,old_base)?,self.floor(1,old_quote)?];
+        let floors=[self.floor(0,total_base)?.checked_add(fee).ok_or(StateError::Corrupt)?,self.floor(1,total_quote)?];
+        if vaults[0]<old[0]||vaults[1]<old[1]
+            ||vaults[0].checked_add(fill).ok_or(StateError::Corrupt)?<floors[0]
+            ||vaults[1].checked_sub(quote).ok_or(StateError::Unauthorized)?<floors[1]{return Err(StateError::Unauthorized);}
+        let mut updates=Vec::with_capacity(roster.len());
+        for ((_,i,qty,lock),a) in roster.into_iter().zip(allocations){
+            let filled=a.base_proceeds.checked_add(a.base_fee).ok_or(StateError::Corrupt)?;
+            let remaining=qty.checked_sub(filled).ok_or(StateError::Corrupt)?;
+            let next_lock=if remaining==0{0}else{hybrid_engine::quote_for_base_at_price(remaining,price).map_err(|_|StateError::Corrupt)?};
+            let released=lock.checked_sub(next_lock).ok_or(StateError::Corrupt)?;
+            let surplus=released.checked_sub(a.quote_spent).ok_or(StateError::Corrupt)?;
+            let seat=HEADER+i*SEAT;
+            let locked=get_u64(self.data,seat+64).checked_sub(released).ok_or(StateError::Corrupt)?;
+            let free_quote=get_u64(self.data,seat+56).checked_add(surplus).ok_or(StateError::Corrupt)?;
+            let free_base=get_u64(self.data,seat+40).checked_add(a.base_proceeds).ok_or(StateError::Corrupt)?;
+            updates.push((seat,self.bid_order(i),remaining,locked,free_quote,free_base));
+        }
+        for (seat,o,remaining,locked,free_quote,free_base) in updates{
+            put_u64(self.data,seat+64,locked);
+            put_u64(self.data,seat+56,free_quote);
+            put_u64(self.data,seat+40,free_base);
+            if remaining==0{self.data[o..o+ORDER].fill(0);}else{put_u64(self.data,o+32,remaining);}
+        }
+        put_u64(self.data,176,total_base);
+        put_u64(self.data,184,total_quote);
+        put_u64(self.data,208,total_fee);
+        Ok((quote,floors))
+    }
+
     fn seat(&self,index:u16,generation:u64,owner:&[u8;32])->Result<usize,StateError>{
         if generation==0 || usize::from(index)>=self.count { return Err(StateError::Corrupt); }
         let seat=HEADER+usize::from(index)*SEAT;
@@ -133,6 +261,12 @@ impl<'a> HotMarket<'a> {
             let o=self.order(i);
             if get_u64(self.data,o+32)!=0 && (get_u128(self.data,o)!=price || get_u128(self.data,o+16)!=sqrt) {
                 return Err(StateError::InvalidAsk);
+            }
+        }
+        if self.two_sided {
+            for i in 0..self.count{
+                let b=self.bid_order(i);
+                if get_u64(self.data,b+32)!=0&&get_u128(self.data,b)>=price{return Err(StateError::InvalidAsk);}
             }
         }
         let free=get_u64(self.data,seat+40).checked_sub(qty).ok_or(StateError::Unauthorized)?;
@@ -277,21 +411,22 @@ impl<'a> HotMarket<'a> {
     pub fn load(data: &'a mut [u8], market: &[u8; 32]) -> Result<Self, StateError> {
         if data.len() < HEADER || data[..8] != MAGIC || data[8] != 2
             || data[14..16] != [0; 2] || data[16..48] != *market
-            || data[297..320] != [0; 23] || data[296]>1
+            || data[297..320] != [0; 23] || data[296]>2
         {
             return Err(StateError::Corrupt);
         }
         let count = usize::from(get_u16(data, 12));
-        let trading=data[296]==1;
+        let trading=data[296]!=0;
+        let two_sided=data[296]==2;
         if count == 0 || count > MAX_SEATS || (trading && (count>TRADE_MAX_SEATS || get_u64(data,288)==0))
             || (!trading && get_u64(data,288)!=0)
-            || data.len() != HEADER + count * (SEAT+if trading {ORDER}else{0})
+            || data.len() != HEADER + count * (SEAT+if two_sided {2*ORDER}else if trading {ORDER}else{0})
             || data[48..80] == data[80..112] || data[112..144] == data[144..176]
             || [48, 80, 112, 144, 224].iter().any(|i| data[*i..*i + 32] == [0; 32])
         {
             return Err(StateError::Corrupt);
         }
-        Ok(Self { data, count, trading })
+        Ok(Self { data, count, trading, two_sided })
     }
 
     pub fn mint(&self, asset: usize) -> &[u8] {
@@ -420,6 +555,36 @@ mod tests {
             (vec![u64::MAX-1,1],u64::MAX,u64::MAX,u64::MAX),(vec![1;33],1,1,0)] {
             assert_eq!(allocate_ask_fast(&w,f,p,q),allocate_ask(&w,f,p,q));
         }
+    }
+    #[test]
+    fn two_sided_bid_credit_partial_cancel_and_ask_coexistence(){
+        let mut b=vec![0;HEADER+2*(SEAT+2*ORDER)];
+        initialize_two_sided(&mut b,[[1;32],[2;32],[3;32],[4;32],[5;32],[6;32]],254,[6,6]).unwrap();
+        let mut m=HotMarket::load(&mut b,&[1;32]).unwrap();
+        m.claim_seat(0,&[7;32]).unwrap();
+        m.claim_seat(1,&[8;32]).unwrap();
+        m.credit(1,0,1,&[7;32],100,[0,0]).unwrap();
+        m.credit(1,1,1,&[8;32],200,[0,100]).unwrap();
+        m.credit(0,0,1,&[7;32],20,[0,300]).unwrap();
+        let q=hybrid_engine::Q64;
+        m.place_bid(0,1,&[7;32],100,q,q).unwrap();
+        m.place_bid(1,1,&[8;32],200,q,q).unwrap();
+        assert!(m.place_ask(0,1,&[7;32],20,q,q).is_err());
+        m.place_ask(0,1,&[7;32],20,4*q,2*q).unwrap();
+        assert!(m.execute_bid(150,151,[20,300]).is_err());
+        assert_eq!(m.execute_bid(150,150,[20,300]),Ok((150,[170,150])));
+        assert_eq!(get_u64(m.data,HEADER+40),50);
+        assert_eq!(get_u64(m.data,HEADER+SEAT+40),99);
+        assert_eq!(get_u64(m.data,HEADER+64),50);
+        assert_eq!(get_u64(m.data,HEADER+SEAT+64),100);
+        assert_eq!(get_u64(m.data,208),1);
+        assert_eq!(get_u64(m.data,HEADER+48),20);
+        m.cancel_bid(0,1,&[7;32],1).unwrap();
+        assert_eq!(get_u64(m.data,HEADER+56),50);
+        assert_eq!(get_u64(m.data,HEADER+64),0);
+        assert_eq!(m.execute_bid(100,100,[170,150]),Ok((100,[270,50])));
+        assert_eq!(get_u64(m.data,HEADER+SEAT+40),198);
+        assert_eq!(get_u64(m.data,208),2);
     }
     #[test]
     fn trade_roster_rounding_cancel_and_coverage() {

@@ -549,3 +549,31 @@ only for compact settlement. Expected 890/3,900 bytes still above
 Manifest; further ABI improvement and full feature integration needed.
 Actual CU, security parity on wider cases, and canonical signed
 provenance require verification. No production change or budget increase.
+
+## Compact packet result and two-sided market feature increment
+
+Exact 9a17c32 funded run 46254569620 compare 141323698412 passed:
+compact 1 maker 5,970 execute +3,303 payout=9,273 CU vs 11,852
+(-21.76%), 8 makers 12,131+26,424=38,555 vs 41,358 (-6.78%).
+Packets 890/3,900 vs 849/3,558, still +41/+342. Lifecycle CU
+25,088/99,245 vs 41,618/137,262; wrong-mint and prior rollback
+tests passed. Signed/seeded regressions 46254569624 passed.
+Research-only trial 0, not M86 acceptance.
+
+New opt-in layout flag 2 preserves old withdrawal and ASK-only
+layouts; independent 48-byte ASK and BID per indexed seat (32 max).
+Signed init [47,2], bid placement/cancel opcodes 8/9, direct BID
+execution 49, same tick per side, reject crossed resting books.
+Original allocate_bid_at_price preserves exact quote collateral cap,
+rounding spill, base fee and sequence ordering. Immediate credit
+releases old ceil lock minus remaining ceil lock; only surplus
+returns to free quote, net base proceeds credited, checked custody
+and both historical aggregate floors. Both checked and compact classic
+SPL paths reverse CPI direction, retain authenticated token identities
+and actual post-CPI coverage. Native test two-sided coexistence,
+partial fill, price limit, cancellation, fee and locked collateral.
+Existing exact-head funded ASK and withdrawal regressions run on
+push. BID signed funded trade evidence is still required (native
+test alone is not on-chain proof). Multi-price, multiple orders,
+lazy claims, passive/mixed execution, migration and distribution
+remain. No production change or budget increase.

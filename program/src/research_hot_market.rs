@@ -18,7 +18,7 @@ fn initialize(program_id:&Address, accounts:&[AccountView], data:&[u8]) -> Progr
     let [market,base_mint,quote_mint,base,quote,authority,token]=accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    if data!=[47] && data!=[47,1] { return Err(ProgramError::InvalidInstructionData); }
+    if data!=[47] && data!=[47,1] && data!=[47,2] { return Err(ProgramError::InvalidInstructionData); }
     if !market.is_signer() { return Err(ProgramError::MissingRequiredSignature); }
     if !market.is_writable() || !market.owned_by(program_id) || token.address()!=&pinocchio_token::ID
         || accounts.iter().enumerate().any(|(i,a)| accounts[i+1..].iter().any(|b| a.address()==b.address()))
@@ -48,7 +48,9 @@ fn initialize(program_id:&Address, accounts:&[AccountView], data:&[u8]) -> Progr
     let keys=[*market.address().as_array(),*base_mint.address().as_array(),*quote_mint.address().as_array(),
         *base.address().as_array(),*quote.address().as_array(),*authority.address().as_array()];
     let mut bytes=market.try_borrow_mut()?;
-    if data.len()==2 {
+    if data==[47,2] {
+        hybrid_state::hot_market_probe::initialize_two_sided(&mut bytes,keys,bump,decimals).map_err(map_state)
+    } else if data.len()==2 {
         hybrid_state::hot_market_probe::initialize_trading(&mut bytes,keys,bump,decimals).map_err(map_state)
     } else {
         hybrid_state::hot_market_probe::initialize(&mut bytes,keys,bump,decimals).map_err(map_state)
@@ -81,18 +83,21 @@ fn order(program_id:&Address,accounts:&[AccountView],data:&[u8])->ProgramResult 
     let [market,maker]=accounts else { return Err(ProgramError::NotEnoughAccountKeys); };
     if !maker.is_signer(){return Err(ProgramError::MissingRequiredSignature);}
     if !market.owned_by(program_id)||!market.is_writable(){return Err(ProgramError::InvalidAccountData);}
-    if !matches!((data[0],data.len()),(6,51)|(7,19)){return Err(ProgramError::InvalidInstructionData);}
+    if !matches!((data[0],data.len()),(6|8,51)|(7|9,19)){return Err(ProgramError::InvalidInstructionData);}
     let index=u16::from_le_bytes([data[1],data[2]]);
     let generation=u64::from_le_bytes(data[3..11].try_into().unwrap());
     let n=u64::from_le_bytes(data[11..19].try_into().unwrap());
     let mut bytes=market.try_borrow_mut()?;
     let mut m=HotMarket::load(&mut bytes,market.address().as_array()).map_err(map_state)?;
-    if data[0]==6 {
+    if matches!(data[0],6|8) {
         let price=u128::from_le_bytes(data[19..35].try_into().unwrap());
         let sqrt=u128::from_le_bytes(data[35..51].try_into().unwrap());
-        m.place_ask(index,generation,maker.address().as_array(),n,price,sqrt).map_err(map_state)
-    } else {
+        if data[0]==6 {m.place_ask(index,generation,maker.address().as_array(),n,price,sqrt).map_err(map_state)}
+        else {m.place_bid(index,generation,maker.address().as_array(),n,price,sqrt).map_err(map_state)}
+    } else if data[0]==7 {
         m.cancel_ask(index,generation,maker.address().as_array(),n).map_err(map_state)
+    } else {
+        m.cancel_bid(index,generation,maker.address().as_array(),n).map_err(map_state)
     }
 }
 
@@ -112,6 +117,7 @@ fn trade(program_id:&Address,accounts:&[AccountView],data:&[u8])->ProgramResult 
         || !market.is_writable() || accounts[2..6].iter().any(|a|!a.is_writable())
         || accounts.iter().enumerate().any(|(i,a)|accounts[i+1..].iter().any(|b|a.address()==b.address()))
     {return Err(ProgramError::InvalidAccountData);}
+    let bid=data[0]==49;
     let fill=u64::from_le_bytes(data[1..9].try_into().unwrap());
     let limit=u64::from_le_bytes(data[9..17].try_into().unwrap());
     let (quote_in,floors,bump,decimals)={
@@ -130,22 +136,32 @@ fn trade(program_id:&Address,accounts:&[AccountView],data:&[u8])->ProgramResult 
                 return Err(ProgramError::InvalidAccountData);
             }
         }
-        let (q,f)=m.execute_ask(fill,limit,balances).map_err(map_state)?;
+        let (q,f)=if bid {m.execute_bid(fill,limit,balances)} else {m.execute_ask(fill,limit,balances)}.map_err(map_state)?;
         (q,f,m.authority_bump(),[m.decimals(0),m.decimals(1)])
     };
     let b=[bump];
     let seeds=[Seed::from(b"vault-authority".as_slice()),Seed::from(market.address().as_array().as_slice()),Seed::from(b.as_slice())];
     if let Some((base_mint,quote_mint))=mints {
-        TransferChecked{from:taker_quote,mint:quote_mint,to:quote,authority:taker,amount:quote_in,decimals:decimals[1]}.invoke()?;
-        TransferChecked{from:base,mint:base_mint,to:taker_base,authority,amount:fill,decimals:decimals[0]}.invoke_signed(&[Signer::from(&seeds)])?;
+        if bid {
+            TransferChecked{from:taker_base,mint:base_mint,to:base,authority:taker,amount:fill,decimals:decimals[0]}.invoke()?;
+            TransferChecked{from:quote,mint:quote_mint,to:taker_quote,authority,amount:quote_in,decimals:decimals[1]}.invoke_signed(&[Signer::from(&seeds)])?;
+        } else {
+            TransferChecked{from:taker_quote,mint:quote_mint,to:quote,authority:taker,amount:quote_in,decimals:decimals[1]}.invoke()?;
+            TransferChecked{from:base,mint:base_mint,to:taker_base,authority,amount:fill,decimals:decimals[0]}.invoke_signed(&[Signer::from(&seeds)])?;
+        }
     } else {
         // Classic SPL only: immutable mint decimals verified by signed
         // init; exact source/destination mint and owner checks above.
         // No Token-2022, unchecked casts or supplied authority bumps.
         #[cfg(feature = "cu-hot-compact-cpi")]
         {
-            Transfer{from:taker_quote,to:quote,authority:taker,amount:quote_in}.invoke()?;
-            Transfer{from:base,to:taker_base,authority,amount:fill}.invoke_signed(&[Signer::from(&seeds)])?;
+            if bid {
+                Transfer{from:taker_base,to:base,authority:taker,amount:fill}.invoke()?;
+                Transfer{from:quote,to:taker_quote,authority,amount:quote_in}.invoke_signed(&[Signer::from(&seeds)])?;
+            } else {
+                Transfer{from:taker_quote,to:quote,authority:taker,amount:quote_in}.invoke()?;
+                Transfer{from:base,to:taker_base,authority,amount:fill}.invoke_signed(&[Signer::from(&seeds)])?;
+            }
         }
         #[cfg(not(feature = "cu-hot-compact-cpi"))]
         return Err(ProgramError::InvalidInstructionData);
@@ -163,8 +179,8 @@ pub(super) fn execute(program_id: &Address, accounts: &[AccountView], data: &[u8
     match data.first() {
         Some(47) => return initialize(program_id,accounts,data),
         Some(12) => return claim(program_id,accounts,data),
-        Some(6|7) => return order(program_id,accounts,data),
-        Some(48) => return trade(program_id,accounts,data),
+        Some(6|7|8|9) => return order(program_id,accounts,data),
+        Some(48|49) => return trade(program_id,accounts,data),
         _ => {}
     }
     if data.len() != 20 || !matches!(data[0],13|14) || data[1] > 1 {
