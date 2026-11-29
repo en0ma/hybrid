@@ -116,7 +116,11 @@ jobs:
         with:
           pattern: m86-hot-multi-price-*-${{ github.run_id }}
           path: runtime-evidence
-      - run: node devnet-demo/src/m86-compare-hot-bid.mjs runtime-evidence "${{ github.run_id }}" "${{ github.sha }}" | tee m86-hot-multi-price-comparison.json
+      - name: Audit both multi-price receipts (fail closed)
+        run: |
+          set -euo pipefail
+          node devnet-demo/src/m86-compare-hot-multi-price.mjs runtime-evidence "${{ github.run_id }}" "${{ github.sha }}" | tee m86-hot-multi-price-comparison.json
+          test -s m86-hot-multi-price-comparison.json
       - uses: actions/upload-artifact@v4
         with:
           name: m86-hot-multi-price-comparison-${{ github.run_id }}
