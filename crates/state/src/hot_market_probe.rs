@@ -1129,6 +1129,19 @@ pub fn initialize_passive_market(data:&mut [u8],count:usize,keys:[[u8;32];6],bum
     put_u128(data,prefix,sqrt);
     Ok(())
 }
+/// Signed route quantities are hints, never authority for prices or payouts.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum HotMixedLeg{
+    Active{base:u64},
+    Passive{gross:u64},
+}
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct HotMixedResult{
+    pub input:u64,
+    pub output:u64,
+    pub floors:[u64;2],
+    pub epochs:Vec<u64>,
+}
 pub struct HotPassiveMarket<'a>{
     data:&'a mut [u8],
     count:usize,
@@ -1251,14 +1264,41 @@ impl<'a> HotPassiveMarket<'a>{
     /// integrated, reject any active order on the executable side rather
     /// than silently trade around it. Range crossings fail closed.
     pub fn swap_passive(&mut self,buy:bool,gross:u64,min_out:u64,vaults:[u64;2])->Result<(crate::passive_execution::PricedSegment,[u64;2]),StateError>{
-        use crate::passive_execution::{apply_priced_segment,Direction};
+        if self.active_edge(buy)?.0.is_some(){return Err(StateError::InvalidAsk);}
+        self.passive_segment(buy,gross,min_out,vaults)
+    }
+    /// Derive best executable active price and total quantity at or better
+    /// than the live passive spot from the owned book, not caller hints.
+    fn active_edge(&self,buy:bool)->Result<(Option<u128>,u64),StateError>{
+        let spot=hybrid_engine::spot_price_x64(self.sqrt_price()).map_err(|_|StateError::InvalidAsk)?;
         let mut scratch=self.scratch();
         let market=self.market();
-        // Borrow only the validated eager prefix to inspect active rows.
         let active_prefix=HEADER+self.count*(SEAT+2*MULTI_ORDER_SLOTS*ORDER);
         scratch[296]=4;scratch[304..312].fill(0);
         let active=HotMarket::load(&mut scratch[..active_prefix],&market)?;
-        if (0..self.count*MULTI_ORDER_SLOTS).any(|i|get_u64(active.data,active.order_offset(!buy,i)+32)!=0){return Err(StateError::InvalidAsk);}
+        let mut best:Option<u128>=None;
+        let mut eligible=0u64;
+        for i in 0..self.count*MULTI_ORDER_SLOTS{
+            let o=active.order_offset(!buy,i);
+            let qty=get_u64(active.data,o+32);
+            if qty==0{
+                if active.data[o..o+ORDER].iter().any(|b|*b!=0){return Err(StateError::Corrupt);}
+                continue;
+            }
+            let price=get_u128(active.data,o);
+            let row=AskEntry{price_x64:price,sqrt_price_x64:get_u128(active.data,o+16),base_qty:qty,sequence:get_u64(active.data,o+40)};
+            row.validate()?;
+            best=Some(match best{None=>price,Some(old)=>if buy{old.min(price)}else{old.max(price)}});
+            if (buy&&price<=spot)||(!buy&&price>=spot){
+                eligible=eligible.checked_add(qty).ok_or(StateError::Corrupt)?;
+            }
+        }
+        Ok((best,eligible))
+    }
+    /// Internal passive transition. Standalone and mixed callers enforce
+    /// the respective active-price guards before allowing it to commit.
+    fn passive_segment(&mut self,buy:bool,gross:u64,min_out:u64,vaults:[u64;2])->Result<(crate::passive_execution::PricedSegment,[u64;2]),StateError>{
+        use crate::passive_execution::{apply_priced_segment,Direction};
         let (mut book,indices)=self.decode_pool()?;
         let old=Self::floors(self.data)?;
         if (0..2).any(|a|vaults[a]<old[a]){return Err(StateError::Unauthorized);}
@@ -1284,6 +1324,64 @@ impl<'a> HotPassiveMarket<'a>{
         self.commit(next)?;
         Ok((result,floors))
     }
+    /// Bounded native mixed-route candidate. All legs are replayed against
+    /// current state on scratch; active legs may only consume prices at
+    /// or better than spot, passive legs may not bypass eligible active
+    /// depth or cross the next active price. Ties favor the active book.
+    /// A passive leg may land on the next active price; it may not trade
+    /// through it. Existing segment boundary restrictions still apply.
+    /// No state escapes until aggregate limits and both vault floors pass.
+    /// A future processor must execute only the aggregate SPL transfer and
+    /// authenticate the account graph, signer and token balances atomically.
+    pub fn execute_mixed(&mut self,buy:bool,legs:&[HotMixedLeg],max_input:u64,min_output:u64,vaults:[u64;2])->Result<HotMixedResult,StateError>{
+        if legs.len()<2||legs.len()>4||max_input==0||min_output==0
+            ||!legs.iter().any(|l|matches!(l,HotMixedLeg::Active{..}))
+            ||!legs.iter().any(|l|matches!(l,HotMixedLeg::Passive{..})){return Err(StateError::InvalidAsk);}
+        let input=usize::from(buy);
+        let output=1-input;
+        let old=Self::floors(self.data)?;
+        if (0..2).any(|a|vaults[a]<old[a]){return Err(StateError::Unauthorized);}
+        let market=self.market();
+        let mut next=self.data.to_vec();
+        let mut projected=vaults;
+        let (mut total_in,mut total_out)=(0u64,0u64);
+        let mut epochs=Vec::new();
+        {
+            let mut m=HotPassiveMarket::load(&mut next,&market)?;
+            for leg in legs{
+                let (best,eligible)=m.active_edge(buy)?;
+                let (spent,received,floors)=match *leg{
+                    HotMixedLeg::Active{base}=>{
+                        if base==0||base>eligible{return Err(StateError::InvalidAsk);}
+                        let (quote,f,ids)=m.execute_active(!buy,base,if buy{u64::MAX}else{1},projected)?;
+                        epochs.extend(ids);
+                        if buy{(quote,base,f)}else{(base,quote,f)}
+                    }
+                    HotMixedLeg::Passive{gross}=>{
+                        if gross==0||eligible!=0{return Err(StateError::InvalidAsk);}
+                        let (priced,f)=m.passive_segment(buy,gross,1,projected)?;
+                        let end=hybrid_engine::spot_price_x64(m.sqrt_price()).map_err(|_|StateError::InvalidAsk)?;
+                        if best.is_some_and(|p|if buy{end>p}else{end<p}){return Err(StateError::InvalidAsk);}
+                        (gross,priced.output,f)
+                    }
+                };
+                total_in=total_in.checked_add(spent).ok_or(StateError::Corrupt)?;
+                total_out=total_out.checked_add(received).ok_or(StateError::Corrupt)?;
+                if total_in>max_input{return Err(StateError::Unauthorized);}
+                projected[input]=projected[input].checked_add(spent).ok_or(StateError::Corrupt)?;
+                projected[output]=projected[output].checked_sub(received).ok_or(StateError::Unauthorized)?;
+                if (0..2).any(|a|projected[a]<floors[a]){return Err(StateError::Unauthorized);}
+            }
+        }
+        if total_out<min_output{return Err(StateError::Unauthorized);}
+        let floors=Self::floors(&next)?;
+        if floors[input]!=old[input].checked_add(total_in).ok_or(StateError::Corrupt)?
+            ||floors[output]!=old[output].checked_sub(total_out).ok_or(StateError::Corrupt)?
+            ||(0..2).any(|a|projected[a]<floors[a]){return Err(StateError::Corrupt);}
+        self.commit(next)?;
+        Ok(HotMixedResult{input:total_in,output:total_out,floors,epochs})
+    }
+
     /// Redeem current principal and attributed fees back to authenticated
     /// free custody; ordinary withdrawal is the only external payout path.
     pub fn redeem(&mut self,index:u16,generation:u64,owner:&[u8;32],vaults:[u64;2])->Result<[u64;2],StateError>{
@@ -1312,6 +1410,52 @@ impl<'a> HotPassiveMarket<'a>{
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn mixed_route_atomic_price_priority_both_directions(){
+        use hybrid_engine::range_position::RangePosition;
+        for buy in [true,false]{
+            let q=hybrid_engine::Q64;
+            let mut b=vec![0;hot_passive_bytes(2).unwrap()];
+            initialize_passive_market(&mut b,2,[[1;32],[2;32],[3;32],[4;32],[5;32],[6;32]],254,[6,6],q).unwrap();
+            let mut m=HotPassiveMarket::load(&mut b,&[1;32]).unwrap();
+            let mut v=[0u64;2];
+            for i in 0..2{
+                m.claim_seat(i,&[7+i as u8;32]).unwrap();
+                for a in 0..2{
+                    m.credit(a,i,1,&[7+i as u8;32],2000,v).unwrap();
+                    v[a as usize]+=2000;
+                }
+                m.open_range(i,1,&[7+i as u8;32],RangePosition{lower_sqrt_price_x64:q/2,upper_sqrt_price_x64:2*q,liquidity:1000},v).unwrap();
+            }
+            // One eligible at spot, another outside the passive leg's
+            // reachable price, which must remain untouched.
+            m.place(!buy,0,1,&[7;32],100,q,q).unwrap();
+            let (price,sqrt)=if buy{(4*q,2*q)}else{(q/4,q/2)};
+            m.place(!buy,1,1,&[8;32],100,price,sqrt).unwrap();
+            let active=HotMixedLeg::Active{base:100};
+            let passive=HotMixedLeg::Passive{gross:101};
+            let before=m.data.to_vec();
+            assert!(m.execute_mixed(buy,&[passive,active],1000,1,v).is_err());
+            assert!(m.execute_mixed(buy,&[HotMixedLeg::Active{base:101},passive],1000,1,v).is_err());
+            assert!(m.execute_mixed(buy,&[active,passive],1000,u64::MAX,v).is_err());
+            assert!(m.execute_mixed(buy,&[active,passive],100,1,v).is_err());
+            assert_eq!(m.data,&before[..]);
+            let result=m.execute_mixed(buy,&[active,passive],202,1,v).unwrap();
+            assert_eq!(result.epochs,vec![1]);
+            assert_eq!(result.input,if buy{202}else{201});
+            assert_eq!(result.output,if buy{194}else{194});
+            let input=usize::from(buy);
+            let output=1-input;
+            v[input]+=result.input;v[output]-=result.output;
+            assert_eq!(v,result.floors);
+            assert_eq!(m.active_edge(buy).unwrap(),(Some(price),0));
+            let (asset,payout,floors)=m.claim(1,0,1,&[7;32],v).unwrap();
+            assert_eq!(asset as usize,input);
+            assert_eq!(payout,if buy{100}else{99});
+            v[input]-=payout;assert_eq!(v,floors);
+        }
+    }
+
     #[test]
     fn integrated_passive_ranges_and_lazy_liabilities_share_vaults(){
         use hybrid_engine::range_position::RangePosition;
