@@ -1110,17 +1110,25 @@ impl<'a> HotLazyMarket<'a>{
         let before=[Self::checked_floor(self.data,0)?,Self::checked_floor(self.data,1)?];
         let mut projected=vaults;
         projected[asset]=projected[asset].checked_sub(payout).ok_or(StateError::Unauthorized)?;
-        let mut next=self.data.to_vec();
-        for (off,n) in [(192+asset*8,payout),(272+side*8,spent),(self.pending_offset(i,side),spent)]{
-            let value=get_u64(&next,off).checked_sub(n).ok_or(StateError::Corrupt)?;
-            put_u64(&mut next,off,value);
-        }
-        put_u64(&mut next,e+48,bits|(1u64<<i));
-        let floors=[Self::checked_floor(&next,0)?,Self::checked_floor(&next,1)?];
+        // Full journal reconciliation above establishes that this exact
+        // unclaimed row contributes once to these three distinct counters.
+        // Compute every fallible operation before mutation. Clearing that
+        // contribution and setting its claim bit preserves reconciliation;
+        // all other journal bytes, custody, fees and passive liabilities
+        // stay unchanged. No full-account copy or second journal scan.
+        let credit_off=192+asset*8;
+        let debit_off=272+side*8;
+        let pending_off=self.pending_offset(i,side);
+        let credit_after=get_u64(self.data,credit_off).checked_sub(payout).ok_or(StateError::Corrupt)?;
+        let debit_after=get_u64(self.data,debit_off).checked_sub(spent).ok_or(StateError::Corrupt)?;
+        let pending_after=get_u64(self.data,pending_off).checked_sub(spent).ok_or(StateError::Corrupt)?;
+        let mut floors=before;
+        floors[asset]=floors[asset].checked_sub(payout).ok_or(StateError::Corrupt)?;
         if (0..2).any(|a|vaults[a]<before[a]||projected[a]<floors[a]){return Err(StateError::Unauthorized);}
-        let market:[u8;32]=self.data[16..48].try_into().map_err(|_|StateError::Corrupt)?;
-        HotLazyMarket::load(&mut next,&market)?;
-        self.data.copy_from_slice(&next);
+        put_u64(self.data,credit_off,credit_after);
+        put_u64(self.data,debit_off,debit_after);
+        put_u64(self.data,pending_off,pending_after);
+        put_u64(self.data,e+48,bits|(1u64<<i));
         Ok((asset as u8,payout,floors))
     }
 }
@@ -1545,6 +1553,16 @@ mod tests {
         }
         assert_eq!(m.execute(false,150,1717,[200,500]).unwrap(),(1717,[50,2217],vec![1,2]));
         assert_eq!(m.execute(true,150,450,[50,2217]).unwrap(),(450,[200,1767],vec![3,4]));
+        // A corrupted global or per-seat reserve must reject before
+        // touching the bitmap or any other field.
+        for off in [192,200,272,280,m.pending_offset(0,0),m.pending_offset(1,1)]{
+            let old=get_u64(m.data,off);
+            put_u64(m.data,off,old.checked_add(1).unwrap());
+            let corrupt=m.data.to_vec();
+            assert!(m.claim(1,0,1,&[7;32],[200,1767]).is_err());
+            assert_eq!(m.data,&corrupt[..]);
+            put_u64(m.data,off,old);
+        }
         let before=m.data.to_vec();
         assert!(m.execute(false,1,100,[200,1767]).is_err()); // all slots occupied
         assert!(m.debit(1,0,1,&[7;32],1,[200,1767]).is_err()); // reserved proceeds
@@ -1557,7 +1575,22 @@ mod tests {
         let mut v=[200u64,1767];
         for (id,i,asset,payout) in [(4,0,0,50),(2,0,1,800),(3,1,0,49),(1,1,1,450),(3,0,0,50),(1,0,1,450)]{
             let owner=[7+i as u8;32];
+            // Independent byte oracle: only the three exact reserve
+            // counters and the claimed bitmap may differ.
+            let e=(0..HOT_LAZY_EPOCHS).map(|s|m.epoch(s)).find(|e|get_u64(m.data,*e)==id).unwrap();
+            let r=m.row(e,usize::from(i));
+            let side=usize::from(m.data[e+8]);
+            let spent=get_u64(m.data,r+56);
+            let mut expected=m.data.to_vec();
+            for (off,n) in [(192+usize::from(asset)*8,payout),(272+side*8,spent),(m.pending_offset(usize::from(i),side),spent)]{
+                let after=get_u64(&expected,off)-n;
+                put_u64(&mut expected,off,after);
+            }
+            let bits=get_u64(&expected,e+48)|(1u64<<i);
+            put_u64(&mut expected,e+48,bits);
             let (a,p,f)=m.claim(id,i,1,&owner,v).unwrap();
+            assert_eq!(m.data,&expected[..]);
+            m.validate_journal().unwrap();
             assert_eq!((a,p),(asset,payout));
             v[a as usize]-=p;
             assert_eq!(v,f);
