@@ -15,6 +15,7 @@ cu-profile = []
 # Research only: not part of production/default builds.
 cu-cached-pda = []
 cu-inplace-book = []
+cu-classic-cpi = []
 
 [dependencies]
 hybrid-engine.workspace = true

@@ -282,3 +282,29 @@ mixed fill patterns plus overfill and poisoned tails; exact-head isolated
 fourth build measures same-key economic/byte evidence. No local build;
 hostile real-SPL rollback and broader feature compatibility are still
 required before promotion. No actual CU saving claimed yet.
+
+## Staged classic SPL CPI comparison
+
+Active a0ed602 core/SBF and empirical evidence passed; exact-head Codex
+clean. Specific P1 rollback coverage thread resolved with test/job
+evidence; rerun failed PR gate jobs 46202517495. No release acceptance.
+
+Book experiment run 46205386682 still building. Stage this separate
+child branch so it is not interrupted. Research-only cu-classic-cpi
+selects existing classic SPL Transfer for opcode 14 and 48 only when
+both token accounts are exact 165-byte classic initialized,
+non-native, nondelegated, no-close-authority accounts, same supplied
+authenticated mint; source authority matches; exact classic initialized
+82-byte mint, matching decimals and valid option tags; no self-transfer,
+zero amount, or unsupported token program. All other inputs retain
+original TransferChecked. Keep all existing custody identity,
+destination, signer, arithmetic, reserve and aggregate checks, account
+roster and amounts. No ABI change. Native eligibility tests and a
+fifth same-key isolated build compare exact receipt/economics and
+report execute/payout/settlement CU deltas independently. The extra
+eligibility checks may outweigh CPI savings; retain negative results.
+Surfpool reports 105 nested SPL CU; real Agave SBF classic token
+CPI comparison and malformed/frozen/native/delegate/authority rollback
+tests are necessary before any promotion. This is not a Pinocchio
+migration, no production or default build changes. No compilation
+or measurement yet; promote for CI only after book experiment completes.

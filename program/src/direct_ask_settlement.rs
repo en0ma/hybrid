@@ -4,6 +4,10 @@
 //! ordinary signed withdrawal path still pays the maker's external wallet.
 //! Existing pending epochs, reserve balances and fee policy remain intact.
 use super::*;
+#[cfg(feature = "cu-classic-cpi")]
+use super::research_classic_transfer::transfer as settlement_transfer;
+#[cfg(not(feature = "cu-classic-cpi"))]
+use super::transfer_checked as settlement_transfer;
 
 const FIXED: usize = 13;
 const MAX_MAKERS: usize = 16;
@@ -234,7 +238,7 @@ pub(super) fn execute(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]
 
     // Every check above precedes the two token CPIs. A failure in either
     // CPI or any subsequent store rolls back the whole instruction.
-    transfer_checked(
+    settlement_transfer(
         taker_quote,
         quote_mint,
         quote_vault,
@@ -245,7 +249,7 @@ pub(super) fn execute(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]
     )?;
     cu_marker("M86CU direct incoming_spl");
     let seeds: &[&[u8]] = &[b"vault-authority", market_account.key.as_ref(), &bump];
-    transfer_checked(
+    settlement_transfer(
         base_vault,
         base_mint,
         taker_base,

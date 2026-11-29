@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [control, profile, cached-pda, inplace-book]
+        mode: [control, profile, cached-pda, inplace-book, classic-cpi]
     env:
       M86_PROFILE_ONLY: ${{ matrix.mode == 'profile' && '1' || '0' }}
       M86_DIRECT_DIAGNOSTIC: "1"
@@ -69,6 +69,7 @@ jobs:
             profile) features=(-- --features cu-profile) ;;
             cached-pda) features=(-- --features cu-cached-pda) ;;
             inplace-book) features=(-- --features cu-inplace-book) ;;
+            classic-cpi) features=(-- --features cu-classic-cpi) ;;
             control) features=() ;;
             *) exit 1 ;;
           esac
@@ -83,6 +84,9 @@ jobs:
       - name: Test in-place book reference equivalence
         if: matrix.mode == 'inplace-book'
         run: cargo test -p hybrid-state direct_ask_book
+      - name: Test classic CPI eligibility
+        if: matrix.mode == 'classic-cpi'
+        run: cargo test -p hybrid-program --features cu-classic-cpi research_classic_transfer
       - name: Start disposable offline Surfpool
         working-directory: devnet-demo
         run: |

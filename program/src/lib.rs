@@ -54,6 +54,8 @@ fn cu_marker(_label: &str) {
 }
 
 mod direct_ask_settlement;
+#[cfg(feature = "cu-classic-cpi")]
+mod research_classic_transfer;
 #[cfg(feature = "cu-cached-pda")]
 mod withdraw_cached_pda;
 mod frozen_claim_payout;
@@ -1910,7 +1912,11 @@ fn process_withdraw(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) 
     cu_marker("M86CU withdraw arithmetic");
     let bump = [authority_bump];
     let seeds: &[&[u8]] = &[b"vault-authority", market.key.as_ref(), &bump];
-    transfer_checked(
+    #[cfg(feature = "cu-classic-cpi")]
+    use research_classic_transfer::transfer as withdrawal_transfer;
+    #[cfg(not(feature = "cu-classic-cpi"))]
+    use transfer_checked as withdrawal_transfer;
+    withdrawal_transfer(
         vault,
         mint,
         destination,
