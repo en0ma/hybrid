@@ -577,3 +577,19 @@ push. BID signed funded trade evidence is still required (native
 test alone is not on-chain proof). Multi-price, multiple orders,
 lazy claims, passive/mixed execution, migration and distribution
 remain. No production change or budget increase.
+
+## Funded two-sided BID feature regression
+8fa963f ASK and withdrawal regressions still in progress at staging.
+Separate branch research/m86-hot-bid-funded adds signed two-seat
+market, actual quote/base deposits, noncrossing ASK alongside BID,
+150-atom partial BID fill, cancel maker 0 remainder, finish 100 atoms,
+cancel ASK, two base payouts and quote refund. Exact ledger bytes
+and vault coverage after each stage; final 2 base fees, 0 quote;
+external maker net 50/198 base and -50/-200 quote; taker -250/+250.
+Seven finalized negatives: crossed ASK, locked quote, min quote,
+swapped vaults, wrong mint, outgoing frozen CPI after incoming,
+stale cancel. Full observed state rollback including wallet bytes.
+Checked/compact builds compared with same deterministic keys and
+explicit packet differences; no Manifest BID claim, no production
+activation. Source wallet/mint seeding remains offline. Native and
+funded evidence pending; multi-price and lazy/passive integration next.
