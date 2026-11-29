@@ -26,6 +26,7 @@ cu-hot-ask-fast = ["cu-hot-market-probe", "hybrid-state/hot-ask-prefix-fast"]
 cu-hot-compact-cpi = ["cu-hot-ask-fast"]
 cu-hot-lazy = ["cu-hot-ask-fast"]
 cu-hot-passive = ["cu-hot-lazy"]
+cu-hot-mixed = ["cu-hot-passive"]
 
 [dependencies]
 hybrid-engine.workspace = true

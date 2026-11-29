@@ -281,15 +281,19 @@ fn passive_trade(program_id:&Address,accounts:&[AccountView],data:&[u8])->Progra
         [m,t,b,q,tb,tq,a,p] => (m,t,b,q,tb,tq,None,a,p),
         _ => return Err(ProgramError::NotEnoughAccountKeys),
     };
-    if data.len()!=17{return Err(ProgramError::InvalidInstructionData);}
+    let mixed=cfg!(feature="cu-hot-mixed")&&matches!(data.first(),Some(57|58));
+    if mixed{
+        if data.len()<18||!(2..=4).contains(&data[1])||data.len()!=18+9*usize::from(data[1]){return Err(ProgramError::InvalidInstructionData);}
+    }else if data.len()!=17{return Err(ProgramError::InvalidInstructionData);}
     if !taker.is_signer(){return Err(ProgramError::MissingRequiredSignature);}
     if !market.owned_by(program_id)||token.address()!=&pinocchio_token::ID
         || !market.is_writable() || accounts[2..6].iter().any(|a|!a.is_writable())
         || accounts.iter().enumerate().any(|(i,a)|accounts[i+1..].iter().any(|b|a.address()==b.address()))
     {return Err(ProgramError::InvalidAccountData);}
-    let bid=data[0]==56;
-    let fill=u64::from_le_bytes(data[1..9].try_into().unwrap());
-    let limit=u64::from_le_bytes(data[9..17].try_into().unwrap());
+    let bid=matches!(data[0],56|58);
+    let offset=if mixed{2}else{1};
+    let fill=u64::from_le_bytes(data[offset..offset+8].try_into().unwrap());
+    let limit=u64::from_le_bytes(data[offset+8..offset+16].try_into().unwrap());
     let (fill,quote_in,floors,bump,decimals)={
         let mut bytes=market.try_borrow_mut()?;
         let mut m=load_passive(&mut bytes,market.address())?;
@@ -306,8 +310,26 @@ fn passive_trade(program_id:&Address,accounts:&[AccountView],data:&[u8])->Progra
                 return Err(ProgramError::InvalidAccountData);
             }
         }
-        let (priced,f)=m.swap_passive(!bid,fill,limit,balances).map_err(map_state)?;
-        let (base_amount,quote_amount)=if bid{(fill,priced.output)}else{(priced.output,fill)};
+        #[cfg(feature="cu-hot-mixed")]
+        let (input,output,f)=if mixed{
+            use hybrid_state::hot_market_probe::HotMixedLeg;
+            let mut legs=[HotMixedLeg::Active{base:0};4];
+            for (i,leg) in data[18..].chunks_exact(9).enumerate(){
+                let n=u64::from_le_bytes(leg[1..9].try_into().unwrap());
+                legs[i]=match leg[0]{0=>HotMixedLeg::Active{base:n},1=>HotMixedLeg::Passive{gross:n},_=>return Err(ProgramError::InvalidInstructionData)};
+            }
+            let result=m.execute_mixed(!bid,&legs[..usize::from(data[1])],fill,limit,balances).map_err(map_state)?;
+            (result.input,result.output,result.floors)
+        }else{
+            let (priced,f)=m.swap_passive(!bid,fill,limit,balances).map_err(map_state)?;
+            (fill,priced.output,f)
+        };
+        #[cfg(not(feature="cu-hot-mixed"))]
+        let (input,output,f)={
+            let (priced,f)=m.swap_passive(!bid,fill,limit,balances).map_err(map_state)?;
+            (fill,priced.output,f)
+        };
+        let (base_amount,quote_amount)=if bid{(input,output)}else{(output,input)};
         (base_amount,quote_amount,f,m.authority_bump(),[m.decimals(0),m.decimals(1)])
     };
     let b=[bump];
@@ -525,6 +547,8 @@ pub(super) fn execute(program_id: &Address, accounts: &[AccountView], data: &[u8
         Some(53|54) => return range_lifecycle(program_id,accounts,data),
         #[cfg(feature = "cu-hot-passive")]
         Some(55|56) => return passive_trade(program_id,accounts,data),
+        #[cfg(feature = "cu-hot-mixed")]
+        Some(57|58) => return passive_trade(program_id,accounts,data),
         _ => {}
     }
     #[cfg(feature = "cu-hot-lazy")]
