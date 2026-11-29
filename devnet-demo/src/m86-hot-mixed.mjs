@@ -69,7 +69,7 @@ async function send(result,stage,market,program,instructions,payer,others=[],sim
  result.pendingAttempt={stage,signature,slot:await rpc.getSlot("confirmed"),status:"prepared"};
  await checkpoint();
  const sim=await rpc.simulateTransaction(tx,{sigVerify:true,replaceRecentBlockhash:false,commitment:"confirmed"});
- fail(sim.value.err===null,"Simulation failed "+stage+" "+JSON.stringify(sim.value.err));
+ fail(sim.value.err===null,"Simulation failed "+stage+" "+JSON.stringify({err:sim.value.err,logs:sim.value.logs,units:sim.value.unitsConsumed}));
  result.pendingAttempt.status="submission-attempted";
  await checkpoint();
  const {receipt,attempts,acknowledgementLost}=await submitAndReconcileOnce({
@@ -196,7 +196,7 @@ async function main(){
   const message=new TransactionMessage({payerKey:payer.publicKey,recentBlockhash:blockhash,instructions:[ComputeBudgetProgram.setComputeUnitLimit({units:400000}),instruction]}).compileToV0Message();
   const tx=new VersionedTransaction(message);tx.sign([payer]);const wire=Buffer.from(tx.serialize()),signature=bs58.encode(tx.signatures[0]);
   const sim=await rpc.simulateTransaction(tx,{sigVerify:true,replaceRecentBlockhash:false,commitment:"confirmed"});
-  fail(JSON.stringify(sim.value.err)===JSON.stringify(error),"Wrong rejection "+name+": "+JSON.stringify(sim.value.err));
+  fail(JSON.stringify(sim.value.err)===JSON.stringify(error),"Wrong rejection "+name+": "+JSON.stringify({err:sim.value.err,logs:sim.value.logs,units:sim.value.unitsConsumed}));
   const {receipt}=await submitAndReconcileOnce({signature,sendOnce:()=>rpc.sendRawTransaction(wire,{maxRetries:0,skipPreflight:true}),reconcile:sig=>waitForFinalized(rpc,sig,{expectedError:error})});
   const proof=auditExecutedReceipt(receipt,{signature,wire,programId:H,market:mk,bs58,expectedError:error});
   fail(JSON.stringify(before)===JSON.stringify(await snapshot()),"Failed instruction mutated state "+name);

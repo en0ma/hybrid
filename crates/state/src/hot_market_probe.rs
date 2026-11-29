@@ -899,13 +899,24 @@ pub fn initialize_lazy_market(data:&mut [u8],count:usize,keys:[[u8;32];6],bump:u
 }
 impl<'a> HotLazyMarket<'a>{
     pub fn load(data:&'a mut [u8],market:&[u8;32])->Result<Self,StateError>{
-        if data.len()<HEADER||data[296]!=5||data[297..304]!=[0;7]||data[312..320]!=[0;8]||get_u64(data,304)==0{return Err(StateError::Corrupt);}
+        Self::load_layout(data,market,5)
+    }
+    // Read-only validation of the same eager header invariants on its
+    // canonical extended prefix. Do not allocate a converted copy just to
+    // check the header. Layout 6 is accepted only by the private parent
+    // loader, which also checks the passive suffix and its liabilities.
+    fn load_layout(data:&'a mut [u8],market:&[u8;32],layout:u8)->Result<Self,StateError>{
+        if data.len()<HEADER||data[296]!=layout||data[..8]!=MAGIC||data[8]!=2
+            ||data[14..16]!=[0;2]||data[16..48]!=*market
+            ||data[297..304]!=[0;7]||data[312..320]!=[0;8]||get_u64(data,304)==0||get_u64(data,288)==0
+            ||data[48..80]==data[80..112]||data[112..144]==data[144..176]
+            ||[48,80,112,144,224].iter().any(|i|data[*i..*i+32]==[0;32]){
+            return Err(StateError::Corrupt);
+        }
         let count=usize::from(get_u16(data,12));
         if data.len()!=hot_lazy_bytes(count)?{return Err(StateError::Corrupt);}
         let prefix=HEADER+count*(SEAT+2*MULTI_ORDER_SLOTS*ORDER);
         let state=Self{data,count,prefix};
-        let mut scratch=state.scratch();
-        HotMarket::load(&mut scratch,market)?;
         state.validate_journal()?;
         Ok(state)
     }
@@ -929,8 +940,8 @@ impl<'a> HotLazyMarket<'a>{
     fn validate_journal(&self)->Result<(),StateError>{
         let mut credits=[0u64;2];
         let mut debits=[0u64;2];
-        let mut pending=vec![[0u64;2];self.count];
-        let mut ids=Vec::new();
+        let mut pending=[[0u64;2];MULTI_ORDER_MAX_SEATS];
+        let mut ids=[0u64;HOT_LAZY_EPOCHS];
         for slot in 0..HOT_LAZY_EPOCHS{
             let e=self.epoch(slot);
             let id=get_u64(self.data,e);
@@ -943,7 +954,7 @@ impl<'a> HotLazyMarket<'a>{
             let bits=get_u64(self.data,e+48);
             if id>=get_u64(self.data,304)||ids.contains(&id)||side>1||self.data[e+9..e+16]!=[0;7]
                 ||self.data[e+56..e+64]!=[0;8]||bits>>self.count!=0{return Err(StateError::Corrupt);}
-            ids.push(id);
+            ids[slot]=id;
             let mut roster=0u64;
             for i in 0..self.count{
                 let r=self.row(e,i);
@@ -1153,9 +1164,8 @@ impl<'a> HotPassiveMarket<'a>{
         let count=usize::from(get_u16(data,12));
         if data.len()!=hot_passive_bytes(count)?{return Err(StateError::Corrupt);}
         let prefix=hot_lazy_bytes(count)?;
+        HotLazyMarket::load_layout(&mut data[..prefix],market,6)?;
         let m=Self{data,count,prefix};
-        let mut b=m.scratch();
-        HotLazyMarket::load(&mut b,market)?;
         m.decode_pool()?;
         Ok(m)
     }
@@ -1219,9 +1229,14 @@ impl<'a> HotPassiveMarket<'a>{
         self.decode_pool()?;
         let mut scratch=self.scratch();
         let result=f(&mut HotLazyMarket::load(&mut scratch,&self.market())?)?;
-        let mut next=self.data.to_vec();
-        next[..self.prefix].copy_from_slice(&scratch);next[296]=6;
-        self.commit(next)?;
+        // The private set of ordinary transitions cannot change the LP
+        // suffix. Revalidate journal and header, and require identical LP
+        // liabilities before copying only the changed prefix. The unchanged
+        // range rows were already verified above.
+        HotLazyMarket::load(&mut scratch,&self.market())?;
+        if scratch[256..272]!=self.data[256..272]{return Err(StateError::Corrupt);}
+        scratch[296]=6;
+        self.data[..self.prefix].copy_from_slice(&scratch);
         Ok(result)
     }
     pub fn claim_seat(&mut self,index:u16,owner:&[u8;32])->Result<(),StateError>{self.ordinary(|m|m.claim_seat(index,owner))}
@@ -1271,22 +1286,21 @@ impl<'a> HotPassiveMarket<'a>{
     /// than the live passive spot from the owned book, not caller hints.
     fn active_edge(&self,buy:bool)->Result<(Option<u128>,u64),StateError>{
         let spot=hybrid_engine::spot_price_x64(self.sqrt_price()).map_err(|_|StateError::InvalidAsk)?;
-        let mut scratch=self.scratch();
-        let market=self.market();
-        let active_prefix=HEADER+self.count*(SEAT+2*MULTI_ORDER_SLOTS*ORDER);
-        scratch[296]=4;scratch[304..312].fill(0);
-        let active=HotMarket::load(&mut scratch[..active_prefix],&market)?;
+        // Layout 6 has the same immutable active row offsets as layout 4.
+        // The enclosing loader already authenticated the header and size.
+        let rows=self.count*MULTI_ORDER_SLOTS;
+        let start=HEADER+self.count*SEAT+if buy{0}else{rows*ORDER};
         let mut best:Option<u128>=None;
         let mut eligible=0u64;
-        for i in 0..self.count*MULTI_ORDER_SLOTS{
-            let o=active.order_offset(!buy,i);
-            let qty=get_u64(active.data,o+32);
+        for i in 0..rows{
+            let o=start+i*ORDER;
+            let qty=get_u64(self.data,o+32);
             if qty==0{
-                if active.data[o..o+ORDER].iter().any(|b|*b!=0){return Err(StateError::Corrupt);}
+                if self.data[o..o+ORDER].iter().any(|b|*b!=0){return Err(StateError::Corrupt);}
                 continue;
             }
-            let price=get_u128(active.data,o);
-            let row=AskEntry{price_x64:price,sqrt_price_x64:get_u128(active.data,o+16),base_qty:qty,sequence:get_u64(active.data,o+40)};
+            let price=get_u128(self.data,o);
+            let row=AskEntry{price_x64:price,sqrt_price_x64:get_u128(self.data,o+16),base_qty:qty,sequence:get_u64(self.data,o+40)};
             row.validate()?;
             best=Some(match best{None=>price,Some(old)=>if buy{old.min(price)}else{old.max(price)}});
             if (buy&&price<=spot)||(!buy&&price>=spot){
