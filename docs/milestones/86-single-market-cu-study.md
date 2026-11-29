@@ -334,3 +334,33 @@ combined must be measured on its own, with complete identical receipt
 and state checks. Native/SBF execution not performed locally; require
 candidate feature-specific hostile real-SPL and pending-epoch tests
 before promotion. No ABI change or removal of any existing features.
+
+## Classic CPI result and runtime/optimization-level probe
+
+Run 46207727188 comparison job 141176940751 passed; classic
+Transfer plus eligibility increases settlement from 79,319 to 79,817
+CU (+498); execute +332 and payout +166. Retain TransferChecked.
+Combined candidate 35d7cda promoted to research/m86-cu-profile.
+Separate branch research/m86-pinocchio-probe starts a scoped runtime
+experiment without changing the active PR or interrupting its
+combined run. Pinned Manifest uses Pinocchio 0.10.2 and token 0.5.0
+and default speed-oriented release opt level; Hybrid uses "z"
+globally and for key packages. New optional research-only alternate
+entrypoint implements ONLY unguarded legacy opcode 14 (reject all
+other opcodes and guarded configurations). Same canonical PDA searches,
+state codecs, checked debit, checked SPL CPI, full ledger encoding.
+Pinocchio AccountView and safe checked CPI, no local unsafe cast.
+This is NOT a full program, never deploy or use as competitive lifecycle.
+Independent same-key seeded bank compares existing uninstrumented full
+ELF, narrow Pinocchio ELF and existing full ELF compiled with only
+opt-level "z" -> 3 (explicit build-time config diff; no budget change).
+Both quote/base signed payouts, overdraw, substituted maker, missing
+signature and frozen destination failures, complete per-transaction
+account bytes, exact receipt fees/packet sizes and CU. Record actual
+ELF sizes/hashes, config/lock hashes and toolchain. Scope is the runtime
+and processor microbenchmark, not pure isolated entrypoint cost
+because the narrow dispatcher differs and checks some stricter
+fixture conditions. No release comparison or promotion; no local Rust
+build. Optional dependency resolution and API compatibility require CI.
+If successful next port full aggregate guard and add feature-complete
+Pinocchio architecture before funded lifecycle comparison.

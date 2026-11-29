@@ -17,11 +17,15 @@ cu-cached-pda = []
 cu-inplace-book = []
 cu-classic-cpi = []
 cu-inplace-withdraw = []
+# Isolated research ELF: supports only legacy opcode 14. Never deploy.
+cu-pinocchio-probe = ["dep:pinocchio", "dep:pinocchio-token"]
 
 [dependencies]
 hybrid-engine.workspace = true
 hybrid-state.workspace = true
 solana-program.workspace = true
+pinocchio = { version = "=0.10.2", features = ["cpi"], optional = true }
+pinocchio-token = { version = "=0.5.0", optional = true }
 
 [dev-dependencies]
 spl-token = { version = "=9.0.0", features = ["no-entrypoint"] }

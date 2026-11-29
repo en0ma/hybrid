@@ -14,8 +14,19 @@ use solana_program::{
 
 declare_id!("US517G5965aydkZ46HS38QLi7UQiSojurfbQfKCELFx");
 
-#[cfg(not(feature = "no-entrypoint"))]
+#[cfg(all(not(feature = "no-entrypoint"), not(feature = "cu-pinocchio-probe")))]
 solana_program::entrypoint!(process_instruction);
+
+// Research-only ELF: never used for full lifecycle or production.
+// Default binary and all existing features keep their original dispatch.
+#[cfg(all(not(feature = "no-entrypoint"), feature = "cu-pinocchio-probe"))]
+use research_pinocchio_withdraw::execute as process_pinocchio_probe;
+#[cfg(all(not(feature = "no-entrypoint"), feature = "cu-pinocchio-probe"))]
+pinocchio::program_entrypoint!(process_pinocchio_probe, 32);
+#[cfg(all(not(feature = "no-entrypoint"), feature = "cu-pinocchio-probe"))]
+pinocchio::default_allocator!();
+#[cfg(feature = "cu-pinocchio-probe")]
+mod research_pinocchio_withdraw;
 
 #[cfg(not(target_os = "solana"))]
 pub mod client;

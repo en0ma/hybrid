@@ -1,0 +1,110 @@
+// Research-only, same-key legacy withdrawal fixture. The alternate ELF
+// intentionally does not implement the full protocol. Never use public RPC.
+import * as web3 from "@solana/web3.js";
+import bs58 from "bs58";
+import {readFile,writeFile} from "node:fs/promises";
+import {createHash} from "node:crypto";
+import {execFileSync} from "node:child_process";
+import {marketBytes,classicMintBytes,classicTokenBytes,surfpoolAccountPayload} from "./provision-surfpool.js";
+import {programChunks} from "./deploy-surfpool.js";
+import {PROGRAM_ID,TOKEN_PROGRAM_ID} from "./abi.js";
+import {fixtureKeyFactory} from "./m86-fixture.mjs";
+import {auditExecutedReceipt,waitForFinalized,submitAndReconcileOnce} from "./m84-metrics.mjs";
+const {PublicKey,Keypair,Connection,SystemProgram,ComputeBudgetProgram,TransactionMessage,VersionedTransaction}=web3;
+const H=new PublicKey(PROGRAM_ID),T=new PublicKey(TOKEN_PROGRAM_ID),SYS=SystemProgram.programId;
+const fail=(ok,msg)=>{if(!ok)throw Error(msg);};
+const hash=b=>createHash("sha256").update(b).digest("hex");
+const pk=k=>k.toBase58(), meta=(pubkey,isWritable=false,isSigner=false)=>({pubkey,isWritable,isSigner});
+const mode=process.env.M86_RUNTIME_MODE;
+fail(["control","pinocchio","speed"].includes(mode),"Unknown research mode");
+const endpoint=new URL(process.env.SOLANA_RPC_URL||"http://127.0.0.1:8899");
+fail(endpoint.protocol==="http:"&&endpoint.hostname==="127.0.0.1"&&endpoint.port&&endpoint.pathname==="/"&&
+ !endpoint.username&&!endpoint.password&&!endpoint.search&&!endpoint.hash&&process.env.M84_OFFLINE_FIXTURE==="1","Explicit offline fixture required");
+const rev=execFileSync("git",["-C","..","rev-parse","HEAD"],{encoding:"utf8"}).trim();
+fail(rev===process.env.HYBRID_BENCHMARK_COMMIT,"Wrong source head");
+const rpc=new Connection(endpoint.href,{commitment:"confirmed",disableRetryOnRateLimit:true,
+ fetch:(input,init)=>fetch(input,{...init,signal:AbortSignal.timeout(10000),redirect:"error"})});
+async function cheat(method,params){
+ const r=await fetch(endpoint.href,{method:"POST",signal:AbortSignal.timeout(10000),redirect:"error",headers:{"content-type":"application/json"},
+ body:JSON.stringify({jsonrpc:"2.0",id:1,method,params})});
+ const v=await r.json();fail(r.ok&&!v.error,"Offline cheat failed "+method);return v.result;
+}
+async function seed(address,owner,data){
+ fail(!(await rpc.getAccountInfo(address,"confirmed")),"Fixture address already exists");
+ const rent=await rpc.getMinimumBalanceForRentExemption(data.length);
+ await cheat("surfnet_setAccount",[pk(address),surfpoolAccountPayload({owner:pk(owner),data},rent)]);
+ const a=await rpc.getAccountInfo(address,"confirmed");
+ fail(a?.owner.equals(owner)&&a.data.equals(data)&&a.lamports===rent,"Seed readback mismatch");
+}
+const elf=await readFile(process.env.HYBRID_SBF_PATH);
+fail(!(await rpc.getAccountInfo(H,"confirmed"))?.executable,"Require fresh bank");
+for(const chunk of programChunks(elf))await cheat("surfnet_writeProgram",[pk(H),chunk.data,chunk.offset]);
+fail((await rpc.getAccountInfo(H,"confirmed"))?.executable&&(await rpc.getAccountInfo(T,"confirmed"))?.executable,"Program unavailable");
+const key=fixtureKeyFactory(Keypair,{selection:1,trial:0,offline:true});
+const payer=key(),maker=key(),other=key(),market=key().publicKey,baseMint=key().publicKey,quoteMint=key().publicKey,
+ baseVault=key().publicKey,quoteVault=key().publicKey,baseDest=key().publicKey,quoteDest=key().publicKey,frozenDest=key().publicKey;
+const derive=(name,...rest)=>PublicKey.findProgramAddressSync([Buffer.from(name),market.toBuffer(),...rest],H);
+const [custody,cb]=derive("custody"),[balance,bb]=derive("maker-balance",maker.publicKey.toBuffer()),[authority]=derive("vault-authority");
+const header=marketBytes(key().publicKey,key().publicKey);header.writeUInt16LE(1,10);
+const c=Buffer.alloc(192);c.write("HYBCUST1");c[8]=1;c[9]=cb;c[10]=6;c[11]=6;
+[market,baseMint,quoteMint,baseVault,quoteVault].forEach((k,i)=>k.toBuffer().copy(c,16+i*32));
+c.writeBigUInt64LE(20n,176);c.writeBigUInt64LE(100n,184);
+const b=Buffer.alloc(112);b.write("HYBBAL01");b[8]=1;b[9]=bb;market.toBuffer().copy(b,16);maker.publicKey.toBuffer().copy(b,48);
+b.writeBigUInt64LE(20n,80);b.writeBigUInt64LE(100n,96);
+for(const a of [payer,maker,other]){
+ const sig=await rpc.requestAirdrop(a.publicKey,2000000000);
+ await waitForFinalized(rpc,sig,{receiptRequired:false});
+}
+const frozen=classicTokenBytes(quoteMint,maker.publicKey,0n);frozen[108]=2;
+for(const [k,o,d] of [[market,H,header],[custody,H,c],[balance,H,b],
+ [baseMint,T,classicMintBytes(payer.publicKey)],[quoteMint,T,classicMintBytes(payer.publicKey)],
+ [baseVault,T,classicTokenBytes(baseMint,authority,20n)],[quoteVault,T,classicTokenBytes(quoteMint,authority,100n)],
+ [baseDest,T,classicTokenBytes(baseMint,maker.publicKey,0n)],[quoteDest,T,classicTokenBytes(quoteMint,maker.publicKey,0n)],[frozenDest,T,frozen]])await seed(k,o,d);
+const observed=[market,custody,balance,baseMint,quoteMint,baseVault,quoteVault,baseDest,quoteDest,frozenDest];
+const snapshot=async()=>{
+ const r=await rpc.getMultipleAccountsInfoAndContext(observed,{commitment:"finalized"});
+ fail(r.value.every(Boolean),"Missing fixture state");
+ return r.value.map((a,i)=>({address:pk(observed[i]),owner:pk(a.owner),lamports:a.lamports,bytes:a.data.toString("hex")}));
+};
+const initial=await snapshot(),receipts=[];
+async function withdraw({name,asset=1,amount=100n,who=maker,dest=asset===0?baseDest:quoteDest,sign=true,error=null}){
+ const data=Buffer.alloc(10);data[0]=14;data[1]=asset;data.writeBigUInt64LE(amount,2);
+ const ix={programId:H,keys:[meta(market),meta(custody,true),meta(balance,true),meta(who.publicKey,false,sign),
+ meta(asset===0?baseVault:quoteVault,true),meta(dest,true),meta(asset===0?baseMint:quoteMint),meta(authority),meta(T)],data};
+ const {blockhash}=await rpc.getLatestBlockhash("confirmed");
+ const msg=new TransactionMessage({payerKey:payer.publicKey,recentBlockhash:blockhash,
+ instructions:[ComputeBudgetProgram.setComputeUnitLimit({units:400000}),ix]}).compileToV0Message();
+ const tx=new VersionedTransaction(msg);tx.sign(sign?[payer,who]:[payer]);
+ const wire=Buffer.from(tx.serialize()),signature=bs58.encode(tx.signatures[0]);
+ const sim=await rpc.simulateTransaction(tx,{sigVerify:true,replaceRecentBlockhash:false,commitment:"confirmed"});
+ fail(JSON.stringify(sim.value.err)===JSON.stringify(error),"Unexpected simulation "+name+": "+JSON.stringify(sim.value.err));
+ const pre=await snapshot();
+ const {receipt}=await submitAndReconcileOnce({signature,
+ sendOnce:()=>rpc.sendRawTransaction(wire,{maxRetries:0,skipPreflight:error!==null}),
+ reconcile:sig=>waitForFinalized(rpc,sig,{expectedError:error})});
+ const proof=auditExecutedReceipt(receipt,{signature,wire,programId:H,market,bs58,expectedError:error});
+ const post=await snapshot();
+ if(error)fail(JSON.stringify(pre)===JSON.stringify(post),"Rejected instruction changed accounts "+name);
+ receipts.push({name,error,...proof,simulationCU:sim.value.unitsConsumed,after:post});
+}
+await withdraw({name:"overdraw",amount:101n,error:{InstructionError:[1,"InsufficientFunds"]}});
+await withdraw({name:"substituted-maker",who:other,error:{InstructionError:[1,"InvalidSeeds"]}});
+await withdraw({name:"unsigned-maker",sign:false,error:{InstructionError:[1,"MissingRequiredSignature"]}});
+await withdraw({name:"frozen-destination",dest:frozenDest,error:{InstructionError:[1,{Custom:17}]}});
+await withdraw({name:"quote-payout"});
+await withdraw({name:"base-payout",asset:0,amount:20n});
+const final=await snapshot();
+const expected=initial.map(x=>({...x}));
+function patch(i,offset,value){const d=Buffer.from(expected[i].bytes,"hex");d.writeBigUInt64LE(value,offset);expected[i].bytes=d.toString("hex");}
+patch(1,176,0n);patch(1,184,0n);patch(2,80,0n);patch(2,96,0n);
+patch(5,64,0n);patch(6,64,0n);patch(7,64,20n);patch(8,64,100n);
+fail(JSON.stringify(final)===JSON.stringify(expected),"Final state not exact reference");
+const report={scope:"withdrawal-only research microbenchmark, seeded isolated bank; not competitive lifecycle",
+ mode,head:rev,run:process.env.GITHUB_RUN_ID,genesis:await rpc.getGenesisHash(),elfSha256:hash(elf),elfBytes:elf.length,
+ configSha256:hash(await readFile("../Cargo.toml")),lockSha256:hash(await readFile("../Cargo.lock")),
+ toolchain:{solana:execFileSync("solana",["--version"],{encoding:"utf8"}).trim(),
+ rust:execFileSync("rustc",["--version"],{encoding:"utf8"}).trim(),surfpool:execFileSync("surfpool",["--version"],{encoding:"utf8"}).trim(),
+ surfpoolSha256:process.env.M84_SURFPOOL_SHA256,node:process.version,arch:process.arch},
+ initial,final,receipts,complete:true};
+await writeFile("m86-runtime-probe.json",JSON.stringify(report,null,2)+"\n");
+console.log(JSON.stringify({mode,elfBytes:report.elfBytes,receipts:receipts.map(({after,...r})=>r)},null,2));
