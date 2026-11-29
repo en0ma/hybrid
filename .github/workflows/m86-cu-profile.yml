@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [control, profile, cached-pda]
+        mode: [control, profile, cached-pda, inplace-book]
     env:
       M86_PROFILE_ONLY: ${{ matrix.mode == 'profile' && '1' || '0' }}
       M86_DIRECT_DIAGNOSTIC: "1"
@@ -68,6 +68,7 @@ jobs:
           case "${{ matrix.mode }}" in
             profile) features=(-- --features cu-profile) ;;
             cached-pda) features=(-- --features cu-cached-pda) ;;
+            inplace-book) features=(-- --features cu-inplace-book) ;;
             control) features=() ;;
             *) exit 1 ;;
           esac
@@ -79,6 +80,9 @@ jobs:
         run: |
           npm install --no-save --no-audit --no-fund
           node --test src/m86-cu-profile.test.mjs src/m84-metrics.test.mjs src/m86-fixture.test.mjs src/m86-distribution.test.mjs src/m86-signed-setup.test.mjs src/m86-signed-setup-receipts.test.mjs src/m86-signed-lifecycle.test.mjs
+      - name: Test in-place book reference equivalence
+        if: matrix.mode == 'inplace-book'
+        run: cargo test -p hybrid-state direct_ask_book
       - name: Start disposable offline Surfpool
         working-directory: devnet-demo
         run: |

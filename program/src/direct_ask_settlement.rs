@@ -78,28 +78,46 @@ pub(super) fn execute(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]
         return Err(ProgramError::InvalidSeeds);
     }
     cu_marker("M86CU direct market_head");
+    #[cfg(not(feature = "cu-inplace-book"))]
     let mut asks = load_active_ask_page(ask_account)?;
+    #[cfg(not(feature = "cu-inplace-book"))]
     let mut owners = load_owner_page_box(owner_account)?;
-    owners
-        .validate_parallel(&asks)
+    #[cfg(not(feature = "cu-inplace-book"))]
+    {
+        owners
+            .validate_parallel(&asks)
+            .map_err(|_| ProgramError::InvalidAccountData)?;
+        if asks.links() != hybrid_state::PageLinks::new(0, None, None) {
+            return Err(ProgramError::InvalidAccountData);
+        }
+    }
+    #[cfg(not(feature = "cu-inplace-book"))]
+    let (rows, roster) = (asks.as_slice(), owners.as_slice());
+    #[cfg(feature = "cu-inplace-book")]
+    let mut order_data = ask_account.try_borrow_mut_data()?;
+    #[cfg(feature = "cu-inplace-book")]
+    let mut owner_data = owner_account.try_borrow_mut_data()?;
+    #[cfg(feature = "cu-inplace-book")]
+    let book = hybrid_state::direct_ask_book::DirectAskBook::new(&mut order_data, &mut owner_data)
         .map_err(|_| ProgramError::InvalidAccountData)?;
-    if asks.links() != hybrid_state::PageLinks::new(0, None, None)
-        || asks.len() != market.ask_count as usize
-        || asks.len() != balances.len()
-        || asks.is_empty()
-        || asks.len() > MAX_MAKERS
+    #[cfg(feature = "cu-inplace-book")]
+    let (rows, roster) = (book.rows(), book.roster());
+    if rows.len() != market.ask_count as usize
+        || rows.len() != balances.len()
+        || rows.is_empty()
+        || rows.len() > MAX_MAKERS
     {
         return Err(ProgramError::InvalidAccountData);
     }
     cu_marker("M86CU direct book_decode");
-    let first = asks.as_slice()[0];
+    let first = rows[0];
     hybrid_engine::validate_limit_ask(first.as_limit_ask())
         .map_err(|_| ProgramError::InvalidAccountData)?;
-    let mut weights = Vec::with_capacity(asks.len());
-    for (i, row) in asks.as_slice().iter().enumerate() {
+    let mut weights = Vec::with_capacity(rows.len());
+    for (i, row) in rows.iter().enumerate() {
         if row.price_x64 != first.price_x64
             || row.sqrt_price_x64 != first.sqrt_price_x64
-            || owners.as_slice()[..i].contains(&owners.as_slice()[i])
+            || roster[..i].contains(&roster[i])
         {
             return Err(ProgramError::InvalidAccountData);
         }
@@ -130,7 +148,7 @@ pub(super) fn execute(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]
             program_id,
             market_account,
             &balances[i],
-            owners.as_slice()[i],
+            roster[i],
         )?;
         if balance.locked_base < weights[i] {
             return Err(ProgramError::InsufficientFunds);
@@ -197,8 +215,16 @@ pub(super) fn execute(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]
         return Err(ProgramError::InsufficientFunds);
     }
     cu_marker("M86CU direct floors");
+    #[cfg(not(feature = "cu-inplace-book"))]
     let removed = hybrid_state::apply_lazy_ask_fills(&mut asks, &mut owners, &fills)
         .map_err(|_| ProgramError::InvalidAccountData)?;
+    #[cfg(feature = "cu-inplace-book")]
+    let removed = book.apply(&fills).map_err(|_| ProgramError::InvalidAccountData)?;
+    #[cfg(feature = "cu-inplace-book")]
+    {
+        drop(order_data);
+        drop(owner_data);
+    }
     market.ask_count = market
         .ask_count
         .checked_sub(removed as u32)
@@ -232,11 +258,14 @@ pub(super) fn execute(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]
     market
         .encode_into(&mut market_account.try_borrow_mut_data()?)
         .map_err(|_| ProgramError::InvalidAccountData)?;
-    asks.encode_into(&mut ask_account.try_borrow_mut_data()?)
-        .map_err(|_| ProgramError::InvalidAccountData)?;
-    owners
-        .encode_into(&mut owner_account.try_borrow_mut_data()?)
-        .map_err(|_| ProgramError::InvalidAccountData)?;
+    #[cfg(not(feature = "cu-inplace-book"))]
+    {
+        asks.encode_into(&mut ask_account.try_borrow_mut_data()?)
+            .map_err(|_| ProgramError::InvalidAccountData)?;
+        owners
+            .encode_into(&mut owner_account.try_borrow_mut_data()?)
+            .map_err(|_| ProgramError::InvalidAccountData)?;
+    }
     cu_marker("M86CU direct book_store");
     for (account, balance) in balances.iter().zip(&updated) {
         store_maker_balance(account, balance)?;

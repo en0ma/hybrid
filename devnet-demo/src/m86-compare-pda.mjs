@@ -5,7 +5,7 @@ const [root,run,head]=process.argv.slice(2);
 const fail=(ok,msg)=>{if(!ok)throw Error(msg);};
 const files=dir=>readdirSync(dir,{withFileTypes:true}).flatMap(e=>e.isDirectory()?files(join(dir,e.name)):[join(dir,e.name)]);
 const reports={};
-for(const mode of ["control","profile","cached-pda"]){
+for(const mode of ["control","profile","cached-pda","inplace-book"]){
  const paths=files(join(root,"m86-cu-"+mode+"-"+run)).filter(p=>p.endsWith("/m84-empirical.json"));
  fail(paths.length===1,"Expected one evidence report for "+mode);
  const r=JSON.parse(readFileSync(paths[0],"utf8"));
@@ -17,7 +17,7 @@ for(const mode of ["control","profile","cached-pda"]){
 }
 const c=reports.control,base=c.cases[0],bv=base.directDiagnostic;
 const eq=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
-for(const mode of ["profile","cached-pda"]){
+for(const mode of ["profile","cached-pda","inplace-book"]){
  const r=reports[mode],row=r.cases[0],v=row.directDiagnostic;
  fail(r.manifestBuild.elfSha256===c.manifestBuild.elfSha256&&
   r.hybridBuild.elfSha256!==c.hybridBuild.elfSha256&&
@@ -38,4 +38,6 @@ const metrics=Object.fromEntries(Object.entries(reports).map(([mode,r])=>[mode,{
 }]));
 console.log(JSON.stringify({scope:"isolated research only; no competitive acceptance",head,run,market:bv.market,metrics,
  cachedPayoutSavingsCU:metrics.control.direct.payoutComputeUnits-metrics["cached-pda"].direct.payoutComputeUnits,
- cachedSettlementSavingsCU:metrics.control.direct.settlementComputeUnits-metrics["cached-pda"].direct.settlementComputeUnits},null,2));
+ cachedSettlementSavingsCU:metrics.control.direct.settlementComputeUnits-metrics["cached-pda"].direct.settlementComputeUnits,
+ inplaceExecuteSavingsCU:metrics.control.direct.executeComputeUnits-metrics["inplace-book"].direct.executeComputeUnits,
+ inplaceSettlementSavingsCU:metrics.control.direct.settlementComputeUnits-metrics["inplace-book"].direct.settlementComputeUnits},null,2));

@@ -260,3 +260,25 @@ cached-pda. Comparison checks fixture addresses, toolchains, receipt
 roster, wallet economics, footprint and final byte hashes if genesis
 matches. Publish actual savings including negative results; not release
 evidence. No local Rust or SBF validation. Active PR remains separate.
+
+## Controlled PDA result and in-place book experiment
+
+[Run 46204200178 comparison](https://github.com/en0ma/hybrid/actions/runs/46204200178/job/141164840203)
+passed all three isolated builds and identity/economics/footprint checks.
+Control execute/payout/settlement 60,275/19,085/79,360 CU;
+cached PDA 60,275/13,081/73,356 CU, 6,004 CU savings (31.5% payout,
+7.6% total). Manifest 8,599/3,253/11,852. No competitive win; canonical
+provenance review still required. Next research feature cu-inplace-book
+isolates existing standalone legacy ASK page/owner mutation, preserving
+exact wire sizes, decoded link semantics, full zero-tail check, validated
+price/sequence priority, nonzero owners, original direct same-tick/unique
+maker checks, existing allocation, custody, reserve and SPL guarantees.
+Borrow both pages exclusively, decode only live rows and validate all
+fills before any writes, then forward compact only moved live rows,
+update quantity fields and clear newly vacant slots. Release borrows
+before CPI. Atomic rollback remains required; research-only, default
+path unchanged. Differential native tests across all occupancies and
+mixed fill patterns plus overfill and poisoned tails; exact-head isolated
+fourth build measures same-key economic/byte evidence. No local build;
+hostile real-SPL rollback and broader feature compatibility are still
+required before promotion. No actual CU saving claimed yet.
