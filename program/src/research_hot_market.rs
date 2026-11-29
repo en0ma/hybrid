@@ -270,6 +270,26 @@ fn range_lifecycle(program_id:&Address,accounts:&[AccountView],data:&[u8])->Prog
     Ok(())
 }
 
+// Classic SPL CPI receives token accounts, mint and signer authority,
+ // never the program-owned market. Capture authenticated identity before
+ // releasing the borrow; verify real post-CPI token bytes and both floors.
+#[cfg(feature = "cu-hot-lazy")]
+struct VaultBindings{base:[u8;32],quote:[u8;32],authority:[u8;32]}
+#[cfg(feature = "cu-hot-lazy")]
+impl VaultBindings{
+    fn new(base:&[u8],quote:&[u8],authority:&[u8])->Result<Self,ProgramError>{
+        Ok(Self{base:base.try_into().map_err(|_|ProgramError::InvalidAccountData)?,
+            quote:quote.try_into().map_err(|_|ProgramError::InvalidAccountData)?,
+            authority:authority.try_into().map_err(|_|ProgramError::InvalidAccountData)?})
+    }
+    fn verify(&self,base:&AccountView,quote:&AccountView,floors:[u64;2])->ProgramResult{
+        if amount(base,&self.base,&self.authority)?<floors[0]||amount(quote,&self.quote,&self.authority)?<floors[1]{
+            return Err(ProgramError::InsufficientFunds);
+        }
+        Ok(())
+    }
+}
+
 #[cfg(feature = "cu-hot-passive")]
 fn passive_trade(program_id:&Address,accounts:&[AccountView],data:&[u8])->ProgramResult {
     // The shorter ABI is explicitly opt-in and available only in the
@@ -294,7 +314,7 @@ fn passive_trade(program_id:&Address,accounts:&[AccountView],data:&[u8])->Progra
     let offset=if mixed{2}else{1};
     let fill=u64::from_le_bytes(data[offset..offset+8].try_into().unwrap());
     let limit=u64::from_le_bytes(data[offset+8..offset+16].try_into().unwrap());
-    let (fill,quote_in,floors,bump,decimals)={
+    let (fill,quote_in,floors,bump,decimals,binding)={
         let mut bytes=market.try_borrow_mut()?;
         let mut m=load_passive(&mut bytes,market.address())?;
         if base.address().as_array()!=m.vault(0)||quote.address().as_array()!=m.vault(1)
@@ -330,7 +350,7 @@ fn passive_trade(program_id:&Address,accounts:&[AccountView],data:&[u8])->Progra
             (fill,priced.output,f)
         };
         let (base_amount,quote_amount)=if bid{(input,output)}else{(output,input)};
-        (base_amount,quote_amount,f,m.authority_bump(),[m.decimals(0),m.decimals(1)])
+        (base_amount,quote_amount,f,m.authority_bump(),[m.decimals(0),m.decimals(1)],VaultBindings::new(m.mint(0),m.mint(1),m.authority())?)
     };
     let b=[bump];
     let seeds=[Seed::from(b"vault-authority".as_slice()),Seed::from(market.address().as_array().as_slice()),Seed::from(b.as_slice())];
@@ -359,12 +379,7 @@ fn passive_trade(program_id:&Address,accounts:&[AccountView],data:&[u8])->Progra
         #[cfg(not(feature = "cu-hot-compact-cpi"))]
         return Err(ProgramError::InvalidInstructionData);
     }
-    let mut bytes=market.try_borrow_mut()?;
-    let m=load_passive(&mut bytes,market.address())?;
-    if amount(base,m.mint(0),m.authority())?<floors[0]||amount(quote,m.mint(1),m.authority())?<floors[1] {
-        return Err(ProgramError::InsufficientFunds);
-    }
-    Ok(())
+    binding.verify(base,quote,floors)
 }
 
 
@@ -388,7 +403,7 @@ fn lazy_trade(program_id:&Address,accounts:&[AccountView],data:&[u8])->ProgramRe
     let bid=data[0]==51;
     let fill=u64::from_le_bytes(data[1..9].try_into().unwrap());
     let limit=u64::from_le_bytes(data[9..17].try_into().unwrap());
-    let (quote_in,floors,bump,decimals)={
+    let (quote_in,floors,bump,decimals,binding)={
         let mut bytes=market.try_borrow_mut()?;
         let mut m=load_lazy(&mut bytes,market.address())?;
         if base.address().as_array()!=m.vault(0)||quote.address().as_array()!=m.vault(1)
@@ -405,7 +420,7 @@ fn lazy_trade(program_id:&Address,accounts:&[AccountView],data:&[u8])->ProgramRe
             }
         }
         let (q,f,_ids)=m.execute(bid,fill,limit,balances).map_err(map_state)?;
-        (q,f,m.authority_bump(),[m.decimals(0),m.decimals(1)])
+        (q,f,m.authority_bump(),[m.decimals(0),m.decimals(1)],VaultBindings::new(m.mint(0),m.mint(1),m.authority())?)
     };
     let b=[bump];
     let seeds=[Seed::from(b"vault-authority".as_slice()),Seed::from(market.address().as_array().as_slice()),Seed::from(b.as_slice())];
@@ -434,12 +449,7 @@ fn lazy_trade(program_id:&Address,accounts:&[AccountView],data:&[u8])->ProgramRe
         #[cfg(not(feature = "cu-hot-compact-cpi"))]
         return Err(ProgramError::InvalidInstructionData);
     }
-    let mut bytes=market.try_borrow_mut()?;
-    let m=load_lazy(&mut bytes,market.address())?;
-    if amount(base,m.mint(0),m.authority())?<floors[0]||amount(quote,m.mint(1),m.authority())?<floors[1] {
-        return Err(ProgramError::InsufficientFunds);
-    }
-    Ok(())
+    binding.verify(base,quote,floors)
 }
 
 
@@ -473,7 +483,7 @@ fn lazy_collateral(program_id:&Address,accounts:&[AccountView],data:&[u8])->Prog
     if amount_out == 0 { return Err(ProgramError::InvalidInstructionData); }
     let index = u16::from_le_bytes(data[10..12].try_into().map_err(|_| ProgramError::InvalidInstructionData)?);
     let generation = u64::from_le_bytes(data[12..20].try_into().map_err(|_| ProgramError::InvalidInstructionData)?);
-    let (bump, decimals, floors, amount_out) = {
+    let (bump, decimals, floors, amount_out,binding) = {
         let mut bytes = market.try_borrow_mut()?;
         let mut state = load_lazy(&mut bytes,market.address())?;
         if base.address().as_array() != state.vault(0) || quote.address().as_array() != state.vault(1)
@@ -504,7 +514,7 @@ fn lazy_collateral(program_id:&Address,accounts:&[AccountView],data:&[u8])->Prog
         } else {
             (state.debit(data[1],index,generation,maker.address().as_array(),amount_out,balances).map_err(map_state)?.floor_after,amount_out)
         };
-        (bump,decimals,floors,payout)
+        (bump,decimals,floors,payout,VaultBindings::new(state.mint(0),state.mint(1),state.authority())?)
     };
     let bump_seed=[bump];
     let seeds=[Seed::from(b"vault-authority".as_slice()),Seed::from(market.address().as_array().as_slice()),Seed::from(bump_seed.as_slice())];
@@ -523,13 +533,7 @@ fn lazy_collateral(program_id:&Address,accounts:&[AccountView],data:&[u8])->Prog
         return Err(ProgramError::InvalidInstructionData);
     }
     // Verify real post-CPI amounts, not simply projected arithmetic.
-    let mut bytes=market.try_borrow_mut()?;
-    let state=load_lazy(&mut bytes,market.address())?;
-    if amount(base,state.mint(0),state.authority())?<floors[0]
-        || amount(quote,state.mint(1),state.authority())?<floors[1] {
-        return Err(ProgramError::InsufficientFunds);
-    }
-    Ok(())
+    binding.verify(base,quote,floors)
 }
 
 pub(super) fn execute(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> ProgramResult {
