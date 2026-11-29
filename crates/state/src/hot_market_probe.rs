@@ -1033,8 +1033,9 @@ impl<'a> HotLazyMarket<'a>{
     }
     fn write_prefix(&mut self,bytes:&[u8]){
         let id=get_u64(self.data,304);
+        let layout=self.data[296];
         self.data[..self.prefix].copy_from_slice(bytes);
-        self.data[296]=5;
+        self.data[296]=layout;
         put_u64(self.data,304,id);
     }
     /// Ordinary authenticated mutations use only the resting/free ledger,
@@ -1044,6 +1045,7 @@ impl<'a> HotLazyMarket<'a>{
         let mut scratch=self.scratch();
         let market:[u8;32]=self.data[16..48].try_into().map_err(|_|StateError::Corrupt)?;
         let result=f(&mut HotMarket::load(&mut scratch,&market)?)?;
+        if scratch[256..272]!=self.data[256..272]{return Err(StateError::Corrupt);}
         self.write_prefix(&scratch);
         Ok(result)
     }
@@ -1090,7 +1092,8 @@ impl<'a> HotLazyMarket<'a>{
         // Stage a complete transition; validation failure never burns a slot.
         let mut next=self.data.to_vec();
         next[..self.prefix].copy_from_slice(&plan.immediate_reference);
-        next[296]=5;
+        let layout=self.data[296];
+        next[296]=layout;
         put_u64(&mut next,304,after_id);
         let mut ids=Vec::new();
         for (j,tick) in plan.ticks.iter().enumerate(){
@@ -1130,7 +1133,10 @@ impl<'a> HotLazyMarket<'a>{
             }
         }
         if [Self::checked_floor(&next,0)?,Self::checked_floor(&next,1)?]!=plan.floors{return Err(StateError::Corrupt);}
-        HotLazyMarket::load(&mut next,&market)?;
+        HotLazyMarket::load_layout(&mut next,&market,layout)?;
+        // The eager scratch engine cannot change the independently
+        // segregated passive principal/fee totals.
+        if next[256..272]!=self.data[256..272]{return Err(StateError::Corrupt);}
         self.data.copy_from_slice(&next);
         Ok((plan.quote,plan.floors,ids))
     }
@@ -1225,11 +1231,6 @@ impl<'a> HotPassiveMarket<'a>{
     pub fn authority(&self)->&[u8]{&self.data[224..256]}
     pub fn authority_bump(&self)->u8{self.data[9]}
     pub fn decimals(&self,asset:usize)->u8{self.data[10+asset]}
-    fn scratch(&self)->Vec<u8>{
-        let mut b=self.data[..self.prefix].to_vec();
-        b[296]=5;
-        b
-    }
     fn market(&self)->[u8;32]{self.data[16..48].try_into().expect("validated market")}
     fn row(&self,index:usize)->usize{self.prefix+16+index*HOT_PASSIVE_ROW}
     pub fn sqrt_price(&self)->u128{get_u128(self.data,self.prefix)}
@@ -1278,17 +1279,14 @@ impl<'a> HotPassiveMarket<'a>{
     }
     fn ordinary<T>(&mut self,f:impl FnOnce(&mut HotLazyMarket<'_>)->Result<T,StateError>)->Result<T,StateError>{
         self.decode_pool()?;
-        let mut scratch=self.scratch();
-        let result=f(&mut HotLazyMarket::load(&mut scratch,&self.market())?)?;
-        // The private set of ordinary transitions cannot change the LP
-        // suffix. Revalidate journal and header, and require identical LP
-        // liabilities before copying only the changed prefix. The unchanged
-        // range rows were already verified above.
-        HotLazyMarket::load(&mut scratch,&self.market())?;
-        if scratch[256..272]!=self.data[256..272]{return Err(StateError::Corrupt);}
-        scratch[296]=6;
-        self.data[..self.prefix].copy_from_slice(&scratch);
-        Ok(result)
+        let market=self.market();
+        // Borrow the authenticated lazy prefix directly. Its private
+        // transitions validate every fallible operation before commit,
+        // preserve layout 6 and check passive liability equality before
+        // writing. Claims write only reserve/bitmap fields. The LP suffix
+        // is outside this borrow and cannot be changed. No second copy or
+        // second wrapper-level validation of the same completed transition.
+        f(&mut HotLazyMarket::load_layout(&mut self.data[..self.prefix],&market,6)?)
     }
     pub fn claim_seat(&mut self,index:u16,owner:&[u8;32])->Result<(),StateError>{self.ordinary(|m|m.claim_seat(index,owner))}
     pub fn credit(&mut self,asset:u8,index:u16,generation:u64,owner:&[u8;32],amount:u64,vaults:[u64;2])->Result<[u64;2],StateError>{self.ordinary(|m|m.credit(asset,index,generation,owner,amount,vaults))}
@@ -1519,6 +1517,36 @@ mod tests {
             assert_eq!(payout,if buy{100}else{99});
             v[input]-=payout;assert_eq!(v,floors);
         }
+    }
+
+    #[test]
+    fn passive_prefix_direct_borrow_preserves_layout_and_suffix(){
+        use hybrid_engine::range_position::RangePosition;
+        let q=hybrid_engine::Q64;
+        let mut b=vec![0;hot_passive_bytes(2).unwrap()];
+        initialize_passive_market(&mut b,2,[[1;32],[2;32],[3;32],[4;32],[5;32],[6;32]],254,[6,6],q).unwrap();
+        let mut m=HotPassiveMarket::load(&mut b,&[1;32]).unwrap();
+        m.claim_seat(0,&[7;32]).unwrap();
+        m.credit(0,0,1,&[7;32],2000,[0,0]).unwrap();
+        m.credit(1,0,1,&[7;32],2000,[2000,0]).unwrap();
+        let mut v=[2000u64,2000];
+        m.open_range(0,1,&[7;32],RangePosition{lower_sqrt_price_x64:q/2,upper_sqrt_price_x64:2*q,liquidity:1000},v).unwrap();
+        let suffix=m.data[m.prefix..].to_vec();
+        let liabilities=m.data[256..272].to_vec();
+        m.place(false,0,1,&[7;32],100,q,q).unwrap();
+        let before=m.data.to_vec();
+        assert!(m.execute_active(false,100,100,v).is_err());
+        assert_eq!(m.data,&before[..]);
+        let (_,floors,ids)=m.execute_active(false,100,101,v).unwrap();
+        v=[1900,2101];assert_eq!(floors,v);
+        let before=m.data.to_vec();
+        assert!(m.claim(ids[0],0,1,&[8;32],v).is_err());
+        assert_eq!(m.data,&before[..]);
+        assert_eq!(m.claim(ids[0],0,1,&[7;32],v).unwrap(),(1,100,[1900,2001]));
+        assert_eq!(m.data[296],6);
+        assert_eq!(&m.data[m.prefix..],&suffix[..]);
+        assert_eq!(&m.data[256..272],&liabilities[..]);
+        HotPassiveMarket::load(m.data,&[1;32]).unwrap();
     }
 
     #[test]
