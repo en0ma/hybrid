@@ -450,3 +450,21 @@ fixtures per pair, record actual signed setup receipt metrics, no fake
 liabilities injected in signed mode. No trade, migration, seat recycle,
 passive/epoch handlers or public activation. Require exact-head CI;
 research-only, not production program or competitive lifecycle.
+
+## Integrated ASK execution prototype
+
+Signed run 46236571918 compare 141264923130 passed: speed market-init
+8,820 CU, claim 873, deposit 3,064, payout 3,375. Seeded liability
+regression passed. Next isolated integrated research layout explicitly
+opts into 48-byte ASK row per seat (max 32), monotone sequence, same
+tick only, one live order per maker. Preserve older withdrawal layout.
+Signed place/cancel lock/unlock and sequence identity, on-chain full
+roster sorted by sequence, existing cumulative pro-rata allocation,
+100 bps fee, checked custody and liability floors, exact max-quote
+limit and two checked SPL CPIs with actual post-CPI coverage. Native
+partial fill/cancel/fee conservation test. Existing CI runs codec and
+signed withdrawal regression; funded execution probe must be added
+and verified before drawing compute conclusions. Not a complete book
+replacement: multiple price levels, BID, multiple orders per seat,
+lazy claims, passive paths and migration remain unimplemented in
+this research ELF. Never deploy. No production or PR 86 changes.

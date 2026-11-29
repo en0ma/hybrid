@@ -16,7 +16,7 @@ fn initialize(program_id:&Address, accounts:&[AccountView], data:&[u8]) -> Progr
     let [market,base_mint,quote_mint,base,quote,authority,token]=accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    if data.len()!=1 { return Err(ProgramError::InvalidInstructionData); }
+    if data!=[47] && data!=[47,1] { return Err(ProgramError::InvalidInstructionData); }
     if !market.is_signer() { return Err(ProgramError::MissingRequiredSignature); }
     if !market.is_writable() || !market.owned_by(program_id) || token.address()!=&pinocchio_token::ID
         || accounts.iter().enumerate().any(|(i,a)| accounts[i+1..].iter().any(|b| a.address()==b.address()))
@@ -43,10 +43,14 @@ fn initialize(program_id:&Address, accounts:&[AccountView], data:&[u8]) -> Progr
     }
     let rent=Rent::get().map_err(|e|ProgramError::from(u64::from(e)))?;
     if !rent.is_exempt(market.lamports(),market.data_len()) { return Err(ProgramError::InvalidAccountData); }
-    hybrid_state::hot_market_probe::initialize(&mut market.try_borrow_mut()?,
-        [*market.address().as_array(),*base_mint.address().as_array(),*quote_mint.address().as_array(),
-        *base.address().as_array(),*quote.address().as_array(),*authority.address().as_array()],
-        bump,decimals).map_err(map_state)
+    let keys=[*market.address().as_array(),*base_mint.address().as_array(),*quote_mint.address().as_array(),
+        *base.address().as_array(),*quote.address().as_array(),*authority.address().as_array()];
+    let mut bytes=market.try_borrow_mut()?;
+    if data.len()==2 {
+        hybrid_state::hot_market_probe::initialize_trading(&mut bytes,keys,bump,decimals).map_err(map_state)
+    } else {
+        hybrid_state::hot_market_probe::initialize(&mut bytes,keys,bump,decimals).map_err(map_state)
+    }
 }
 
 fn claim(program_id:&Address, accounts:&[AccountView], data:&[u8]) -> ProgramResult {
@@ -71,11 +75,73 @@ fn amount(account: &AccountView, mint: &[u8], owner: &[u8]) -> Result<u64, Progr
     Ok(u64::from_le_bytes(d[64..72].try_into().map_err(|_| ProgramError::InvalidAccountData)?))
 }
 
+fn order(program_id:&Address,accounts:&[AccountView],data:&[u8])->ProgramResult {
+    let [market,maker]=accounts else { return Err(ProgramError::NotEnoughAccountKeys); };
+    if !maker.is_signer(){return Err(ProgramError::MissingRequiredSignature);}
+    if !market.owned_by(program_id)||!market.is_writable(){return Err(ProgramError::InvalidAccountData);}
+    if !matches!((data[0],data.len()),(6,51)|(7,19)){return Err(ProgramError::InvalidInstructionData);}
+    let index=u16::from_le_bytes([data[1],data[2]]);
+    let generation=u64::from_le_bytes(data[3..11].try_into().unwrap());
+    let n=u64::from_le_bytes(data[11..19].try_into().unwrap());
+    let mut bytes=market.try_borrow_mut()?;
+    let mut m=HotMarket::load(&mut bytes,market.address().as_array()).map_err(map_state)?;
+    if data[0]==6 {
+        let price=u128::from_le_bytes(data[19..35].try_into().unwrap());
+        let sqrt=u128::from_le_bytes(data[35..51].try_into().unwrap());
+        m.place_ask(index,generation,maker.address().as_array(),n,price,sqrt).map_err(map_state)
+    } else {
+        m.cancel_ask(index,generation,maker.address().as_array(),n).map_err(map_state)
+    }
+}
+
+fn trade(program_id:&Address,accounts:&[AccountView],data:&[u8])->ProgramResult {
+    let [market,taker,base,quote,taker_base,taker_quote,base_mint,quote_mint,authority,token]=accounts else {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    };
+    if data.len()!=17{return Err(ProgramError::InvalidInstructionData);}
+    if !taker.is_signer(){return Err(ProgramError::MissingRequiredSignature);}
+    if !market.owned_by(program_id)||token.address()!=&pinocchio_token::ID
+        || !market.is_writable() || accounts[2..6].iter().any(|a|!a.is_writable())
+        || accounts.iter().enumerate().any(|(i,a)|accounts[i+1..].iter().any(|b|a.address()==b.address()))
+    {return Err(ProgramError::InvalidAccountData);}
+    let fill=u64::from_le_bytes(data[1..9].try_into().unwrap());
+    let limit=u64::from_le_bytes(data[9..17].try_into().unwrap());
+    let (quote_in,floors,bump,decimals)={
+        let mut bytes=market.try_borrow_mut()?;
+        let mut m=HotMarket::load(&mut bytes,market.address().as_array()).map_err(map_state)?;
+        if base.address().as_array()!=m.vault(0)||quote.address().as_array()!=m.vault(1)
+            || base_mint.address().as_array()!=m.mint(0)||quote_mint.address().as_array()!=m.mint(1)
+            || authority.address().as_array()!=m.authority(){return Err(ProgramError::InvalidAccountData);}
+        let balances=[amount(base,m.mint(0),m.authority())?,amount(quote,m.mint(1),m.authority())?];
+        for (a,mint) in [(taker_base,m.mint(0)),(taker_quote,m.mint(1))] {
+            if !a.owned_by(&pinocchio_token::ID){return Err(ProgramError::IncorrectProgramId);}
+            let b=a.try_borrow()?;
+            if b.len()!=165||b[..32]!=*mint||b[32..64]!=*taker.address().as_array()||b[108]==0 {
+                return Err(ProgramError::InvalidAccountData);
+            }
+        }
+        let (q,f)=m.execute_ask(fill,limit,balances).map_err(map_state)?;
+        (q,f,m.authority_bump(),[m.decimals(0),m.decimals(1)])
+    };
+    TransferChecked{from:taker_quote,mint:quote_mint,to:quote,authority:taker,amount:quote_in,decimals:decimals[1]}.invoke()?;
+    let b=[bump];
+    let seeds=[Seed::from(b"vault-authority".as_slice()),Seed::from(market.address().as_array().as_slice()),Seed::from(b.as_slice())];
+    TransferChecked{from:base,mint:base_mint,to:taker_base,authority,amount:fill,decimals:decimals[0]}.invoke_signed(&[Signer::from(&seeds)])?;
+    let mut bytes=market.try_borrow_mut()?;
+    let m=HotMarket::load(&mut bytes,market.address().as_array()).map_err(map_state)?;
+    if amount(base,m.mint(0),m.authority())?<floors[0]||amount(quote,m.mint(1),m.authority())?<floors[1] {
+        return Err(ProgramError::InsufficientFunds);
+    }
+    Ok(())
+}
+
 pub(super) fn execute(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> ProgramResult {
     if *program_id.as_array() != super::ID.to_bytes() { return Err(ProgramError::IncorrectProgramId); }
     match data.first() {
         Some(47) => return initialize(program_id,accounts,data),
         Some(12) => return claim(program_id,accounts,data),
+        Some(6|7) => return order(program_id,accounts,data),
+        Some(48) => return trade(program_id,accounts,data),
         _ => {}
     }
     if data.len() != 20 || !matches!(data[0],13|14) || data[1] > 1 {
