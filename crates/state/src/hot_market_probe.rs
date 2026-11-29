@@ -70,6 +70,39 @@ pub struct WithdrawalPlan {
     pub floor_after: [u64; 2],
 }
 
+/// Execution-derived claim record, not a caller-supplied proof. A future
+/// sealer must bind all fields to the canonical program/market/epoch and
+/// immutable roster, and authenticate the claim before releasing reserve.
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct HotLazyClaim {
+    pub index:u16,
+    pub generation:u64,
+    pub owner:[u8;32],
+    pub sequence:u64,
+    pub weight:u64,
+    pub totals:[u64;6],
+    pub quote_surplus:u64,
+}
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct HotLazyTick {
+    pub price_x64:u128,
+    pub sqrt_price_x64:u128,
+    pub totals:[u64;6],
+    pub claims:Vec<HotLazyClaim>,
+}
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct HotLazyPlan {
+    pub bid:bool,
+    pub fill:u64,
+    pub quote:u64,
+    pub floors:[u64;2],
+    pub totals:[u64;6],
+    pub ticks:Vec<HotLazyTick>,
+    // Scratch representation of the equivalent immediate settlement.
+    // Not lazy state and must never be persisted as a lazy execution.
+    pub immediate_reference:Vec<u8>,
+}
+
 pub struct HotMarket<'a> {
     data: &'a mut [u8],
     count: usize,
@@ -585,6 +618,124 @@ impl<'a> HotMarket<'a> {
         Ok((quote,floors))
     }
 
+    /// Research-only read-only preflight for layout 4. Reuse the actual
+    /// immediate engine on scratch bytes as an independent state oracle.
+    /// Produce per-tick ordered immutable claim inputs and prove their
+    /// reconciliation with the direct state transition. No storage or CPI
+    /// is authorized by this plan. Future lazy execution must update
+    /// custody/reserve and epoch data atomically, and track pending spent
+    /// locks independently of resting orders before exposing a handler.
+    pub fn plan_lazy_execution(&self,bid:bool,fill:u64,limit:u64,vaults:[u64;2])->Result<HotLazyPlan,StateError>{
+        if self.data[296]!=4{return Err(StateError::Corrupt);}
+        let market:[u8;32]=self.data[16..48].try_into().map_err(|_|StateError::Corrupt)?;
+        let mut reference=self.data.to_vec();
+        let (quote,floors)={
+            let mut m=HotMarket::load(&mut reference,&market)?;
+            if bid{m.execute_bid(fill,limit,vaults)?}else{m.execute_ask(fill,limit,vaults)?}
+        };
+        // Successful direct preflight already verified every row, canonical
+        // price, sequence, maker lock sum, full depth and both vault floors.
+        let slots=self.slots();
+        let mut rows=Vec::with_capacity(self.count*slots);
+        for i in 0..self.count*slots{
+            let o=self.order_offset(bid,i);
+            let weight=get_u64(self.data,o+32);
+            if weight!=0{
+                rows.push((get_u128(self.data,o),get_u128(self.data,o+16),get_u64(self.data,o+40),i,weight));
+            }
+        }
+        rows.sort_unstable_by(|a,b|{
+            let p=if bid{b.0.cmp(&a.0)}else{a.0.cmp(&b.0)};
+            p.then_with(||a.2.cmp(&b.2))
+        });
+        let mut ticks=Vec::new();
+        let mut totals=[0u64;6];
+        let mut pending=fill;
+        let mut start=0;
+        let mut spent=vec![0u64;self.count];
+        let mut credited=vec![0u64;self.count];
+        let mut surplus=vec![0u64;self.count];
+        while start<rows.len()&&pending!=0{
+            let (price,sqrt,_,_,_)=rows[start];
+            let mut end=start+1;
+            while end<rows.len()&&rows[end].0==price{end+=1;}
+            let tick=&rows[start..end];
+            let weights:Vec<u64>=tick.iter().map(|r|r.4).collect();
+            let capacity=weights.iter().try_fold(0u64,|sum,w|sum.checked_add(*w)).ok_or(StateError::Corrupt)?;
+            let filled=pending.min(capacity);
+            let gross=hybrid_engine::quote_for_base_at_price(filled,price).map_err(|_|StateError::InvalidAsk)?;
+            let fee=if bid{filled/100}else{gross/100};
+            let tick_totals=if bid{[0,filled-fee,gross,0,fee,0]}else{[filled,0,0,gross,0,fee]};
+            let mut claims=Vec::with_capacity(tick.len());
+            let mut add_claim=|row:&(u128,u128,u64,usize,u64),amounts:[u64;6],dust:u64,used:u64|->Result<(),StateError>{
+                let i=row.3/slots;
+                let seat=HEADER+i*SEAT;
+                let o=self.order_offset(bid,row.3);
+                // Compare exact remaining quantity against the execution oracle.
+                if get_u64(&reference,o+32)!=row.4.checked_sub(used).ok_or(StateError::Corrupt)?{return Err(StateError::Corrupt);}
+                let debit=amounts[if bid{2}else{0}];
+                let credit=amounts[if bid{1}else{3}];
+                spent[i]=spent[i].checked_add(debit).ok_or(StateError::Corrupt)?;
+                credited[i]=credited[i].checked_add(credit).ok_or(StateError::Corrupt)?;
+                surplus[i]=surplus[i].checked_add(dust).ok_or(StateError::Corrupt)?;
+                claims.push(HotLazyClaim{index:i as u16,generation:get_u64(self.data,seat+32),
+                    owner:self.data[seat..seat+32].try_into().map_err(|_|StateError::Corrupt)?,
+                    sequence:row.2,weight:row.4,totals:amounts,quote_surplus:dust});
+                Ok(())
+            };
+            if bid{
+                let a=super::lazy_pro_rata::allocate_bid_at_price(&weights,filled,price,fee).map_err(|_|StateError::InvalidAsk)?;
+                for (row,claim) in tick.iter().zip(a){
+                    let used=claim.base_proceeds.checked_add(claim.base_fee).ok_or(StateError::Corrupt)?;
+                    let left=row.4.checked_sub(used).ok_or(StateError::Corrupt)?;
+                    let old=hybrid_engine::quote_for_base_at_price(row.4,price).map_err(|_|StateError::Corrupt)?;
+                    let next=if left==0{0}else{hybrid_engine::quote_for_base_at_price(left,price).map_err(|_|StateError::Corrupt)?};
+                    let dust=old.checked_sub(next).and_then(|n|n.checked_sub(claim.quote_spent)).ok_or(StateError::Corrupt)?;
+                    add_claim(row,[0,claim.base_proceeds,claim.quote_spent,0,claim.base_fee,0],dust,used)?;
+                }
+            }else{
+                // Reference allocator rather than optimized implementation:
+                // this cross-check must not inherit the fast prefix math.
+                let a=super::lazy_pro_rata::allocate_ask(&weights,filled,gross,fee).map_err(|_|StateError::InvalidAsk)?;
+                for (row,claim) in tick.iter().zip(a){
+                    add_claim(row,[claim.base_fill,0,0,claim.quote_proceeds,0,claim.quote_fee],0,claim.base_fill)?;
+                }
+            }
+            let mut sums=[0u64;6];
+            for claim in &claims{
+                for j in 0..6{sums[j]=sums[j].checked_add(claim.totals[j]).ok_or(StateError::Corrupt)?;}
+            }
+            if sums!=tick_totals{return Err(StateError::Corrupt);}
+            for j in 0..6{totals[j]=totals[j].checked_add(sums[j]).ok_or(StateError::Corrupt)?;}
+            ticks.push(HotLazyTick{price_x64:price,sqrt_price_x64:sqrt,totals:sums,claims});
+            pending-=filled;
+            start=end;
+        }
+        if pending!=0||ticks.is_empty(){return Err(StateError::Corrupt);}
+        // Reconcile cumulative per-seat amounts even when one maker fills
+        // at several ticks. The future claim payout debits spent lock only;
+        // BID surplus is unlocked at execution, never paid twice.
+        for i in 0..self.count{
+            let seat=HEADER+i*SEAT;
+            let expected=if bid{
+                [get_u64(self.data,seat+40).checked_add(credited[i]),
+                 Some(get_u64(self.data,seat+48)),
+                 get_u64(self.data,seat+56).checked_add(surplus[i]),
+                 get_u64(self.data,seat+64).checked_sub(spent[i]).and_then(|v|v.checked_sub(surplus[i]))]
+            }else{
+                [Some(get_u64(self.data,seat+40)),
+                 get_u64(self.data,seat+48).checked_sub(spent[i]),
+                 get_u64(self.data,seat+56).checked_add(credited[i]),
+                 Some(get_u64(self.data,seat+64))]
+            };
+            if expected.iter().enumerate().any(|(j,v)|*v!=Some(get_u64(&reference,seat+40+j*8))){return Err(StateError::Corrupt);}
+        }
+        if bid{
+            if totals[1].checked_add(totals[4])!=Some(fill)||totals[2]!=quote{return Err(StateError::Corrupt);}
+        }else if totals[0]!=fill||totals[3].checked_add(totals[5])!=Some(quote){return Err(StateError::Corrupt);}
+        Ok(HotLazyPlan{bid,fill,quote,floors,totals,ticks,immediate_reference:reference})
+    }
+
     /// Fixed capacity, no recycle. Reject duplicate owner and occupied or
     /// malformed target seat. Generation is assigned by program, not user.
     pub fn claim_seat(&mut self, index: u16, owner: &[u8;32]) -> Result<(),StateError> {
@@ -910,6 +1061,54 @@ mod tests {
             }
             assert_eq!(get_u64(m.data,m.order_offset(bid,0)+40),3);
             assert!(if bid{m.execute_bid(50,50,vaults).is_ok()}else{m.execute_ask(50,50,vaults).is_ok()});
+        }
+    }
+
+    #[test]
+    fn lazy_plan_cross_tick_reconciles_direct_and_reserves_without_writes(){
+        use crate::lazy_reserve::LazyReserve;
+        for bid in [false,true]{
+            let mut b=vec![0;HEADER+2*(SEAT+2*MULTI_ORDER_SLOTS*ORDER)];
+            initialize_multi_order(&mut b,[[1;32],[2;32],[3;32],[4;32],[5;32],[6;32]],254,[6,6]).unwrap();
+            let mut m=HotMarket::load(&mut b,&[1;32]).unwrap();
+            let q=hybrid_engine::Q64;
+            m.claim_seat(0,&[7;32]).unwrap();
+            m.claim_seat(1,&[8;32]).unwrap();
+            let asset=u8::from(bid);
+            let (a,balance)=if bid{(300,200)}else{(150,50)};
+            let mut vaults=[0u64;2];
+            m.credit(asset,0,1,&[7;32],a,vaults).unwrap();
+            vaults[asset as usize]=a;
+            m.credit(asset,1,1,&[8;32],balance,vaults).unwrap();
+            vaults[asset as usize]+=balance;
+            let (best,worse,bs,ws)=if bid{(4*q,q,2*q,q)}else{(q,4*q,q,2*q)};
+            for (i,qty,price,sqrt) in [(0,100,worse,ws),(0,50,best,bs),(1,50,best,bs)]{
+                let owner=[7+i as u8;32];
+                if bid{m.place_bid(i,1,&owner,qty,price,sqrt).unwrap();}
+                else{m.place_ask(i,1,&owner,qty,price,sqrt).unwrap();}
+            }
+            let before=m.data.to_vec();
+            let limit=if bid{450}else{303};
+            let plan=m.plan_lazy_execution(bid,150,limit,vaults).unwrap();
+            assert_eq!(m.data,&before[..]);
+            assert_eq!(plan.ticks.len(),2);
+            assert_eq!(plan.ticks[0].price_x64,best);
+            assert_eq!(plan.ticks[1].price_x64,worse);
+            assert_eq!(plan.ticks[0].claims.iter().map(|c|c.index).collect::<Vec<_>>(),vec![0,1]);
+            assert_eq!(plan.ticks[1].claims[0].index,0);
+            assert_eq!(plan.totals,if bid{[0,149,450,0,1,0]}else{[150,0,0,300,0,3]});
+            let mut reserve=LazyReserve::new(1,[1;32],[9;32]).unwrap();
+            for (i,tick) in plan.ticks.iter().enumerate(){reserve.reserve_execution(i as u64,tick.totals).unwrap();}
+            let custody=if bid{(0,50)}else{(50,0)};
+            assert_eq!(reserve.vault_floor(custody.0,custody.1).unwrap(),(plan.floors[0],plan.floors[1]));
+            // Reverse tick and roster claim order, never release fees.
+            for tick in plan.ticks.iter().rev(){
+                for claim in tick.claims.iter().rev(){reserve.release_claim(claim.totals).unwrap();}
+            }
+            assert_eq!([reserve.maker_base_debit,reserve.maker_quote_debit,reserve.maker_base_credit,reserve.maker_quote_credit],[0;4]);
+            assert_eq!(reserve.vault_floor(custody.0,custody.1).unwrap(),if bid{(1,50)}else{(50,3)});
+            assert!(m.plan_lazy_execution(bid,201,limit,vaults).is_err());
+            assert_eq!(m.data,&before[..]);
         }
     }
 
