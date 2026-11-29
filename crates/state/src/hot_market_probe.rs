@@ -871,9 +871,295 @@ impl<'a> HotMarket<'a> {
     }
 }
 
+/// Native research layout 5. The prefix is layout 4 with a distinct
+/// layout byte; the tail segregates pending spent collateral and retains
+/// four immutable epoch rosters. No processor accepts this format yet.
+/// Historical spent locks are represented separately from resting locks,
+/// so neither cancellation nor ordinary debit can release them.
+pub const HOT_LAZY_EPOCHS:usize=4;
+const HOT_LAZY_EPOCH_HEADER:usize=64;
+const HOT_LAZY_ROW:usize=80;
+pub struct HotLazyMarket<'a>{
+    data:&'a mut [u8],
+    count:usize,
+    prefix:usize,
+}
+pub fn hot_lazy_bytes(count:usize)->Result<usize,StateError>{
+    if count==0||count>MULTI_ORDER_MAX_SEATS{return Err(StateError::Corrupt);}
+    Ok(HEADER+count*(SEAT+2*MULTI_ORDER_SLOTS*ORDER)+count*16
+        +HOT_LAZY_EPOCHS*(HOT_LAZY_EPOCH_HEADER+count*HOT_LAZY_ROW))
+}
+pub fn initialize_lazy_market(data:&mut [u8],count:usize,keys:[[u8;32];6],bump:u8,decimals:[u8;2])->Result<(),StateError>{
+    if data.len()!=hot_lazy_bytes(count)?||data.iter().any(|b|*b!=0){return Err(StateError::Corrupt);}
+    let prefix=HEADER+count*(SEAT+2*MULTI_ORDER_SLOTS*ORDER);
+    initialize_multi_order(&mut data[..prefix],keys,bump,decimals)?;
+    data[296]=5;
+    put_u64(data,304,1);
+    Ok(())
+}
+impl<'a> HotLazyMarket<'a>{
+    pub fn load(data:&'a mut [u8],market:&[u8;32])->Result<Self,StateError>{
+        if data.len()<HEADER||data[296]!=5||data[297..304]!=[0;7]||data[312..320]!=[0;8]||get_u64(data,304)==0{return Err(StateError::Corrupt);}
+        let count=usize::from(get_u16(data,12));
+        if data.len()!=hot_lazy_bytes(count)?{return Err(StateError::Corrupt);}
+        let prefix=HEADER+count*(SEAT+2*MULTI_ORDER_SLOTS*ORDER);
+        let state=Self{data,count,prefix};
+        let mut scratch=state.scratch();
+        HotMarket::load(&mut scratch,market)?;
+        state.validate_journal()?;
+        Ok(state)
+    }
+    fn scratch(&self)->Vec<u8>{
+        let mut b=self.data[..self.prefix].to_vec();
+        b[296]=4;
+        b[304..312].fill(0);
+        b
+    }
+    fn epoch(&self,slot:usize)->usize{
+        self.prefix+self.count*16+slot*(HOT_LAZY_EPOCH_HEADER+self.count*HOT_LAZY_ROW)
+    }
+    fn row(&self,epoch:usize,i:usize)->usize{epoch+HOT_LAZY_EPOCH_HEADER+i*HOT_LAZY_ROW}
+    fn pending_offset(&self,i:usize,asset:usize)->usize{self.prefix+i*16+asset*8}
+    fn validate_journal(&self)->Result<(),StateError>{
+        let mut credits=[0u64;2];
+        let mut debits=[0u64;2];
+        let mut pending=vec![[0u64;2];self.count];
+        let mut ids=Vec::new();
+        for slot in 0..HOT_LAZY_EPOCHS{
+            let e=self.epoch(slot);
+            let id=get_u64(self.data,e);
+            let end=e+HOT_LAZY_EPOCH_HEADER+self.count*HOT_LAZY_ROW;
+            if id==0{
+                if self.data[e..end].iter().any(|b|*b!=0){return Err(StateError::Corrupt);}
+                continue;
+            }
+            let side=usize::from(self.data[e+8]);
+            let bits=get_u64(self.data,e+48);
+            if id>=get_u64(self.data,304)||ids.contains(&id)||side>1||self.data[e+9..e+16]!=[0;7]
+                ||self.data[e+56..e+64]!=[0;8]||bits>>self.count!=0{return Err(StateError::Corrupt);}
+            ids.push(id);
+            let mut roster=0u64;
+            for i in 0..self.count{
+                let r=self.row(e,i);
+                if self.data[r..r+HOT_LAZY_ROW].iter().all(|b|*b==0){continue;}
+                roster|=1u64<<i;
+                let seat=HEADER+i*SEAT;
+                let generation=get_u64(self.data,r+32);
+                let sequence=get_u64(self.data,r+40);
+                let weight=get_u64(self.data,r+48);
+                let spent=get_u64(self.data,r+56);
+                let payout=get_u64(self.data,r+64);
+                let fee=get_u64(self.data,r+72);
+                AskEntry{price_x64:get_u128(self.data,e+16),sqrt_price_x64:get_u128(self.data,e+32),base_qty:weight,sequence}.validate()?;
+                if self.data[r..r+32]!=self.data[seat..seat+32]||self.data[r..r+32]==[0;32]
+                    ||generation==0||generation!=get_u64(self.data,seat+32)||sequence>=get_u64(self.data,288)
+                    ||(side==0&&spent>weight)||(side==1&&payout.checked_add(fee).ok_or(StateError::Corrupt)?>weight)
+                    ||spent==0||payout==0{return Err(StateError::Corrupt);}
+                if bits&(1u64<<i)==0{
+                    debits[side]=debits[side].checked_add(spent).ok_or(StateError::Corrupt)?;
+                    credits[1-side]=credits[1-side].checked_add(payout).ok_or(StateError::Corrupt)?;
+                    pending[i][side]=pending[i][side].checked_add(spent).ok_or(StateError::Corrupt)?;
+                }
+            }
+            if roster==0||bits&!roster!=0{return Err(StateError::Corrupt);}
+        }
+        for asset in 0..2{
+            if credits[asset]!=get_u64(self.data,192+asset*8)||debits[asset]!=get_u64(self.data,272+asset*8){return Err(StateError::Corrupt);}
+            for i in 0..self.count{
+                if pending[i][asset]!=get_u64(self.data,self.pending_offset(i,asset)){return Err(StateError::Corrupt);}
+            }
+        }
+        Ok(())
+    }
+    fn write_prefix(&mut self,bytes:&[u8]){
+        let id=get_u64(self.data,304);
+        self.data[..self.prefix].copy_from_slice(bytes);
+        self.data[296]=5;
+        put_u64(self.data,304,id);
+    }
+    /// Ordinary authenticated mutations use only the resting/free ledger,
+    /// never pending spent locks. No public arbitrary mutation callback.
+    fn ordinary<T>(&mut self,f:impl FnOnce(&mut HotMarket<'_>)->Result<T,StateError>)->Result<T,StateError>{
+        self.validate_journal()?;
+        let mut scratch=self.scratch();
+        let market:[u8;32]=self.data[16..48].try_into().map_err(|_|StateError::Corrupt)?;
+        let result=f(&mut HotMarket::load(&mut scratch,&market)?)?;
+        self.write_prefix(&scratch);
+        Ok(result)
+    }
+    pub fn claim_seat(&mut self,index:u16,owner:&[u8;32])->Result<(),StateError>{self.ordinary(|m|m.claim_seat(index,owner))}
+    pub fn credit(&mut self,asset:u8,index:u16,generation:u64,owner:&[u8;32],amount:u64,vaults:[u64;2])->Result<[u64;2],StateError>{
+        self.ordinary(|m|m.credit(asset,index,generation,owner,amount,vaults))
+    }
+    pub fn debit(&mut self,asset:u8,index:u16,generation:u64,owner:&[u8;32],amount:u64,vaults:[u64;2])->Result<WithdrawalPlan,StateError>{
+        self.ordinary(|m|m.debit(asset,index,generation,owner,amount,vaults))
+    }
+    pub fn place(&mut self,bid:bool,index:u16,generation:u64,owner:&[u8;32],qty:u64,price:u128,sqrt:u128)->Result<(),StateError>{
+        self.ordinary(|m|if bid{m.place_bid(index,generation,owner,qty,price,sqrt)}else{m.place_ask(index,generation,owner,qty,price,sqrt)})
+    }
+    pub fn cancel(&mut self,bid:bool,index:u16,generation:u64,owner:&[u8;32],sequence:u64)->Result<(),StateError>{
+        self.ordinary(|m|if bid{m.cancel_bid(index,generation,owner,sequence)}else{m.cancel_ask(index,generation,owner,sequence)})
+    }
+    fn checked_floor(data:&[u8],asset:usize)->Result<u64,StateError>{
+        get_u64(data,176+asset*8).checked_add(get_u64(data,192+asset*8))
+            .and_then(|v|v.checked_add(get_u64(data,208+asset*8)))
+            .and_then(|v|v.checked_add(get_u64(data,256+asset*8))).ok_or(StateError::Corrupt)
+    }
+    /// Seal only execution-derived rows; no caller-provided liability/root.
+    /// Native atomic candidate; a processor must authenticate accounts and
+    /// atomically transfer the taker amounts before this can be dispatched.
+    pub fn execute(&mut self,bid:bool,fill:u64,limit:u64,vaults:[u64;2])->Result<(u64,[u64;2],Vec<u64>),StateError>{
+        self.validate_journal()?;
+        let mut scratch=self.scratch();
+        let market:[u8;32]=self.data[16..48].try_into().map_err(|_|StateError::Corrupt)?;
+        let plan=HotMarket::load(&mut scratch,&market)?.plan_lazy_execution(bid,fill,limit,vaults)?;
+        let side=usize::from(bid);
+        let mut free=Vec::new();
+        for slot in 0..HOT_LAZY_EPOCHS{
+            let e=self.epoch(slot);
+            let mut roster=0u64;
+            for i in 0..self.count{
+                let r=self.row(e,i);
+                if self.data[r..r+HOT_LAZY_ROW].iter().any(|b|*b!=0){roster|=1u64<<i;}
+            }
+            if get_u64(self.data,e)==0||get_u64(self.data,e+48)==roster{free.push(slot);}
+        }
+        if free.len()<plan.ticks.len(){return Err(StateError::Full);}
+        let next_id=get_u64(self.data,304);
+        let after_id=next_id.checked_add(plan.ticks.len() as u64).ok_or(StateError::Corrupt)?;
+        // Stage a complete transition; validation failure never burns a slot.
+        let mut next=self.data.to_vec();
+        next[..self.prefix].copy_from_slice(&plan.immediate_reference);
+        next[296]=5;
+        put_u64(&mut next,304,after_id);
+        let mut ids=Vec::new();
+        for (j,tick) in plan.ticks.iter().enumerate(){
+            let e=self.epoch(free[j]);
+            let end=e+HOT_LAZY_EPOCH_HEADER+self.count*HOT_LAZY_ROW;
+            next[e..end].fill(0);
+            let id=next_id+j as u64;
+            ids.push(id);
+            put_u64(&mut next,e,id);
+            next[e+8]=side as u8;
+            put_u128(&mut next,e+16,tick.price_x64);
+            put_u128(&mut next,e+32,tick.sqrt_price_x64);
+            for claim in &tick.claims{
+                let i=usize::from(claim.index);
+                let debit=claim.totals[if bid{2}else{0}];
+                let credit=claim.totals[if bid{1}else{3}];
+                let fee=claim.totals[if bid{4}else{5}];
+                if debit==0&&credit==0&&fee==0{continue;}
+                if debit==0||credit==0{return Err(StateError::InvalidAsk);}
+                let r=self.row(e,i);
+                if next[r..r+HOT_LAZY_ROW].iter().any(|b|*b!=0){return Err(StateError::Corrupt);}
+                next[r..r+32].copy_from_slice(&claim.owner);
+                for (k,v) in [claim.generation,claim.sequence,claim.weight,debit,credit,fee].into_iter().enumerate(){put_u64(&mut next,r+32+k*8,v);}
+                // Immediate oracle credited the maker; move credit out of
+                // ordinary custody into unclaimed reserves instead.
+                let off=HEADER+i*SEAT+40+(1-side)*16;
+                let n=get_u64(&next,off).checked_sub(credit).ok_or(StateError::Corrupt)?;
+                put_u64(&mut next,off,n);
+                let p=self.pending_offset(i,side);
+                let n=get_u64(&next,p).checked_add(debit).ok_or(StateError::Corrupt)?;
+                put_u64(&mut next,p,n);
+                for (o,value,add) in [(176+(1-side)*8,credit,false),(192+(1-side)*8,credit,true),(272+side*8,debit,true)]{
+                    let old=get_u64(&next,o);
+                    let n=if add{old.checked_add(value)}else{old.checked_sub(value)}.ok_or(StateError::Corrupt)?;
+                    put_u64(&mut next,o,n);
+                }
+            }
+        }
+        if [Self::checked_floor(&next,0)?,Self::checked_floor(&next,1)?]!=plan.floors{return Err(StateError::Corrupt);}
+        HotLazyMarket::load(&mut next,&market)?;
+        self.data.copy_from_slice(&next);
+        Ok((plan.quote,plan.floors,ids))
+    }
+    /// Native claim transition, returning payout asset, amount, and both
+    /// projected floors. Caller must later authenticate signer and perform
+    /// the external SPL CPI atomically. No fee is released by a claim.
+    pub fn claim(&mut self,id:u64,index:u16,generation:u64,owner:&[u8;32],vaults:[u64;2])->Result<(u8,u64,[u64;2]),StateError>{
+        self.validate_journal()?;
+        let i=usize::from(index);
+        if id==0||i>=self.count||generation==0{return Err(StateError::Corrupt);}
+        let e=(0..HOT_LAZY_EPOCHS).map(|s|self.epoch(s)).find(|e|get_u64(self.data,*e)==id).ok_or(StateError::NotFound)?;
+        let r=self.row(e,i);
+        let bits=get_u64(self.data,e+48);
+        if bits&(1u64<<i)!=0||self.data[r..r+32]!=*owner||*owner==[0;32]||get_u64(self.data,r+32)!=generation{return Err(StateError::InvalidOwner);}
+        let side=usize::from(self.data[e+8]);
+        let asset=1-side;
+        let spent=get_u64(self.data,r+56);
+        let payout=get_u64(self.data,r+64);
+        if spent==0||payout==0{return Err(StateError::Corrupt);}
+        let before=[Self::checked_floor(self.data,0)?,Self::checked_floor(self.data,1)?];
+        let mut projected=vaults;
+        projected[asset]=projected[asset].checked_sub(payout).ok_or(StateError::Unauthorized)?;
+        let mut next=self.data.to_vec();
+        for (off,n) in [(192+asset*8,payout),(272+side*8,spent),(self.pending_offset(i,side),spent)]{
+            let value=get_u64(&next,off).checked_sub(n).ok_or(StateError::Corrupt)?;
+            put_u64(&mut next,off,value);
+        }
+        put_u64(&mut next,e+48,bits|(1u64<<i));
+        let floors=[Self::checked_floor(&next,0)?,Self::checked_floor(&next,1)?];
+        if (0..2).any(|a|vaults[a]<before[a]||projected[a]<floors[a]){return Err(StateError::Unauthorized);}
+        let market:[u8;32]=self.data[16..48].try_into().map_err(|_|StateError::Corrupt)?;
+        HotLazyMarket::load(&mut next,&market)?;
+        self.data.copy_from_slice(&next);
+        Ok((asset as u8,payout,floors))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn persistent_lazy_epochs_interleaved_claims_and_reuse(){
+        let mut bytes=vec![0;hot_lazy_bytes(2).unwrap()];
+        initialize_lazy_market(&mut bytes,2,[[1;32],[2;32],[3;32],[4;32],[5;32],[6;32]],254,[6,6]).unwrap();
+        let mut m=HotLazyMarket::load(&mut bytes,&[1;32]).unwrap();
+        let q=hybrid_engine::Q64;
+        m.claim_seat(0,&[7;32]).unwrap();
+        m.claim_seat(1,&[8;32]).unwrap();
+        m.credit(0,0,1,&[7;32],150,[0,0]).unwrap();
+        m.credit(0,1,1,&[8;32],50,[150,0]).unwrap();
+        m.credit(1,0,1,&[7;32],300,[200,0]).unwrap();
+        m.credit(1,1,1,&[8;32],200,[200,300]).unwrap();
+        for (bid,i,qty,p,sqrt) in [(true,0,100,q,q),(true,0,50,4*q,2*q),(true,1,50,4*q,2*q),
+            (false,0,100,16*q,4*q),(false,0,50,9*q,3*q),(false,1,50,9*q,3*q)]{
+            m.place(bid,i,1,&[7+i as u8;32],qty,p,sqrt).unwrap();
+        }
+        assert_eq!(m.execute(false,150,1717,[200,500]).unwrap(),(1717,[50,2217],vec![1,2]));
+        assert_eq!(m.execute(true,150,450,[50,2217]).unwrap(),(450,[200,1767],vec![3,4]));
+        let before=m.data.to_vec();
+        assert!(m.execute(false,1,100,[200,1767]).is_err()); // all slots occupied
+        assert!(m.debit(1,0,1,&[7;32],1,[200,1767]).is_err()); // reserved proceeds
+        assert!(m.claim(1,0,1,&[8;32],[200,1767]).is_err());
+        assert!(m.claim(1,0,1,&[7;32],[199,1767]).is_err()); // other vault below floor
+        assert_eq!(m.data,&before[..]);
+        // Cancel remaining resting orders while historical claims persist.
+        m.cancel(false,0,1,&[7;32],4).unwrap();
+        m.cancel(true,0,1,&[7;32],1).unwrap();
+        let mut v=[200u64,1767];
+        for (id,i,asset,payout) in [(4,0,0,50),(2,0,1,800),(3,1,0,49),(1,1,1,450),(3,0,0,50),(1,0,1,450)]{
+            let owner=[7+i as u8;32];
+            let (a,p,f)=m.claim(id,i,1,&owner,v).unwrap();
+            assert_eq!((a,p),(asset,payout));
+            v[a as usize]-=p;
+            assert_eq!(v,f);
+            let before=m.data.to_vec();
+            assert!(m.claim(id,i,1,&owner,v).is_err());
+            assert_eq!(m.data,&before[..]);
+        }
+        assert_eq!(v,[51,67]); // released all credits; resting refunds + fees
+        assert_eq!(get_u64(m.data,272),0);
+        assert_eq!(get_u64(m.data,280),0);
+        m.place(false,0,1,&[7;32],50,9*q,3*q).unwrap();
+        let (_,floors,ids)=m.execute(false,50,454,v).unwrap();
+        assert_eq!(ids,vec![5]);
+        assert_eq!(floors,[1,521]);
+        assert!(m.claim(1,0,1,&[7;32],floors).is_err()); // recycled slot, old epoch
+        assert_eq!(m.claim(5,0,1,&[7;32],floors).unwrap(),(1,450,[1,71]));
+    }
+
     fn fixture() -> Vec<u8> {
         let mut b = vec![0; HEADER + 2 * SEAT];
         b[..8].copy_from_slice(&MAGIC);
