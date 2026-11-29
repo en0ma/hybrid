@@ -1114,8 +1114,255 @@ impl<'a> HotLazyMarket<'a>{
     }
 }
 
+/// Native integrated passive prototype: one range per authenticated seat,
+/// with no expanded price levels. Layout 6 is not accepted by the processor.
+/// The layout-5 prefix remains the active/lazy source of truth.
+const HOT_PASSIVE_ROW:usize=80;
+pub fn hot_passive_bytes(count:usize)->Result<usize,StateError>{
+    Ok(hot_lazy_bytes(count)?+16+count*HOT_PASSIVE_ROW)
+}
+pub fn initialize_passive_market(data:&mut [u8],count:usize,keys:[[u8;32];6],bump:u8,decimals:[u8;2],sqrt:u128)->Result<(),StateError>{
+    if sqrt==0||data.len()!=hot_passive_bytes(count)?||data.iter().any(|b|*b!=0){return Err(StateError::Corrupt);}
+    let prefix=hot_lazy_bytes(count)?;
+    initialize_lazy_market(&mut data[..prefix],count,keys,bump,decimals)?;
+    data[296]=6;
+    put_u128(data,prefix,sqrt);
+    Ok(())
+}
+pub struct HotPassiveMarket<'a>{
+    data:&'a mut [u8],
+    count:usize,
+    prefix:usize,
+}
+impl<'a> HotPassiveMarket<'a>{
+    pub fn load(data:&'a mut [u8],market:&[u8;32])->Result<Self,StateError>{
+        if data.len()<HEADER||data[296]!=6{return Err(StateError::Corrupt);}
+        let count=usize::from(get_u16(data,12));
+        if data.len()!=hot_passive_bytes(count)?{return Err(StateError::Corrupt);}
+        let prefix=hot_lazy_bytes(count)?;
+        let m=Self{data,count,prefix};
+        let mut b=m.scratch();
+        HotLazyMarket::load(&mut b,market)?;
+        m.decode_pool()?;
+        Ok(m)
+    }
+    fn scratch(&self)->Vec<u8>{
+        let mut b=self.data[..self.prefix].to_vec();
+        b[296]=5;
+        b
+    }
+    fn market(&self)->[u8;32]{self.data[16..48].try_into().expect("validated market")}
+    fn row(&self,index:usize)->usize{self.prefix+16+index*HOT_PASSIVE_ROW}
+    pub fn sqrt_price(&self)->u128{get_u128(self.data,self.prefix)}
+    fn decode_pool(&self)->Result<(crate::passive_segments::SegmentedPool,Vec<usize>),StateError>{
+        use crate::passive_segments::{RangeClaim,SegmentedPool};
+        use crate::passive::PassivePool;
+        use hybrid_engine::range_position::RangePosition;
+        if self.sqrt_price()==0{return Err(StateError::Corrupt);}
+        let mut pool=PassivePool::default();
+        let mut positions=Vec::new();
+        let mut indices=Vec::new();
+        for i in 0..self.count{
+            let o=self.row(i);
+            if self.data[o..o+HOT_PASSIVE_ROW].iter().all(|b|*b==0){continue;}
+            let seat=HEADER+i*SEAT;
+            if self.data[seat..seat+32]==[0;32]||get_u64(self.data,seat+32)==0{return Err(StateError::Corrupt);}
+            let range=RangePosition{lower_sqrt_price_x64:get_u128(self.data,o),upper_sqrt_price_x64:get_u128(self.data,o+16),liquidity:get_u128(self.data,o+32)};
+            range.validate().map_err(|_|StateError::Corrupt)?;
+            let p=RangeClaim{range,base:get_u64(self.data,o+48),quote:get_u64(self.data,o+56),base_fees:get_u64(self.data,o+64),quote_fees:get_u64(self.data,o+72)};
+            pool.total_liquidity=pool.total_liquidity.checked_add(range.liquidity).ok_or(StateError::Corrupt)?;
+            pool.base_reserve=pool.base_reserve.checked_add(p.base).ok_or(StateError::Corrupt)?;
+            pool.quote_reserve=pool.quote_reserve.checked_add(p.quote).ok_or(StateError::Corrupt)?;
+            pool.accrued_base_fees=pool.accrued_base_fees.checked_add(p.base_fees).ok_or(StateError::Corrupt)?;
+            pool.accrued_quote_fees=pool.accrued_quote_fees.checked_add(p.quote_fees).ok_or(StateError::Corrupt)?;
+            positions.push(p);indices.push(i);
+        }
+        let b=pool.base_reserve.checked_add(pool.accrued_base_fees).ok_or(StateError::Corrupt)?;
+        let q=pool.quote_reserve.checked_add(pool.accrued_quote_fees).ok_or(StateError::Corrupt)?;
+        if [b,q]!=[get_u64(self.data,256),get_u64(self.data,264)]{return Err(StateError::Corrupt);}
+        let book=SegmentedPool{pool,positions};
+        book.verify().map_err(|_|StateError::Corrupt)?;
+        Ok((book,indices))
+    }
+    fn owner_seat(&self,index:u16,generation:u64,owner:&[u8;32])->Result<usize,StateError>{
+        let i=usize::from(index);
+        if i>=self.count||generation==0{return Err(StateError::Corrupt);}
+        let o=HEADER+i*SEAT;
+        if *owner==[0;32]||self.data[o..o+32]!=*owner||get_u64(self.data,o+32)!=generation{return Err(StateError::InvalidOwner);}
+        Ok(o)
+    }
+    fn floors(data:&[u8])->Result<[u64;2],StateError>{Ok([HotLazyMarket::checked_floor(data,0)?,HotLazyMarket::checked_floor(data,1)?])}
+    fn commit(&mut self,mut next:Vec<u8>)->Result<(),StateError>{
+        HotPassiveMarket::load(&mut next,&self.market())?;
+        self.data.copy_from_slice(&next);
+        Ok(())
+    }
+    fn ordinary<T>(&mut self,f:impl FnOnce(&mut HotLazyMarket<'_>)->Result<T,StateError>)->Result<T,StateError>{
+        self.decode_pool()?;
+        let mut scratch=self.scratch();
+        let result=f(&mut HotLazyMarket::load(&mut scratch,&self.market())?)?;
+        let mut next=self.data.to_vec();
+        next[..self.prefix].copy_from_slice(&scratch);next[296]=6;
+        self.commit(next)?;
+        Ok(result)
+    }
+    pub fn claim_seat(&mut self,index:u16,owner:&[u8;32])->Result<(),StateError>{self.ordinary(|m|m.claim_seat(index,owner))}
+    pub fn credit(&mut self,asset:u8,index:u16,generation:u64,owner:&[u8;32],amount:u64,vaults:[u64;2])->Result<[u64;2],StateError>{self.ordinary(|m|m.credit(asset,index,generation,owner,amount,vaults))}
+    pub fn debit(&mut self,asset:u8,index:u16,generation:u64,owner:&[u8;32],amount:u64,vaults:[u64;2])->Result<WithdrawalPlan,StateError>{self.ordinary(|m|m.debit(asset,index,generation,owner,amount,vaults))}
+    pub fn place(&mut self,bid:bool,index:u16,generation:u64,owner:&[u8;32],qty:u64,price:u128,sqrt:u128)->Result<(),StateError>{self.ordinary(|m|m.place(bid,index,generation,owner,qty,price,sqrt))}
+    pub fn cancel(&mut self,bid:bool,index:u16,generation:u64,owner:&[u8;32],sequence:u64)->Result<(),StateError>{self.ordinary(|m|m.cancel(bid,index,generation,owner,sequence))}
+    pub fn execute_active(&mut self,bid:bool,fill:u64,limit:u64,vaults:[u64;2])->Result<(u64,[u64;2],Vec<u64>),StateError>{self.ordinary(|m|m.execute(bid,fill,limit,vaults))}
+    pub fn claim(&mut self,id:u64,index:u16,generation:u64,owner:&[u8;32],vaults:[u64;2])->Result<(u8,u64,[u64;2]),StateError>{self.ordinary(|m|m.claim(id,index,generation,owner,vaults))}
+    /// Convert funded free custody into explicitly segregated range principal;
+    /// no caller-supplied principal, mint amount or LP fee is trusted.
+    pub fn open_range(&mut self,index:u16,generation:u64,owner:&[u8;32],range:hybrid_engine::range_position::RangePosition,vaults:[u64;2])->Result<[u64;2],StateError>{
+        let seat=self.owner_seat(index,generation,owner)?;
+        let o=self.row(usize::from(index));
+        self.decode_pool()?;
+        if self.data[o..o+HOT_PASSIVE_ROW].iter().any(|b|*b!=0){return Err(StateError::Full);}
+        let (base,quote)=range.required_deposit(self.sqrt_price()).map_err(|_|StateError::InvalidAsk)?;
+        if base==0&&quote==0{return Err(StateError::InvalidAsk);}
+        let floor=Self::floors(self.data)?;
+        if (0..2).any(|a|vaults[a]<floor[a]){return Err(StateError::Unauthorized);}
+        let mut next=self.data.to_vec();
+        for (a,amount) in [base,quote].into_iter().enumerate(){
+            for off in [seat+40+a*16,176+a*8]{
+                let v=get_u64(&next,off).checked_sub(amount).ok_or(StateError::Unauthorized)?;
+                put_u64(&mut next,off,v);
+            }
+            let off=256+a*8;
+            let v=get_u64(&next,off).checked_add(amount).ok_or(StateError::Corrupt)?;
+            put_u64(&mut next,off,v);
+        }
+        put_u128(&mut next,o,range.lower_sqrt_price_x64);
+        put_u128(&mut next,o+16,range.upper_sqrt_price_x64);
+        put_u128(&mut next,o+32,range.liquidity);
+        put_u64(&mut next,o+48,base);put_u64(&mut next,o+56,quote);
+        if Self::floors(&next)?!=floor{return Err(StateError::Corrupt);}
+        self.commit(next)?;
+        Ok([base,quote])
+    }
+    /// Single-segment exact-in diagnostic only. Until the mixed router is
+    /// integrated, reject any active order on the executable side rather
+    /// than silently trade around it. Range crossings fail closed.
+    pub fn swap_passive(&mut self,buy:bool,gross:u64,min_out:u64,vaults:[u64;2])->Result<(crate::passive_execution::PricedSegment,[u64;2]),StateError>{
+        use crate::passive_execution::{apply_priced_segment,Direction};
+        let mut scratch=self.scratch();
+        let market=self.market();
+        // Borrow only the validated eager prefix to inspect active rows.
+        let active_prefix=HEADER+self.count*(SEAT+2*MULTI_ORDER_SLOTS*ORDER);
+        scratch[296]=4;scratch[304..312].fill(0);
+        let active=HotMarket::load(&mut scratch[..active_prefix],&market)?;
+        if (0..self.count*MULTI_ORDER_SLOTS).any(|i|get_u64(active.data,active.order_offset(!buy,i)+32)!=0){return Err(StateError::InvalidAsk);}
+        let (mut book,indices)=self.decode_pool()?;
+        let old=Self::floors(self.data)?;
+        if (0..2).any(|a|vaults[a]<old[a]){return Err(StateError::Unauthorized);}
+        let mut sqrt=self.sqrt_price();
+        let result=apply_priced_segment(&mut book,&mut sqrt,if buy{Direction::BuyBase}else{Direction::SellBase},gross,100,min_out).map_err(|_|StateError::InvalidAsk)?;
+        let input=usize::from(buy);
+        let output=1-input;
+        let mut projected=vaults;
+        projected[input]=projected[input].checked_add(gross).ok_or(StateError::Corrupt)?;
+        projected[output]=projected[output].checked_sub(result.output).ok_or(StateError::Unauthorized)?;
+        let mut next=self.data.to_vec();
+        put_u128(&mut next,self.prefix,sqrt);
+        for (i,p) in indices.into_iter().zip(book.positions.iter()){
+            let o=self.row(i);
+            for (j,v) in [p.base,p.quote,p.base_fees,p.quote_fees].into_iter().enumerate(){put_u64(&mut next,o+48+j*8,v);}
+        }
+        put_u64(&mut next,256,book.pool.base_reserve.checked_add(book.pool.accrued_base_fees).ok_or(StateError::Corrupt)?);
+        put_u64(&mut next,264,book.pool.quote_reserve.checked_add(book.pool.accrued_quote_fees).ok_or(StateError::Corrupt)?);
+        let floors=Self::floors(&next)?;
+        if floors[input]!=old[input].checked_add(gross).ok_or(StateError::Corrupt)?
+            ||floors[output]!=old[output].checked_sub(result.output).ok_or(StateError::Corrupt)?
+            ||(0..2).any(|a|projected[a]<floors[a]){return Err(StateError::Unauthorized);}
+        self.commit(next)?;
+        Ok((result,floors))
+    }
+    /// Redeem current principal and attributed fees back to authenticated
+    /// free custody; ordinary withdrawal is the only external payout path.
+    pub fn redeem(&mut self,index:u16,generation:u64,owner:&[u8;32],vaults:[u64;2])->Result<[u64;2],StateError>{
+        let seat=self.owner_seat(index,generation,owner)?;
+        let (mut book,indices)=self.decode_pool()?;
+        let j=indices.iter().position(|i|*i==usize::from(index)).ok_or(StateError::NotFound)?;
+        let (base,quote)=book.redeem(j).map_err(|_|StateError::Corrupt)?;
+        let floor=Self::floors(self.data)?;
+        if (0..2).any(|a|vaults[a]<floor[a]){return Err(StateError::Unauthorized);}
+        let mut next=self.data.to_vec();
+        let o=self.row(usize::from(index));next[o..o+HOT_PASSIVE_ROW].fill(0);
+        for (a,amount) in [base,quote].into_iter().enumerate(){
+            for off in [seat+40+a*16,176+a*8]{
+                let v=get_u64(&next,off).checked_add(amount).ok_or(StateError::Corrupt)?;
+                put_u64(&mut next,off,v);
+            }
+            let off=256+a*8;
+            let v=get_u64(&next,off).checked_sub(amount).ok_or(StateError::Corrupt)?;
+            put_u64(&mut next,off,v);
+        }
+        if Self::floors(&next)?!=floor{return Err(StateError::Corrupt);}
+        self.commit(next)?;
+        Ok([base,quote])
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn integrated_passive_ranges_and_lazy_liabilities_share_vaults(){
+        use hybrid_engine::range_position::RangePosition;
+        let mut b=vec![0;hot_passive_bytes(2).unwrap()];
+        let q=hybrid_engine::Q64;
+        initialize_passive_market(&mut b,2,[[1;32],[2;32],[3;32],[4;32],[5;32],[6;32]],254,[6,6],q).unwrap();
+        let mut m=HotPassiveMarket::load(&mut b,&[1;32]).unwrap();
+        for i in 0..2{
+            m.claim_seat(i,&[7+i as u8;32]).unwrap();
+        }
+        let mut v=[0u64;2];
+        for i in 0..2{
+            for a in 0..2{
+                m.credit(a,i,1,&[7+i as u8;32],2000,v).unwrap();
+                v[a as usize]+=2000;
+            }
+        }
+        let range=RangePosition{lower_sqrt_price_x64:q/2,upper_sqrt_price_x64:2*q,liquidity:1000};
+        for i in 0..2{
+            assert_eq!(m.open_range(i,1,&[7+i as u8;32],range,v).unwrap(),[500,500]);
+        }
+        assert_eq!(HotPassiveMarket::floors(m.data).unwrap(),v);
+        m.place(false,0,1,&[7;32],100,q,q).unwrap();
+        let before=m.data.to_vec();
+        assert!(m.swap_passive(true,101,1,v).is_err()); // cannot bypass active ASK
+        assert_eq!(m.data,&before[..]);
+        let (quote,floors,ids)=m.execute_active(false,100,101,v).unwrap();
+        assert_eq!((quote,ids),(101,vec![1]));
+        v=[v[0]-100,v[1]+101];assert_eq!(v,floors);
+        let before=m.data.to_vec();
+        assert!(m.swap_passive(true,101,u64::MAX,v).is_err());
+        assert!(m.redeem(0,1,&[8;32],v).is_err());
+        assert!(m.swap_passive(true,101,1,[v[0]-1,v[1]]).is_err());
+        assert_eq!(m.data,&before[..]);
+        let (buy,f)=m.swap_passive(true,101,1,v).unwrap();
+        assert_eq!(buy.fee,2);
+        v=[v[0]-buy.output,v[1]+101];assert_eq!(v,f);
+        let (sell,f)=m.swap_passive(false,101,1,v).unwrap();
+        assert_eq!(sell.fee,2);
+        v=[v[0]+101,v[1]-sell.output];assert_eq!(v,f);
+        assert_eq!(get_u64(m.data,200),100); // active claim untouched
+        let mut redeemed=[0u64;2];
+        let owed=[get_u64(m.data,256),get_u64(m.data,264)];
+        for i in 0..2{
+            let p=m.redeem(i,1,&[7+i as u8;32],v).unwrap();
+            for a in 0..2{redeemed[a]+=p[a];}
+        }
+        assert_eq!(redeemed,owed);
+        assert_eq!([get_u64(m.data,256),get_u64(m.data,264)],[0,0]);
+        let (asset,payout,f)=m.claim(1,0,1,&[7;32],v).unwrap();
+        assert_eq!((asset,payout),(1,100));
+        v[1]-=100;assert_eq!(v,f);
+        assert_eq!(get_u64(m.data,216),1); // active protocol fee retained
+    }
+
+
     use super::*;
     #[test]
     fn persistent_lazy_epochs_interleaved_claims_and_reuse(){
