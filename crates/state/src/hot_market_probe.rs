@@ -914,12 +914,7 @@ impl<'a> HotMarket<'a> {
     }
 }
 
-/// Native research layout 5. The prefix is layout 4 with a distinct
-/// layout byte; the tail segregates pending spent collateral and retains
-/// four immutable epoch rosters. No processor accepts this format yet.
-/// Historical spent locks are represented separately from resting locks,
-/// so neither cancellation nor ordinary debit can release them.
-pub // All persisted reserved bytes still participate in corruption checks.
+// All persisted reserved bytes still participate in corruption checks.
  // Word-at-a-time scanning avoids a byte loop over each empty epoch or
  // range. Safe slice reads, no alignment assumptions or unsafe casts.
 #[inline]
@@ -929,7 +924,12 @@ fn hot_all_zero(bytes:&[u8])->bool{
         &&words.remainder().iter().all(|b|*b==0)
 }
 
-const HOT_LAZY_EPOCHS:usize=4;
+/// Native research layout 5. The prefix is layout 4 with a distinct
+/// layout byte; the tail segregates pending spent collateral and retains
+/// four immutable epoch rosters. No processor accepts this format yet.
+/// Historical spent locks are represented separately from resting locks,
+/// so neither cancellation nor ordinary debit can release them.
+pub const HOT_LAZY_EPOCHS:usize=4;
 const HOT_LAZY_EPOCH_HEADER:usize=64;
 const HOT_LAZY_ROW:usize=80;
 pub struct HotLazyMarket<'a>{
