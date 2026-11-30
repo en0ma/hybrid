@@ -519,7 +519,7 @@ impl<'a> HotMarket<'a> {
                 continue;
             }
             let row=AskEntry{price_x64:get_u128(self.data,o),sqrt_price_x64:get_u128(self.data,o+16),base_qty:qty,sequence:get_u64(self.data,o+40)};
-            row.validate()?;
+            hot_validate_row(row)?;
             let maker=i/slots;
             let seat=HEADER+maker*SEAT;
             let lock=if bid{hybrid_engine::quote_for_base_at_price(qty,row.price_x64).map_err(|_|StateError::Corrupt)?}else{qty};
@@ -925,9 +925,32 @@ impl<'a> HotMarket<'a> {
  // range. Safe slice reads, no alignment assumptions or unsafe casts.
 #[inline]
 fn hot_all_zero(bytes:&[u8])->bool{
-    let mut words=bytes.chunks_exact(8);
+    // Four words per iteration amortize loop/bounds overhead. Exact
+    // bitwise OR: every byte must be zero, including the tail.
+    let mut blocks=bytes.chunks_exact(32);
+    if !blocks.all(|b|{
+        (get_u64(b,0)|get_u64(b,8)|get_u64(b,16)|get_u64(b,24))==0
+    }){return false;}
+    let mut words=blocks.remainder().chunks_exact(8);
     words.all(|w|u64::from_le_bytes(w.try_into().unwrap())==0)
         &&words.remainder().iter().all(|b|*b==0)
+}
+
+// Exact fast path for integer Q64 square roots. For s=k*2^64,
+// floor(s*s/2^64)=k*k*2^64 and floor((s+1)^2/2^64)
+// is that value + 2*k. For all other inputs and all failures
+// defer to the original validator (including its exact error).
+#[inline]
+fn hot_validate_row(row:AskEntry)->Result<(),StateError>{
+    let k=(row.sqrt_price_x64>>64) as u64;
+    if row.sequence!=0&&row.base_qty!=0&&k!=0&&k<=u64::from(u32::MAX)
+        &&row.sqrt_price_x64 as u64==0{
+        let lower=u128::from(k*k)<<64;
+        if row.price_x64>=lower&&row.price_x64-lower<u128::from(k*2){
+            return Ok(());
+        }
+    }
+    row.validate()
 }
 
 /// Native research layout 5. The prefix is layout 4 with a distinct
@@ -1022,9 +1045,12 @@ impl<'a> HotLazyMarket<'a>{
                 ||self.data[e+56..e+64]!=[0;8]||bits>>self.count!=0{return Err(StateError::Corrupt);}
             ids[slot]=id;
             let mut roster=0u64;
+            let price=get_u128(self.data,e+16);
+            let sqrt=get_u128(self.data,e+32);
             for i in 0..self.count{
                 let r=self.row(e,i);
                 if hot_all_zero(&self.data[r..r+HOT_LAZY_ROW]){continue;}
+                let first=roster==0;
                 roster|=1u64<<i;
                 let seat=HEADER+i*SEAT;
                 let generation=get_u64(self.data,r+32);
@@ -1033,7 +1059,11 @@ impl<'a> HotLazyMarket<'a>{
                 let spent=get_u64(self.data,r+56);
                 let payout=get_u64(self.data,r+64);
                 let fee=get_u64(self.data,r+72);
-                AskEntry{price_x64:get_u128(self.data,e+16),sqrt_price_x64:get_u128(self.data,e+32),base_qty:weight,sequence}.validate()?;
+                // Price/sqrt are shared by every roster row. Validate the
+                // pair exactly once, retaining individual nonzero checks.
+                if first||sequence==0||weight==0{
+                    hot_validate_row(AskEntry{price_x64:price,sqrt_price_x64:sqrt,base_qty:weight,sequence})?;
+                }
                 if self.data[r..r+32]!=self.data[seat..seat+32]||self.data[r..r+32]==[0;32]
                     ||generation==0||generation!=get_u64(self.data,seat+32)||sequence>=get_u64(self.data,288)
                     ||(side==0&&spent>weight)||(side==1&&payout.checked_add(fee).ok_or(StateError::Corrupt)?>weight)
@@ -1584,6 +1614,24 @@ impl<'a> HotPassiveMarket<'a>{
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hot_integer_sqrt_validation_matches_reference(){
+        let q=hybrid_engine::Q64;
+        for k in [1u64,2,3,17,65535,u64::from(u32::MAX),u64::from(u32::MAX)+1,u64::MAX]{
+            let sqrt=u128::from(k)*q;
+            let lower=(u128::from(k)*u128::from(k)).checked_mul(q);
+            for price in [Some(0),Some(q),lower,lower.and_then(|x|x.checked_sub(1)),
+                lower.and_then(|x|x.checked_add(u128::from(k)*2-1)),
+                lower.and_then(|x|x.checked_add(u128::from(k)*2)),Some(u128::MAX)].into_iter().flatten(){
+                for root in [sqrt,sqrt-1,sqrt+1]{
+                    for (weight,sequence) in [(1,1),(0,1),(1,0)]{
+                        let row=AskEntry{price_x64:price,sqrt_price_x64:root,base_qty:weight,sequence};
+                        assert_eq!(hot_validate_row(row),row.validate(),"price={price} sqrt={root}");
+                    }
+                }
+            }
+        }
+    }
     #[test]
     fn word_zero_scan_matches_every_reserved_byte(){
         for len in [0usize,1,7,8,9,16,48,64,80,144,224,1344]{
