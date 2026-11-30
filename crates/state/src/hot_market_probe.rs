@@ -1137,35 +1137,44 @@ impl<'a> HotLazyMarket<'a>{
         let mut roster=0u64;
         let mut debit=0u64;
         let mut credit=0u64;
+        // All nonempty rows share one immutable price/sqrt pair.
+        // Validate on the first occupied row, keeping the exact
+        // per-row sequence and weight requirements separately.
+        let mut price_checked=false;
         for i in 0..N{
             let start=HOT_LAZY_EPOCH_HEADER+i*HOT_LAZY_ROW;
             let row=&epoch[start..start+HOT_LAZY_ROW];
             let seat=&seats[i*SEAT..(i+1)*SEAT];
             let spent=get_u64(row,56);
-            let mut expected=[0u64;2];
+            let mut expected_spent=0u64;
             if spent!=0||!hot_all_zero(row){
-                let first=roster==0;
                 let mask=1u64<<i;
                 roster|=mask;
                 let generation=get_u64(row,32);
                 let sequence=get_u64(row,40);
                 let weight=get_u64(row,48);
                 let payout=get_u64(row,64);
-                let fee=get_u64(row,72);
-                if first||sequence==0||weight==0{
+                if sequence==0||weight==0{return Err(StateError::InvalidAsk);}
+                if !price_checked{
                     hot_validate_row(AskEntry{price_x64:price,sqrt_price_x64:sqrt,base_qty:weight,sequence})?;
+                    price_checked=true;
                 }
-                if row[..32]!=seat[..32]||row[..32]==[0;32]
-                    ||generation==0||generation!=get_u64(seat,32)||sequence>=next_sequence
-                    ||(side==0&&spent>weight)||(side==1&&payout.checked_add(fee).ok_or(StateError::Corrupt)?>weight)
+                if row[..40]!=seat[..40]||row[..32]==[0;32]
+                    ||generation==0||sequence>=next_sequence
+                    ||(side==0&&spent>weight)||(side==1&&payout.checked_add(get_u64(row,72)).ok_or(StateError::Corrupt)?>weight)
                     ||spent==0||payout==0{return Err(StateError::Corrupt);}
                 if bits&mask==0{
                     debit=debit.checked_add(spent).ok_or(StateError::Corrupt)?;
                     credit=credit.checked_add(payout).ok_or(StateError::Corrupt)?;
-                    expected[side]=spent;
+                    expected_spent=spent;
                 }
             }
-            if expected!=[get_u64(pending,i*16),get_u64(pending,i*16+8)]{return Err(StateError::Corrupt);}
+            // The opposite pending asset is zero in a single epoch,
+            // including empty and claimed rows. Compare both exact
+            // words without constructing a dynamically indexed pair.
+            let pending_row=&pending[i*16..i*16+16];
+            let (base,quote)=if side==0{(expected_spent,0)}else{(0,expected_spent)};
+            if get_u64(pending_row,0)!=base||get_u64(pending_row,8)!=quote{return Err(StateError::Corrupt);}
         }
         if roster==0||bits&!roster!=0{return Err(StateError::Corrupt);}
         let (credits,debits)=if side==0{([0,credit],[debit,0])}else{([credit,0],[0,debit])};
@@ -1771,6 +1780,15 @@ mod tests {
                 let (_,f,_)=m.execute(bid,fill,limit,v).unwrap();v=f;
                 assert_eq!(m.validate_journal().unwrap(),14);
                 assert_eq!(m.validate_journal(),m.validate_journal_sized::<0>());
+                // The optimized first-epoch scanner must agree with
+                // the general validator on every byte of the live epoch,
+                // per-seat pending ledger and header reserve counters.
+                for off in (m.prefix..m.epoch(1)).chain(192..208).chain(272..288){
+                    let old=m.data[off];
+                    m.data[off]^=1;
+                    assert_eq!(m.validate_journal().is_ok(),m.validate_journal_sized::<0>().is_ok(),"live epoch count={count} bid={bid} off={off}");
+                    m.data[off]=old;
+                }
                 let tail=m.epoch(1);
                 for off in tail..m.data.len(){
                     m.data[off]^=1;
