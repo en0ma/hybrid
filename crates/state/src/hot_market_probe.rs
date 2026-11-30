@@ -1046,6 +1046,94 @@ impl<'a> HotLazyMarket<'a>{
             if id>=next_id||ids.contains(&id)||side>1||epoch[9..16]!=[0;7]
                 ||get_u64(epoch,56)!=0||bits>>self.count!=0{return Err(StateError::Corrupt);}
             ids[slot]=id;
+            let (roster,epoch_debit,epoch_credit)=if side==0{
+                Self::scan_epoch_rows::<false>(epoch,seats,&mut pending[..self.count],next_sequence,bits)?
+            }else{
+                Self::scan_epoch_rows::<true>(epoch,seats,&mut pending[..self.count],next_sequence,bits)?
+            };
+            if roster==0||bits&!roster!=0{return Err(StateError::Corrupt);}
+            if bits==roster{reusable|=1u8<<slot;}
+            // Nonnegative checked sums are associative. Fold each
+            // epoch's exact unclaimed contributions into global totals
+            // once, not through dynamic global indices per maker.
+            debits[side]=debits[side].checked_add(epoch_debit).ok_or(StateError::Corrupt)?;
+            credits[1-side]=credits[1-side].checked_add(epoch_credit).ok_or(StateError::Corrupt)?;
+        }
+        if credits!=[get_u64(self.data,192),get_u64(self.data,200)]
+            ||debits!=[get_u64(self.data,272),get_u64(self.data,280)]{return Err(StateError::Corrupt);}
+        let pending_bytes=&self.data[self.prefix..self.prefix+self.count*16];
+        for (expected,row) in pending[..self.count].iter().zip(pending_bytes.chunks_exact(16)){
+            if *expected!=[get_u64(row,0),get_u64(row,8)]{return Err(StateError::Corrupt);}
+        }
+        Ok(reusable)
+    }
+    // Specialize each epoch's constant side. Every row (including
+    // claimed rows) still receives full validation; only unclaimed
+    // contributions enter the exact same checked reserve sums.
+    #[inline]
+    fn scan_epoch_rows<const BID:bool>(epoch:&[u8],seats:&[u8],pending:&mut [[u64;2]],next_sequence:u64,bits:u64)->Result<(u64,u64,u64),StateError>{
+        let mut roster=0u64;
+        let mut debit=0u64;
+        let mut credit=0u64;
+        let price=get_u128(epoch,16);
+        let sqrt=get_u128(epoch,32);
+        for (i,((row,seat),pending_pair)) in epoch[HOT_LAZY_EPOCH_HEADER..].chunks_exact(HOT_LAZY_ROW)
+            .zip(seats.chunks_exact(SEAT)).zip(pending.iter_mut()).enumerate(){
+            let row:&[u8;HOT_LAZY_ROW]=row.try_into().map_err(|_|StateError::Corrupt)?;
+            let seat:&[u8;SEAT]=seat.try_into().map_err(|_|StateError::Corrupt)?;
+            let spent=get_u64(row,56);
+            if spent==0&&hot_all_zero(row){continue;}
+            let first=roster==0;
+            let mask=1u64<<i;
+            roster|=mask;
+            let generation=get_u64(row,32);
+            let sequence=get_u64(row,40);
+            let weight=get_u64(row,48);
+            let payout=get_u64(row,64);
+            if first||sequence==0||weight==0{
+                hot_validate_row(AskEntry{price_x64:price,sqrt_price_x64:sqrt,base_qty:weight,sequence})?;
+            }
+            // Fixed 40-byte identity comparison includes generation.
+            if row[..40]!=seat[..40]||row[..32]==[0;32]||generation==0
+                ||sequence>=next_sequence||spent==0||payout==0
+                ||(!BID&&spent>weight)
+                ||(BID&&payout.checked_add(get_u64(row,72)).ok_or(StateError::Corrupt)?>weight){
+                return Err(StateError::Corrupt);
+            }
+            if bits&mask==0{
+                debit=debit.checked_add(spent).ok_or(StateError::Corrupt)?;
+                credit=credit.checked_add(payout).ok_or(StateError::Corrupt)?;
+                let n=&mut pending_pair[usize::from(BID)];
+                *n=n.checked_add(spent).ok_or(StateError::Corrupt)?;
+            }
+        }
+        Ok((roster,debit,credit))
+    }
+    #[cfg(test)]
+    fn validate_journal_reference(&self)->Result<u8,StateError>{
+        let mut reusable=0u8;
+        let mut credits=[0u64;2];
+        let mut debits=[0u64;2];
+        let mut pending=[[0u64;2];MULTI_ORDER_MAX_SEATS];
+        let mut ids=[0u64;HOT_LAZY_EPOCHS];
+        let next_id=get_u64(self.data,304);
+        let next_sequence=get_u64(self.data,288);
+        let epoch_bytes=HOT_LAZY_EPOCH_HEADER+self.count*HOT_LAZY_ROW;
+        let seats=&self.data[HEADER..HEADER+self.count*SEAT];
+        let epochs=&self.data[self.prefix+self.count*16..];
+        for (slot,epoch) in epochs.chunks_exact(epoch_bytes).enumerate(){
+            let id=get_u64(epoch,0);
+            if id==0{
+                // The already-read zero ID covers the first eight bytes.
+                if !hot_all_zero(&epoch[8..]){return Err(StateError::Corrupt);}
+                reusable|=1u8<<slot;
+                continue;
+            }
+            let side=usize::from(epoch[8]);
+            let bits=get_u64(epoch,48);
+            if id>=next_id||ids.contains(&id)||side>1||epoch[9..16]!=[0;7]
+                ||get_u64(epoch,56)!=0||bits>>self.count!=0{return Err(StateError::Corrupt);}
+            ids[slot]=id;
             let mut roster=0u64;
             let mut epoch_debit=0u64;
             let mut epoch_credit=0u64;
@@ -1664,6 +1752,43 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn specialized_journal_scan_matches_prior_validator_for_both_sides(){
+        let q=hybrid_engine::Q64;
+        for bid in [false,true]{
+            let mut b=vec![0;hot_lazy_bytes(8).unwrap()];
+            initialize_lazy_market(&mut b,8,[[1;32],[2;32],[3;32],[4;32],[5;32],[6;32]],254,[6,6]).unwrap();
+            let mut m=HotLazyMarket::load(&mut b,&[1;32]).unwrap();
+            let mut v=[0u64,0];
+            for i in 0..8u16{
+                let owner=[7+i as u8;32];
+                let asset=usize::from(bid);
+                m.claim_seat(i,&owner).unwrap();
+                m.credit(asset as u8,i,1,&owner,100,v).unwrap();
+                v[asset]+=100;
+                m.place(bid,i,1,&owner,100,q,q).unwrap();
+            }
+            let (_,f,ids)=m.execute(bid,800,if bid{800}else{808},v).unwrap();
+            assert_eq!(ids,vec![1]);
+            assert_eq!(m.validate_journal(),m.validate_journal_reference());
+            v=f;
+            for i in [7u16,0,6,1]{
+                let (_,_,f)=m.claim(1,i,1,&[7+i as u8;32],v).unwrap();
+                v=f;
+                assert_eq!(m.validate_journal(),m.validate_journal_reference());
+            }
+            // Every journal and per-seat reserve byte receives a
+            // deterministic single-byte perturbation, then is restored.
+            for off in (m.prefix..m.data.len()).chain(192..208).chain(272..288){
+                let original=m.data[off];
+                m.data[off]^=1;
+                assert_eq!(m.validate_journal().is_ok(),m.validate_journal_reference().is_ok(),"bid={bid} off={off}");
+                m.data[off]=original;
+            }
+            assert_eq!(m.validate_journal(),m.validate_journal_reference());
+        }
+    }
+
     #[test]
     fn eight_maker_claim_reconciles_epoch_totals_and_other_vault_floor(){
         let q=hybrid_engine::Q64;
