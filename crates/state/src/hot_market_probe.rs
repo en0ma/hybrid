@@ -919,7 +919,17 @@ impl<'a> HotMarket<'a> {
 /// four immutable epoch rosters. No processor accepts this format yet.
 /// Historical spent locks are represented separately from resting locks,
 /// so neither cancellation nor ordinary debit can release them.
-pub const HOT_LAZY_EPOCHS:usize=4;
+pub // All persisted reserved bytes still participate in corruption checks.
+ // Word-at-a-time scanning avoids a byte loop over each empty epoch or
+ // range. Safe slice reads, no alignment assumptions or unsafe casts.
+#[inline]
+fn hot_all_zero(bytes:&[u8])->bool{
+    let mut words=bytes.chunks_exact(8);
+    words.all(|w|u64::from_le_bytes(w.try_into().unwrap())==0)
+        &&words.remainder().iter().all(|b|*b==0)
+}
+
+const HOT_LAZY_EPOCHS:usize=4;
 const HOT_LAZY_EPOCH_HEADER:usize=64;
 const HOT_LAZY_ROW:usize=80;
 pub struct HotLazyMarket<'a>{
@@ -949,6 +959,13 @@ impl<'a> HotLazyMarket<'a>{
     // check the header. Layout 6 is accepted only by the private parent
     // loader, which also checks the passive suffix and its liabilities.
     fn load_layout(data:&'a mut [u8],market:&[u8;32],layout:u8)->Result<Self,StateError>{
+        let state=Self::load_layout_header(data,market,layout)?;
+        state.validate_journal()?;
+        Ok(state)
+    }
+    // Private shape/binding check only. Callers must reconcile the
+    // journal before any transition or use the full loader above.
+    fn load_layout_header(data:&'a mut [u8],market:&[u8;32],layout:u8)->Result<Self,StateError>{
         if data.len()<HEADER||data[296]!=layout||data[..8]!=MAGIC||data[8]!=2
             ||data[14..16]!=[0;2]||data[16..48]!=*market
             ||data[297..304]!=[0;7]||data[312..320]!=[0;8]||get_u64(data,304)==0||get_u64(data,288)==0
@@ -959,9 +976,7 @@ impl<'a> HotLazyMarket<'a>{
         let count=usize::from(get_u16(data,12));
         if data.len()!=hot_lazy_bytes(count)?{return Err(StateError::Corrupt);}
         let prefix=HEADER+count*(SEAT+2*MULTI_ORDER_SLOTS*ORDER);
-        let state=Self{data,count,prefix};
-        state.validate_journal()?;
-        Ok(state)
+        Ok(Self{data,count,prefix})
     }
     pub fn mint(&self,asset:usize)->&[u8]{&self.data[48+asset*32..80+asset*32]}
     pub fn vault(&self,asset:usize)->&[u8]{&self.data[112+asset*32..144+asset*32]}
@@ -980,7 +995,8 @@ impl<'a> HotLazyMarket<'a>{
     }
     fn row(&self,epoch:usize,i:usize)->usize{epoch+HOT_LAZY_EPOCH_HEADER+i*HOT_LAZY_ROW}
     fn pending_offset(&self,i:usize,asset:usize)->usize{self.prefix+i*16+asset*8}
-    fn validate_journal(&self)->Result<(),StateError>{
+    fn validate_journal(&self)->Result<u8,StateError>{
+        let mut reusable=0u8;
         let mut credits=[0u64;2];
         let mut debits=[0u64;2];
         let mut pending=[[0u64;2];MULTI_ORDER_MAX_SEATS];
@@ -990,7 +1006,8 @@ impl<'a> HotLazyMarket<'a>{
             let id=get_u64(self.data,e);
             let end=e+HOT_LAZY_EPOCH_HEADER+self.count*HOT_LAZY_ROW;
             if id==0{
-                if self.data[e..end].iter().any(|b|*b!=0){return Err(StateError::Corrupt);}
+                if !hot_all_zero(&self.data[e..end]){return Err(StateError::Corrupt);}
+                reusable|=1u8<<slot;
                 continue;
             }
             let side=usize::from(self.data[e+8]);
@@ -1001,7 +1018,7 @@ impl<'a> HotLazyMarket<'a>{
             let mut roster=0u64;
             for i in 0..self.count{
                 let r=self.row(e,i);
-                if self.data[r..r+HOT_LAZY_ROW].iter().all(|b|*b==0){continue;}
+                if hot_all_zero(&self.data[r..r+HOT_LAZY_ROW]){continue;}
                 roster|=1u64<<i;
                 let seat=HEADER+i*SEAT;
                 let generation=get_u64(self.data,r+32);
@@ -1022,6 +1039,7 @@ impl<'a> HotLazyMarket<'a>{
                 }
             }
             if roster==0||bits&!roster!=0{return Err(StateError::Corrupt);}
+            if bits==roster{reusable|=1u8<<slot;}
         }
         for asset in 0..2{
             if credits[asset]!=get_u64(self.data,192+asset*8)||debits[asset]!=get_u64(self.data,272+asset*8){return Err(StateError::Corrupt);}
@@ -1029,7 +1047,7 @@ impl<'a> HotLazyMarket<'a>{
                 if pending[i][asset]!=get_u64(self.data,self.pending_offset(i,asset)){return Err(StateError::Corrupt);}
             }
         }
-        Ok(())
+        Ok(reusable)
     }
     fn write_prefix(&mut self,bytes:&[u8]){
         let id=get_u64(self.data,304);
@@ -1071,22 +1089,13 @@ impl<'a> HotLazyMarket<'a>{
     /// Native atomic candidate; a processor must authenticate accounts and
     /// atomically transfer the taker amounts before this can be dispatched.
     pub fn execute(&mut self,bid:bool,fill:u64,limit:u64,vaults:[u64;2])->Result<(u64,[u64;2],Vec<u64>),StateError>{
-        self.validate_journal()?;
+        let reusable=self.validate_journal()?;
         let scratch=self.scratch();
         let market:[u8;32]=self.data[16..48].try_into().map_err(|_|StateError::Corrupt)?;
         let plan=HotMarket::plan_lazy_owned(scratch,&market,bid,fill,limit,vaults)?;
         let side=usize::from(bid);
-        let mut free=Vec::new();
-        for slot in 0..HOT_LAZY_EPOCHS{
-            let e=self.epoch(slot);
-            let mut roster=0u64;
-            for i in 0..self.count{
-                let r=self.row(e,i);
-                if self.data[r..r+HOT_LAZY_ROW].iter().any(|b|*b!=0){roster|=1u64<<i;}
-            }
-            if get_u64(self.data,e)==0||get_u64(self.data,e+48)==roster{free.push(slot);}
-        }
-        if free.len()<plan.ticks.len(){return Err(StateError::Full);}
+        if (reusable.count_ones() as usize)<plan.ticks.len(){return Err(StateError::Full);}
+        let mut free=(0..HOT_LAZY_EPOCHS).filter(|slot|reusable&(1u8<<slot)!=0);
         let next_id=get_u64(self.data,304);
         let after_id=next_id.checked_add(plan.ticks.len() as u64).ok_or(StateError::Corrupt)?;
         // Stage a complete transition; validation failure never burns a slot.
@@ -1097,7 +1106,7 @@ impl<'a> HotLazyMarket<'a>{
         put_u64(&mut next,304,after_id);
         let mut ids=Vec::new();
         for (j,tick) in plan.ticks.iter().enumerate(){
-            let e=self.epoch(free[j]);
+            let e=self.epoch(free.next().ok_or(StateError::Corrupt)?);
             let end=e+HOT_LAZY_EPOCH_HEADER+self.count*HOT_LAZY_ROW;
             next[e..end].fill(0);
             let id=next_id+j as u64;
@@ -1114,7 +1123,7 @@ impl<'a> HotLazyMarket<'a>{
                 if debit==0&&credit==0&&fee==0{continue;}
                 if debit==0||credit==0{return Err(StateError::InvalidAsk);}
                 let r=self.row(e,i);
-                if next[r..r+HOT_LAZY_ROW].iter().any(|b|*b!=0){return Err(StateError::Corrupt);}
+                if !hot_all_zero(&next[r..r+HOT_LAZY_ROW]){return Err(StateError::Corrupt);}
                 next[r..r+32].copy_from_slice(&claim.owner);
                 for (k,v) in [claim.generation,claim.sequence,claim.weight,debit,credit,fee].into_iter().enumerate(){put_u64(&mut next,r+32+k*8,v);}
                 // Immediate oracle credited the maker; move credit out of
@@ -1244,7 +1253,7 @@ impl<'a> HotPassiveMarket<'a>{
         let mut indices=Vec::new();
         for i in 0..self.count{
             let o=self.row(i);
-            if self.data[o..o+HOT_PASSIVE_ROW].iter().all(|b|*b==0){continue;}
+            if hot_all_zero(&self.data[o..o+HOT_PASSIVE_ROW]){continue;}
             let seat=HEADER+i*SEAT;
             if self.data[seat..seat+32]==[0;32]||get_u64(self.data,seat+32)==0{return Err(StateError::Corrupt);}
             let range=RangePosition{lower_sqrt_price_x64:get_u128(self.data,o),upper_sqrt_price_x64:get_u128(self.data,o+16),liquidity:get_u128(self.data,o+32)};
@@ -1286,7 +1295,9 @@ impl<'a> HotPassiveMarket<'a>{
         // writing. Claims write only reserve/bitmap fields. The LP suffix
         // is outside this borrow and cannot be changed. No second copy or
         // second wrapper-level validation of the same completed transition.
-        f(&mut HotLazyMarket::load_layout(&mut self.data[..self.prefix],&market,6)?)
+        // All private ordinary targets reconcile the full journal
+        // themselves before writing. Do not scan it twice here.
+        f(&mut HotLazyMarket::load_layout_header(&mut self.data[..self.prefix],&market,6)?)
     }
     pub fn claim_seat(&mut self,index:u16,owner:&[u8;32])->Result<(),StateError>{self.ordinary(|m|m.claim_seat(index,owner))}
     pub fn credit(&mut self,asset:u8,index:u16,generation:u64,owner:&[u8;32],amount:u64,vaults:[u64;2])->Result<[u64;2],StateError>{self.ordinary(|m|m.credit(asset,index,generation,owner,amount,vaults))}
@@ -1301,7 +1312,7 @@ impl<'a> HotPassiveMarket<'a>{
         let seat=self.owner_seat(index,generation,owner)?;
         let o=self.row(usize::from(index));
         self.decode_pool()?;
-        if self.data[o..o+HOT_PASSIVE_ROW].iter().any(|b|*b!=0){return Err(StateError::Full);}
+        if !hot_all_zero(&self.data[o..o+HOT_PASSIVE_ROW]){return Err(StateError::Full);}
         let (base,quote)=range.required_deposit(self.sqrt_price()).map_err(|_|StateError::InvalidAsk)?;
         if base==0&&quote==0{return Err(StateError::InvalidAsk);}
         let floor=Self::floors(self.data)?;
@@ -1473,6 +1484,38 @@ impl<'a> HotPassiveMarket<'a>{
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn word_zero_scan_matches_every_reserved_byte(){
+        for len in [0usize,1,7,8,9,16,48,64,80,144,224,1344]{
+            let mut data=vec![0u8;len+1];
+            assert!(hot_all_zero(&data[1..]));
+            for i in 0..len{
+                data[1+i]=0x80;
+                assert!(!hot_all_zero(&data[1..]),"len={len} byte={i}");
+                data[1+i]=0;
+            }
+        }
+    }
+    #[test]
+    fn journal_reusable_mask_matches_authenticated_empty_and_claimed_slots(){
+        let mut b=vec![0;hot_lazy_bytes(1).unwrap()];
+        initialize_lazy_market(&mut b,1,[[1;32],[2;32],[3;32],[4;32],[5;32],[6;32]],254,[6,6]).unwrap();
+        let mut m=HotLazyMarket::load(&mut b,&[1;32]).unwrap();
+        assert_eq!(m.validate_journal().unwrap(),15);
+        let last=m.epoch(3)+HOT_LAZY_EPOCH_HEADER+HOT_LAZY_ROW-1;
+        m.data[last]=1;
+        assert!(m.validate_journal().is_err());
+        m.data[last]=0;
+        m.claim_seat(0,&[7;32]).unwrap();
+        m.credit(0,0,1,&[7;32],100,[0,0]).unwrap();
+        let q=hybrid_engine::Q64;
+        m.place(false,0,1,&[7;32],100,q,q).unwrap();
+        let (_,f,ids)=m.execute(false,100,101,[100,0]).unwrap();
+        assert_eq!(ids,vec![1]);
+        assert_eq!(m.validate_journal().unwrap(),14);
+        m.claim(1,0,1,&[7;32],f).unwrap();
+        assert_eq!(m.validate_journal().unwrap(),15);
+    }
     #[test]
     fn mixed_route_atomic_price_priority_both_directions(){
         use hybrid_engine::range_position::RangePosition;
