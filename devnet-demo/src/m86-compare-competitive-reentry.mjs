@@ -7,8 +7,8 @@ const files=d=>readdirSync(d,{withFileTypes:true}).flatMap(e=>e.isDirectory()?fi
 const historical={1:{hybrid:9273,manifest:11852},8:{hybrid:38555,manifest:41358}};
 const results=[];
 for(const n of [1,8]){
- let baseline;
- for(const mode of n===1?["narrow","integrated-eager","integrated-lazy"]:["narrow","integrated-eager"]){
+ let baseline,integratedElf;
+ for(const mode of ["narrow","integrated-eager","integrated-lazy"]){
   const paths=files(join(root,"m86-competitive-reentry-"+mode+"-"+n+"-"+run)).filter(x=>x.endsWith("/m86-competitive-reentry.json"));
   fail(paths.length===1,"Missing unique evidence");
   const r=JSON.parse(readFileSync(paths[0],"utf8"));
@@ -23,9 +23,11 @@ for(const n of [1,8]){
   if(!baseline)baseline={r,row};else{
    fail(r.manifestBuild.elfSha256===baseline.r.manifestBuild.elfSha256&&eq(row.makerOwners,baseline.row.makerOwners)&&row.taker===baseline.row.taker&&row.baseMint===baseline.row.baseMint&&row.quoteMint===baseline.row.quoteMint&&["hybrid","manifest"].every(k=>eq(row[k].walletKeys,baseline.row[k].walletKeys)&&eq(row[k].finalWallets,baseline.row[k].finalWallets)),"Fixture/economic mismatch");
    fail(r.hybridBuild.elfSha256!==baseline.r.hybridBuild.elfSha256,"Full feature ELF missing");
+   if(mode==="integrated-eager")integratedElf=r.hybridBuild.elfSha256;
+   else fail(r.hybridBuild.elfSha256===integratedElf,"Eager/lazy full-feature ELF mismatch");
   }
   const hc=h.metrics.settlementComputeUnits,mc=m.metrics.settlementComputeUnits;
   results.push({makers:n,mode,layout,historical:historical[n],hybridElf:r.hybridBuild,manifestElf:r.manifestBuild,hybrid:h.metrics,manifest:m.metrics,finalLamports:{hybrid:h.footprint.lamports,manifest:m.footprint.lamports},settlementRatio:hc/mc,beatsManifest:hc<mc,withinElfBudget:r.hybridBuild.elfBytes<=458752});
  }
 }
-console.log(JSON.stringify({scope:"Same signed ASK full-fill workload; one trial, not M86 acceptance",head,run,results,unmeasured:["layout 6 eight makers: research processor cap 2 seats","other three M86 workloads","20 randomized trials per workload","full feature and security acceptance"]},null,2));
+console.log(JSON.stringify({scope:"Same signed ASK full-fill workload; one trial, not M86 acceptance",head,run,results,unmeasured:["eight-seat capacity beyond this signed full-fill workload","other three M86 workloads","20 randomized trials per workload","full feature and security acceptance"]},null,2));

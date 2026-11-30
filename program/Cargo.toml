@@ -27,6 +27,8 @@ cu-hot-compact-cpi = ["cu-hot-ask-fast"]
 cu-hot-lazy = ["cu-hot-ask-fast"]
 cu-hot-passive = ["cu-hot-lazy"]
 cu-hot-mixed = ["cu-hot-passive"]
+# Explicit wider-capacity research probe; default cap remains two.
+cu-hot-passive-eight = ["cu-hot-mixed"]
 
 [dependencies]
 hybrid-engine.workspace = true
