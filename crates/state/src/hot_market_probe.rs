@@ -925,15 +925,13 @@ impl<'a> HotMarket<'a> {
  // range. Safe slice reads, no alignment assumptions or unsafe casts.
 #[inline]
 fn hot_all_zero(bytes:&[u8])->bool{
-    // Four words per iteration amortize loop/bounds overhead. Exact
-    // bitwise OR: every byte must be zero, including the tail.
-    let mut blocks=bytes.chunks_exact(32);
-    if !blocks.all(|b|{
-        (get_u64(b,0)|get_u64(b,8)|get_u64(b,16)|get_u64(b,24))==0
-    }){return false;}
-    let mut words=blocks.remainder().chunks_exact(8);
-    words.all(|w|u64::from_le_bytes(w.try_into().unwrap())==0)
-        &&words.remainder().iter().all(|b|*b==0)
+    // Every supported journal/row fits this static block. Slice equality
+    // permits the compiler's bulk byte comparison rather than our own
+    // repeated word reads. No alignment, unsafe casts, or ignored padding.
+    // Keep an exact fallback for arbitrary larger inputs.
+    static ZERO:[u8;64+MULTI_ORDER_MAX_SEATS*80]=[0;64+MULTI_ORDER_MAX_SEATS*80];
+    if let Some(zero)=ZERO.get(..bytes.len()){bytes==zero}
+    else{bytes.iter().all(|b|*b==0)}
 }
 
 // Exact fast path for integer Q64 square roots. For s=k*2^64,
@@ -1640,7 +1638,7 @@ mod tests {
     }
     #[test]
     fn word_zero_scan_matches_every_reserved_byte(){
-        for len in [0usize,1,7,8,9,16,48,64,80,144,224,1344]{
+        for len in [0usize,1,7,8,9,16,48,64,80,144,224,704,1344,1345]{
             let mut data=vec![0u8;len+1];
             assert!(hot_all_zero(&data[1..]));
             for i in 0..len{

@@ -169,7 +169,7 @@ async function hybrid(f,accounts,result){
  const n=f.makers.length,fill=ORDER*BigInt(n),fee=fill/100n;
  const prefix=320+n*(72+4*48),lazyEnd=prefix+n*16+4*(64+n*80);
  const space=layout===1?320+n*120:layout===4?prefix:lazyEnd+16+n*80;
- fail(layout!==6||n<=2,"Integrated layout-6 on-chain seat cap");
+ fail(layout!==6||n<=8,"Explicit layout-6 eight-seat research cap");
  result.layout=layout;
  result.market=pk(mk);result.priceAtoms="1";
  // Two signed classic SPL vault creations. Audit target is the actual vault

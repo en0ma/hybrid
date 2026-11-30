@@ -18,6 +18,10 @@ fn map_state(e: StateError) -> ProgramError {
     }
 }
 
+// Keep the existing two-seat cap unless the dedicated research build
+// explicitly enables the eight-seat layout-6 experiment. Layout 5
+// remains capped at two in every build.
+fn passive_seat_cap()->u8{if cfg!(feature="cu-hot-passive-eight"){8}else{2}}
 fn initialize(program_id:&Address, accounts:&[AccountView], data:&[u8]) -> ProgramResult {
     let [market,base_mint,quote_mint,base,quote,authority,token]=accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
@@ -25,7 +29,7 @@ fn initialize(program_id:&Address, accounts:&[AccountView], data:&[u8]) -> Progr
     // A two-seat diagnostic cap bounds scratch allocations in the SBF
     // bump allocator. Wider native layouts are not on-chain enabled.
     let lazy=cfg!(feature="cu-hot-lazy")&&matches!(data,[47,5,1|2]);
-    let passive=cfg!(feature="cu-hot-passive")&&data.len()==19&&matches!(&data[..3],[47,6,1|2]);
+    let passive=cfg!(feature="cu-hot-passive")&&data.len()==19&&data[..2]==[47,6]&&(1..=passive_seat_cap()).contains(&data[2]);
     if data!=[47] && data!=[47,1] && data!=[47,2] && data!=[47,3] && data!=[47,4] && !lazy && !passive { return Err(ProgramError::InvalidInstructionData); }
     if !market.is_signer() { return Err(ProgramError::MissingRequiredSignature); }
     if !market.is_writable() || !market.owned_by(program_id) || token.address()!=&pinocchio_token::ID
@@ -238,14 +242,17 @@ impl Integrated<'_>{
 }
 #[cfg(feature = "cu-hot-passive")]
 fn load_passive<'a>(bytes:&'a mut [u8],market:&Address)->Result<HotPassiveMarket<'a>,ProgramError>{
-    if bytes.len()<320||!matches!(&bytes[12..14],[1,0]|[2,0]){return Err(ProgramError::InvalidAccountData);}
+    if bytes.len()<320||bytes[13]!=0||!(1..=passive_seat_cap()).contains(&bytes[12]){return Err(ProgramError::InvalidAccountData);}
     HotPassiveMarket::load(bytes,market.as_array()).map_err(map_state)
 }
 #[cfg(feature = "cu-hot-passive")]
 fn load_lazy<'a>(bytes:&'a mut [u8],market:&Address)->Result<Integrated<'a>,ProgramError>{
-    if bytes.len()<320||!matches!(&bytes[12..14],[1,0]|[2,0]){return Err(ProgramError::InvalidAccountData);}
+    if bytes.len()<320{return Err(ProgramError::InvalidAccountData);}
     if bytes[296]==6{Ok(Integrated::Passive(load_passive(bytes,market)?))}
-    else{Ok(Integrated::Lazy(HotLazyMarket::load(bytes,market.as_array()).map_err(map_state)?))}
+    else{
+        if !matches!(&bytes[12..14],[1,0]|[2,0]){return Err(ProgramError::InvalidAccountData);}
+        Ok(Integrated::Lazy(HotLazyMarket::load(bytes,market.as_array()).map_err(map_state)?))
+    }
 }
 
 #[cfg(feature = "cu-hot-passive")]
