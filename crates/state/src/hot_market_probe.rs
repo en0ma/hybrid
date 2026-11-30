@@ -1023,6 +1023,22 @@ impl<'a> HotLazyMarket<'a>{
     fn row(&self,epoch:usize,i:usize)->usize{epoch+HOT_LAZY_EPOCH_HEADER+i*HOT_LAZY_ROW}
     fn pending_offset(&self,i:usize,asset:usize)->usize{self.prefix+i*16+asset*8}
     fn validate_journal(&self)->Result<u8,StateError>{
+        // Fixed power-of-two capacities are common integrated market
+        // sizes. Specialize only the iteration bounds and offsets;
+        // every size retains the identical validation algorithm.
+        match self.count{
+            1=>self.validate_journal_sized::<1>(),
+            2=>self.validate_journal_sized::<2>(),
+            4=>self.validate_journal_sized::<4>(),
+            8=>self.validate_journal_sized::<8>(),
+            _=>self.validate_journal_sized::<0>(),
+        }
+    }
+    #[inline(never)]
+    fn validate_journal_sized<const N:usize>(&self)->Result<u8,StateError>{
+        let count=if N==0{self.count}else{N};
+        let prefix=HEADER+count*(SEAT+2*MULTI_ORDER_SLOTS*ORDER);
+        if count!=self.count||prefix!=self.prefix{return Err(StateError::Corrupt);}
         let mut reusable=0u8;
         let mut credits=[0u64;2];
         let mut debits=[0u64;2];
@@ -1030,10 +1046,11 @@ impl<'a> HotLazyMarket<'a>{
         let mut ids=[0u64;HOT_LAZY_EPOCHS];
         let next_id=get_u64(self.data,304);
         let next_sequence=get_u64(self.data,288);
-        let epoch_bytes=HOT_LAZY_EPOCH_HEADER+self.count*HOT_LAZY_ROW;
-        let seats=&self.data[HEADER..HEADER+self.count*SEAT];
-        let epochs=&self.data[self.prefix+self.count*16..];
-        for (slot,epoch) in epochs.chunks_exact(epoch_bytes).enumerate(){
+        let epoch_bytes=HOT_LAZY_EPOCH_HEADER+count*HOT_LAZY_ROW;
+        let seats=&self.data[HEADER..HEADER+count*SEAT];
+        let epochs=&self.data[prefix+count*16..];
+        for slot in 0..HOT_LAZY_EPOCHS{
+            let epoch=&epochs[slot*epoch_bytes..(slot+1)*epoch_bytes];
             let id=get_u64(epoch,0);
             if id==0{
                 // The already-read zero ID covers the first eight bytes.
@@ -1044,15 +1061,17 @@ impl<'a> HotLazyMarket<'a>{
             let side=usize::from(epoch[8]);
             let bits=get_u64(epoch,48);
             if id>=next_id||ids.contains(&id)||side>1||epoch[9..16]!=[0;7]
-                ||get_u64(epoch,56)!=0||bits>>self.count!=0{return Err(StateError::Corrupt);}
+                ||get_u64(epoch,56)!=0||bits>>count!=0{return Err(StateError::Corrupt);}
             ids[slot]=id;
             let mut roster=0u64;
             let mut epoch_debit=0u64;
             let mut epoch_credit=0u64;
             let price=get_u128(epoch,16);
             let sqrt=get_u128(epoch,32);
-            for (i,(row,seat)) in epoch[HOT_LAZY_EPOCH_HEADER..].chunks_exact(HOT_LAZY_ROW)
-                .zip(seats.chunks_exact(SEAT)).enumerate(){
+            for i in 0..count{
+                let row_start=HOT_LAZY_EPOCH_HEADER+i*HOT_LAZY_ROW;
+                let row=&epoch[row_start..row_start+HOT_LAZY_ROW];
+                let seat=&seats[i*SEAT..(i+1)*SEAT];
                 let spent=get_u64(row,56);
                 // A nonzero spent field proves this row is not empty.
                 // For zero spent, still inspect every byte before
@@ -1090,8 +1109,8 @@ impl<'a> HotLazyMarket<'a>{
         }
         if credits!=[get_u64(self.data,192),get_u64(self.data,200)]
             ||debits!=[get_u64(self.data,272),get_u64(self.data,280)]{return Err(StateError::Corrupt);}
-        let pending_bytes=&self.data[self.prefix..self.prefix+self.count*16];
-        for (expected,row) in pending[..self.count].iter().zip(pending_bytes.chunks_exact(16)){
+        let pending_bytes=&self.data[prefix..prefix+count*16];
+        for (expected,row) in pending[..count].iter().zip(pending_bytes.chunks_exact(16)){
             if *expected!=[get_u64(row,0),get_u64(row,8)]{return Err(StateError::Corrupt);}
         }
         Ok(reusable)
@@ -1671,6 +1690,43 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn fixed_capacity_journal_scan_matches_dynamic_for_all_supported_sizes(){
+        let q=hybrid_engine::Q64;
+        for count in 1..=MULTI_ORDER_MAX_SEATS{
+            for bid in [false,true]{
+                let mut b=vec![0;hot_lazy_bytes(count).unwrap()];
+                initialize_lazy_market(&mut b,count,[[1;32],[2;32],[3;32],[4;32],[5;32],[6;32]],254,[6,6]).unwrap();
+                let mut m=HotLazyMarket::load(&mut b,&[1;32]).unwrap();
+                assert_eq!(m.validate_journal(),m.validate_journal_sized::<0>());
+                let asset=usize::from(bid);
+                let mut v=[0u64;2];
+                for i in 0..count as u16{
+                    let owner=[7+i as u8;32];
+                    m.claim_seat(i,&owner).unwrap();
+                    m.credit(asset as u8,i,1,&owner,100,v).unwrap();
+                    v[asset]+=100;
+                    m.place(bid,i,1,&owner,100,q,q).unwrap();
+                }
+                let fill=100*count as u64;
+                let (_,f,ids)=m.execute(bid,fill,if bid{fill}else{fill+fill/100},v).unwrap();
+                assert_eq!(ids,vec![1]);v=f;
+                assert_eq!(m.validate_journal(),m.validate_journal_sized::<0>());
+                for i in (0..count as u16).rev(){
+                    let (_,_,f)=m.claim(1,i,1,&[7+i as u8;32],v).unwrap();
+                    v=f;
+                    assert_eq!(m.validate_journal(),m.validate_journal_sized::<0>());
+                }
+                for off in (m.prefix..m.data.len()).step_by(7).chain(192..208).chain(272..288){
+                    let old=m.data[off];
+                    m.data[off]^=1;
+                    assert_eq!(m.validate_journal(),m.validate_journal_sized::<0>(),"count={count} bid={bid} off={off}");
+                    m.data[off]=old;
+                }
+            }
+        }
+    }
+
     #[test]
     fn eight_maker_claim_reconciles_epoch_totals_and_other_vault_floor(){
         let q=hybrid_engine::Q64;
