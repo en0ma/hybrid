@@ -1383,6 +1383,13 @@ impl<'a> HotPassiveMarket<'a>{
         Ok(pool)
     }
     fn validate_pool(&self)->Result<(),StateError>{
+        // Exact all-empty suffix fast path, not a liability-only hint.
+        // Nonzero bytes (even reserved bytes) use the complete scanner.
+        // The loader fixes the suffix length before this call.
+        if self.sqrt_price()!=0&&self.data[256..272]==[0;16]
+            &&hot_all_zero(&self.data[self.prefix+16..]){
+            return Ok(());
+        }
         self.scan_pool(|_,_|{}).map(|_|())
     }
     fn decode_pool(&self)->Result<(crate::passive_segments::SegmentedPool,Vec<usize>),StateError>{
@@ -1818,6 +1825,22 @@ mod tests {
         // Fresh load must reject corrupted pending reserves.
         put_u64(&mut b,200,0);
         assert!(HotPassiveMarket::load(&mut b,&[1;32]).is_err());
+    }
+
+    #[test]
+    fn empty_passive_suffix_fast_path_matches_full_scan(){
+        for count in [1usize,2,8,16]{
+            let mut b=vec![0;hot_passive_bytes(count).unwrap()];
+            initialize_passive_market(&mut b,count,[[1;32],[2;32],[3;32],[4;32],[5;32],[6;32]],254,[6,6],hybrid_engine::Q64).unwrap();
+            let m=HotPassiveMarket::load(&mut b,&[1;32]).unwrap();
+            assert!(m.validate_pool().is_ok());
+            for off in (m.prefix..m.data.len()).chain(256..272){
+                let original=m.data[off];
+                m.data[off]^=1;
+                assert_eq!(m.validate_pool().is_ok(),m.scan_pool(|_,_|{}).is_ok(),"count={count} off={off}");
+                m.data[off]=original;
+            }
+        }
     }
 
     #[test]

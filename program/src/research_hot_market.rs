@@ -108,6 +108,20 @@ fn amount(account: &AccountView, mint: &[u8], owner: &[u8]) -> Result<u64, Progr
     Ok(u64::from_le_bytes(d[64..72].try_into().map_err(|_| ProgramError::InvalidAccountData)?))
 }
 
+// A successful classic SPL Transfer/TransferChecked can change
+// token amounts, delegate allowance, and native lamports, but cannot
+// change mint, token authority, token program ownership or initialization.
+// Only used immediately after a single fixed-program transfer between
+// pairwise-distinct accounts that were fully authenticated pre-CPI.
+// Both vault balances are still actually read, not inferred.
+#[cfg(feature = "cu-hot-lazy")]
+fn amount_after_classic_transfer(account:&AccountView)->Result<u64,ProgramError>{
+    if !account.owned_by(&pinocchio_token::ID){return Err(ProgramError::IncorrectProgramId);}
+    let d=account.try_borrow()?;
+    if d.len()!=165||d[108]!=1{return Err(ProgramError::InvalidAccountData);}
+    Ok(u64::from_le_bytes(d[64..72].try_into().map_err(|_|ProgramError::InvalidAccountData)?))
+}
+
 fn order(program_id:&Address,accounts:&[AccountView],data:&[u8])->ProgramResult {
     let [market,maker]=accounts else { return Err(ProgramError::NotEnoughAccountKeys); };
     if !maker.is_signer(){return Err(ProgramError::MissingRequiredSignature);}
@@ -490,7 +504,7 @@ fn lazy_collateral(program_id:&Address,accounts:&[AccountView],data:&[u8])->Prog
     if amount_out == 0 { return Err(ProgramError::InvalidInstructionData); }
     let index = u16::from_le_bytes(data[10..12].try_into().map_err(|_| ProgramError::InvalidInstructionData)?);
     let generation = u64::from_le_bytes(data[12..20].try_into().map_err(|_| ProgramError::InvalidInstructionData)?);
-    let (bump, decimals, floors, amount_out,binding) = {
+    let (bump, decimals, floors, amount_out) = {
         let mut bytes = market.try_borrow_mut()?;
         let mut state = load_lazy(&mut bytes,market.address())?;
         if base.address().as_array() != state.vault(0) || quote.address().as_array() != state.vault(1)
@@ -521,7 +535,7 @@ fn lazy_collateral(program_id:&Address,accounts:&[AccountView],data:&[u8])->Prog
         } else {
             (state.debit(data[1],index,generation,maker.address().as_array(),amount_out,balances).map_err(map_state)?.floor_after,amount_out)
         };
-        (bump,decimals,floors,payout,VaultBindings::new(state.mint(0),state.mint(1),state.authority())?)
+        (bump,decimals,floors,payout)
     };
     let bump_seed=[bump];
     let seeds=[Seed::from(b"vault-authority".as_slice()),Seed::from(market.address().as_array().as_slice()),Seed::from(bump_seed.as_slice())];
@@ -539,8 +553,13 @@ fn lazy_collateral(program_id:&Address,accounts:&[AccountView],data:&[u8])->Prog
         #[cfg(not(feature = "cu-hot-compact-cpi"))]
         return Err(ProgramError::InvalidInstructionData);
     }
-    // Verify real post-CPI amounts, not simply projected arithmetic.
-    binding.verify(base,quote,floors)
+    // The preflight authenticated the same distinct vault account
+    // identities. The only CPI above is to the fixed classic SPL
+    // program, which cannot change their mint or authority during
+    // transfer. Keep owner/length/state checks and both actual floors.
+    let post=[amount_after_classic_transfer(base)?,amount_after_classic_transfer(quote)?];
+    if post[0]<floors[0]||post[1]<floors[1]{return Err(ProgramError::InsufficientFunds);}
+    Ok(())
 }
 
 pub(super) fn execute(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> ProgramResult {
