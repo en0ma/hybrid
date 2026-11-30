@@ -929,7 +929,7 @@ fn hot_all_zero(bytes:&[u8])->bool{
     // permits the compiler's bulk byte comparison rather than our own
     // repeated word reads. No alignment, unsafe casts, or ignored padding.
     // Keep an exact fallback for arbitrary larger inputs.
-    static ZERO:[u8;64+MULTI_ORDER_MAX_SEATS*80]=[0;64+MULTI_ORDER_MAX_SEATS*80];
+    static ZERO:[u8;4*(64+MULTI_ORDER_MAX_SEATS*80)]=[0;4*(64+MULTI_ORDER_MAX_SEATS*80)];
     if let Some(zero)=ZERO.get(..bytes.len()){bytes==zero}
     else{bytes.iter().all(|b|*b==0)}
 }
@@ -1049,6 +1049,12 @@ impl<'a> HotLazyMarket<'a>{
         let epoch_bytes=HOT_LAZY_EPOCH_HEADER+count*HOT_LAZY_ROW;
         let seats=&self.data[HEADER..HEADER+count*SEAT];
         let epochs=&self.data[prefix+count*16..];
+        // Exact one-live-epoch fast path for common measured capacities.
+        // All remaining epoch bytes, including headers and padding, must
+        // be zero. A populated/dirty tail always uses the full validator.
+        if (N==1||N==8)&&get_u64(epochs,0)!=0&&hot_all_zero(&epochs[epoch_bytes..]){
+            return self.validate_first_epoch::<N>(&epochs[..epoch_bytes],seats,&self.data[prefix..prefix+count*16],next_id,next_sequence);
+        }
         for slot in 0..HOT_LAZY_EPOCHS{
             let epoch=&epochs[slot*epoch_bytes..(slot+1)*epoch_bytes];
             let id=get_u64(epoch,0);
@@ -1115,6 +1121,59 @@ impl<'a> HotLazyMarket<'a>{
         }
         Ok(reusable)
     }
+    // Exactly one nonempty epoch, authenticated by the caller's
+    // complete zero comparison of slots 1..3. Each seat has at most
+    // one pending debit, so check the persisted pair directly instead
+    // of accumulating a cross-epoch scratch matrix.
+    #[inline(never)]
+    fn validate_first_epoch<const N:usize>(&self,epoch:&[u8],seats:&[u8],pending:&[u8],next_id:u64,next_sequence:u64)->Result<u8,StateError>{
+        let id=get_u64(epoch,0);
+        let side=usize::from(epoch[8]);
+        let bits=get_u64(epoch,48);
+        if id==0||id>=next_id||side>1||epoch[9..16]!=[0;7]
+            ||get_u64(epoch,56)!=0||bits>>N!=0{return Err(StateError::Corrupt);}
+        let price=get_u128(epoch,16);
+        let sqrt=get_u128(epoch,32);
+        let mut roster=0u64;
+        let mut debit=0u64;
+        let mut credit=0u64;
+        for i in 0..N{
+            let start=HOT_LAZY_EPOCH_HEADER+i*HOT_LAZY_ROW;
+            let row=&epoch[start..start+HOT_LAZY_ROW];
+            let seat=&seats[i*SEAT..(i+1)*SEAT];
+            let spent=get_u64(row,56);
+            let mut expected=[0u64;2];
+            if spent!=0||!hot_all_zero(row){
+                let first=roster==0;
+                let mask=1u64<<i;
+                roster|=mask;
+                let generation=get_u64(row,32);
+                let sequence=get_u64(row,40);
+                let weight=get_u64(row,48);
+                let payout=get_u64(row,64);
+                let fee=get_u64(row,72);
+                if first||sequence==0||weight==0{
+                    hot_validate_row(AskEntry{price_x64:price,sqrt_price_x64:sqrt,base_qty:weight,sequence})?;
+                }
+                if row[..32]!=seat[..32]||row[..32]==[0;32]
+                    ||generation==0||generation!=get_u64(seat,32)||sequence>=next_sequence
+                    ||(side==0&&spent>weight)||(side==1&&payout.checked_add(fee).ok_or(StateError::Corrupt)?>weight)
+                    ||spent==0||payout==0{return Err(StateError::Corrupt);}
+                if bits&mask==0{
+                    debit=debit.checked_add(spent).ok_or(StateError::Corrupt)?;
+                    credit=credit.checked_add(payout).ok_or(StateError::Corrupt)?;
+                    expected[side]=spent;
+                }
+            }
+            if expected!=[get_u64(pending,i*16),get_u64(pending,i*16+8)]{return Err(StateError::Corrupt);}
+        }
+        if roster==0||bits&!roster!=0{return Err(StateError::Corrupt);}
+        let (credits,debits)=if side==0{([0,credit],[debit,0])}else{([credit,0],[0,debit])};
+        if credits!=[get_u64(self.data,192),get_u64(self.data,200)]
+            ||debits!=[get_u64(self.data,272),get_u64(self.data,280)]{return Err(StateError::Corrupt);}
+        Ok(if bits==roster{15}else{14})
+    }
+
     fn write_prefix(&mut self,bytes:&[u8]){
         let id=get_u64(self.data,304);
         let layout=self.data[296];
@@ -1680,7 +1739,7 @@ mod tests {
     }
     #[test]
     fn word_zero_scan_matches_every_reserved_byte(){
-        for len in [0usize,1,7,8,9,16,48,64,80,144,224,704,1344,1345]{
+        for len in [0usize,1,7,8,9,16,48,64,80,144,224,704,1344,1345,2112,5376,5377]{
             let mut data=vec![0u8;len+1];
             assert!(hot_all_zero(&data[1..]));
             for i in 0..len{
@@ -1690,6 +1749,49 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn first_epoch_fast_path_matches_general_across_live_claimed_and_dirty_tail(){
+        let q=hybrid_engine::Q64;
+        for count in [1usize,8]{
+            for bid in [false,true]{
+                let mut b=vec![0;hot_lazy_bytes(count).unwrap()];
+                initialize_lazy_market(&mut b,count,[[1;32],[2;32],[3;32],[4;32],[5;32],[6;32]],254,[6,6]).unwrap();
+                let mut m=HotLazyMarket::load(&mut b,&[1;32]).unwrap();
+                let asset=usize::from(bid);
+                let mut v=[0u64;2];
+                for i in 0..count as u16{
+                    let owner=[7+i as u8;32];
+                    m.claim_seat(i,&owner).unwrap();
+                    m.credit(asset as u8,i,1,&owner,200,v).unwrap();
+                    v[asset]+=200;
+                    m.place(bid,i,1,&owner,100,q,q).unwrap();
+                }
+                let fill=100*count as u64;
+                let limit=if bid{fill}else{fill+fill/100};
+                let (_,f,_)=m.execute(bid,fill,limit,v).unwrap();v=f;
+                assert_eq!(m.validate_journal().unwrap(),14);
+                assert_eq!(m.validate_journal(),m.validate_journal_sized::<0>());
+                let tail=m.epoch(1);
+                for off in tail..m.data.len(){
+                    m.data[off]^=1;
+                    assert_eq!(m.validate_journal().is_ok(),m.validate_journal_sized::<0>().is_ok(),"dirty tail {off}");
+                    m.data[off]^=1;
+                }
+                for i in (0..count as u16).rev(){
+                    let (_,_,f)=m.claim(1,i,1,&[7+i as u8;32],v).unwrap();v=f;
+                    assert_eq!(m.validate_journal(),m.validate_journal_sized::<0>());
+                }
+                assert_eq!(m.validate_journal().unwrap(),15);
+                for i in 0..count as u16{
+                    m.place(bid,i,1,&[7+i as u8;32],100,q,q).unwrap();
+                }
+                let (_,_,ids)=m.execute(bid,fill,limit,v).unwrap();
+                assert_eq!(ids,vec![2]);
+                assert_eq!(m.validate_journal(),m.validate_journal_sized::<0>());
+            }
+        }
+    }
+
     #[test]
     fn fixed_capacity_journal_scan_matches_dynamic_for_all_supported_sizes(){
         let q=hybrid_engine::Q64;
