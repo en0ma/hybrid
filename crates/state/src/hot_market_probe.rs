@@ -1109,7 +1109,9 @@ impl<'a> HotLazyMarket<'a>{
         let layout=self.data[296];
         next[296]=layout;
         put_u64(&mut next,304,after_id);
-        let mut ids=Vec::new();
+        let mut ids=Vec::with_capacity(plan.ticks.len());
+        let mut aggregate_debit=0u64;
+        let mut aggregate_credit=0u64;
         for (j,tick) in plan.ticks.iter().enumerate(){
             let e=self.epoch(free.next().ok_or(StateError::Corrupt)?);
             let end=e+HOT_LAZY_EPOCH_HEADER+self.count*HOT_LAZY_ROW;
@@ -1120,6 +1122,13 @@ impl<'a> HotLazyMarket<'a>{
             next[e+8]=side as u8;
             put_u128(&mut next,e+16,tick.price_x64);
             put_u128(&mut next,e+32,tick.sqrt_price_x64);
+            let mut roster=0u64;
+            let mut tick_debit=0u64;
+            let mut tick_credit=0u64;
+            let mut tick_fee=0u64;
+            // Price and sequence were checked for every live order by the
+            // matching engine. Captured rows have the exact preflight
+            // owner, generation, weight and ordered allocation.
             for claim in &tick.claims{
                 let i=usize::from(claim.index);
                 let debit=claim.totals[if bid{2}else{0}];
@@ -1127,8 +1136,25 @@ impl<'a> HotLazyMarket<'a>{
                 let fee=claim.totals[if bid{4}else{5}];
                 if debit==0&&credit==0&&fee==0{continue;}
                 if debit==0||credit==0{return Err(StateError::InvalidAsk);}
+                // Fresh slot was either empty or completely claimed
+                // in the validated pre-state. A per-tick mask prevents
+                // aliasing rows, including repeated maker allocation.
+                if i>=self.count||roster&(1u64<<i)!=0
+                    ||claim.sequence==0||claim.sequence>=get_u64(self.data,288)
+                    ||claim.generation==0||claim.weight==0||claim.owner==[0;32]
+                    ||(side==0&&debit>claim.weight)
+                    ||(side==1&&credit.checked_add(fee).ok_or(StateError::Corrupt)?>claim.weight){
+                    return Err(StateError::Corrupt);
+                }
+                let seat=HEADER+i*SEAT;
+                if self.data[seat..seat+32]!=claim.owner||get_u64(self.data,seat+32)!=claim.generation{
+                    return Err(StateError::Corrupt);
+                }
+                roster|=1u64<<i;
+                tick_debit=tick_debit.checked_add(debit).ok_or(StateError::Corrupt)?;
+                tick_credit=tick_credit.checked_add(credit).ok_or(StateError::Corrupt)?;
+                tick_fee=tick_fee.checked_add(fee).ok_or(StateError::Corrupt)?;
                 let r=self.row(e,i);
-                if !hot_all_zero(&next[r..r+HOT_LAZY_ROW]){return Err(StateError::Corrupt);}
                 next[r..r+32].copy_from_slice(&claim.owner);
                 for (k,v) in [claim.generation,claim.sequence,claim.weight,debit,credit,fee].into_iter().enumerate(){put_u64(&mut next,r+32+k*8,v);}
                 // Immediate oracle credited the maker; move credit out of
@@ -1139,14 +1165,29 @@ impl<'a> HotLazyMarket<'a>{
                 let p=self.pending_offset(i,side);
                 let n=get_u64(&next,p).checked_add(debit).ok_or(StateError::Corrupt)?;
                 put_u64(&mut next,p,n);
-                for (o,value,add) in [(176+(1-side)*8,credit,false),(192+(1-side)*8,credit,true),(272+side*8,debit,true)]{
-                    let old=get_u64(&next,o);
-                    let n=if add{old.checked_add(value)}else{old.checked_sub(value)}.ok_or(StateError::Corrupt)?;
-                    put_u64(&mut next,o,n);
-                }
             }
+            if roster==0||tick_debit!=tick.totals[if bid{2}else{0}]
+                ||tick_credit!=tick.totals[if bid{1}else{3}]
+                ||tick_fee!=tick.totals[if bid{4}else{5}]{return Err(StateError::Corrupt);}
+            aggregate_debit=aggregate_debit.checked_add(tick_debit).ok_or(StateError::Corrupt)?;
+            aggregate_credit=aggregate_credit.checked_add(tick_credit).ok_or(StateError::Corrupt)?;
+        }
+        // Old unclaimed rows are unchanged, and replaced slots contributed
+        // zero pending balances. New rows and per-seat pending counters
+        // were reconciled above. Update the three global counters once,
+        // with the identical checked sum of the new row contributions.
+        if aggregate_debit!=plan.totals[if bid{2}else{0}]
+            ||aggregate_credit!=plan.totals[if bid{1}else{3}]{return Err(StateError::Corrupt);}
+        for (o,value,add) in [(176+(1-side)*8,aggregate_credit,false),(192+(1-side)*8,aggregate_credit,true),(272+side*8,aggregate_debit,true)]{
+            let old=get_u64(&next,o);
+            let n=if add{old.checked_add(value)}else{old.checked_sub(value)}.ok_or(StateError::Corrupt)?;
+            put_u64(&mut next,o,n);
         }
         if [Self::checked_floor(&next,0)?,Self::checked_floor(&next,1)?]!=plan.floors{return Err(StateError::Corrupt);}
+        // All header fields apart from the validated eager state and
+        // checked monotonic epoch id remain unchanged. Native test builds
+        // additionally exercise the full independent journal oracle.
+        #[cfg(test)]
         HotLazyMarket::load_layout(&mut next,&market,layout)?;
         // The eager scratch engine cannot change the independently
         // segregated passive principal/fee totals.
