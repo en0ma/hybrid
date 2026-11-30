@@ -476,6 +476,11 @@ fn lazy_trade(program_id:&Address,accounts:&[AccountView],data:&[u8])->ProgramRe
 
 #[cfg(feature = "cu-hot-lazy")]
 fn lazy_collateral(program_id:&Address,accounts:&[AccountView],data:&[u8])->ProgramResult{
+    let profile_claim=data.first()==Some(&52);
+    if profile_claim{
+        super::cu_marker("M86CU claim entry");
+        super::cu_marker("M86CU claim calibration");
+    }
     if data.len() != 20 || !matches!(data[0],13|14|52) || data[1] > 1 {
         return Err(ProgramError::InvalidInstructionData);
     }
@@ -504,9 +509,11 @@ fn lazy_collateral(program_id:&Address,accounts:&[AccountView],data:&[u8])->Prog
     if amount_out == 0 { return Err(ProgramError::InvalidInstructionData); }
     let index = u16::from_le_bytes(data[10..12].try_into().map_err(|_| ProgramError::InvalidInstructionData)?);
     let generation = u64::from_le_bytes(data[12..20].try_into().map_err(|_| ProgramError::InvalidInstructionData)?);
+    if profile_claim{super::cu_marker("M86CU claim input");}
     let (bump, decimals, floors, amount_out) = {
         let mut bytes = market.try_borrow_mut()?;
         let mut state = load_lazy(&mut bytes,market.address())?;
+        if profile_claim{super::cu_marker("M86CU claim journal_pool");}
         if base.address().as_array() != state.vault(0) || quote.address().as_array() != state.vault(1)
             || mint.is_some_and(|m|m.address().as_array()!=state.mint(asset))
             || authority.address().as_array() != state.authority()
@@ -522,6 +529,7 @@ fn lazy_collateral(program_id:&Address,accounts:&[AccountView],data:&[u8])->Prog
             }
         }
         let balances = [amount(base,state.mint(0),state.authority())?,amount(quote,state.mint(1),state.authority())?];
+        if profile_claim{super::cu_marker("M86CU claim vault_auth");}
         let bump=state.authority_bump();
         let decimals=state.decimals(asset);
         // Stored binding is trusted only for this seeded research fixture.
@@ -535,10 +543,12 @@ fn lazy_collateral(program_id:&Address,accounts:&[AccountView],data:&[u8])->Prog
         } else {
             (state.debit(data[1],index,generation,maker.address().as_array(),amount_out,balances).map_err(map_state)?.floor_after,amount_out)
         };
+        if profile_claim{super::cu_marker("M86CU claim accounting");}
         (bump,decimals,floors,payout)
     };
     let bump_seed=[bump];
     let seeds=[Seed::from(b"vault-authority".as_slice()),Seed::from(market.address().as_array().as_slice()),Seed::from(bump_seed.as_slice())];
+    if profile_claim{super::cu_marker("M86CU claim signer_seeds");}
     if let Some(mint)=mint {
         if deposit {
             TransferChecked {from:destination,mint,to:vault,authority:maker,amount:amount_out,decimals}.invoke()?;
@@ -557,8 +567,10 @@ fn lazy_collateral(program_id:&Address,accounts:&[AccountView],data:&[u8])->Prog
     // identities. The only CPI above is to the fixed classic SPL
     // program, which cannot change their mint or authority during
     // transfer. Keep owner/length/state checks and both actual floors.
+    if profile_claim{super::cu_marker("M86CU claim token_cpi");}
     let post=[amount_after_classic_transfer(base)?,amount_after_classic_transfer(quote)?];
     if post[0]<floors[0]||post[1]<floors[1]{return Err(ProgramError::InsufficientFunds);}
+    if profile_claim{super::cu_marker("M86CU claim post_vaults");}
     Ok(())
 }
 

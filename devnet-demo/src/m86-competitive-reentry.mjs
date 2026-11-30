@@ -84,7 +84,7 @@ async function send(result,stage,market,program,instructions,payer,others=[],sim
  });
  const proof=auditExecutedReceipt(receipt,{signature,wire,programId:program,market,bs58});
  result.receipts.push({stage,...proof,simulationComputeUnits:sim.value.unitsConsumed});
- if(process.env.M86_PROFILE_ONLY==="1"&&program.equals(H)&&[14,48].includes(proof.opcode)){
+ if(process.env.M86_PROFILE_ONLY==="1"&&program.equals(H)&&(layout===6?proof.opcode===52:[14,48].includes(proof.opcode))){
   const profile=parseCuProfile(receipt.meta.logMessages,{opcode:proof.opcode,totalCU:proof.computeUnits});
   (result.cuProfiles??=[]).push({signature,market:pk(market),opcode:proof.opcode,...profile});
   console.log(JSON.stringify({scope:"instrumented diagnostic only",signature,opcode:proof.opcode,...profile}));
