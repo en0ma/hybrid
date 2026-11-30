@@ -1030,42 +1030,48 @@ impl<'a> HotLazyMarket<'a>{
         let mut debits=[0u64;2];
         let mut pending=[[0u64;2];MULTI_ORDER_MAX_SEATS];
         let mut ids=[0u64;HOT_LAZY_EPOCHS];
-        for slot in 0..HOT_LAZY_EPOCHS{
-            let e=self.epoch(slot);
-            let id=get_u64(self.data,e);
-            let end=e+HOT_LAZY_EPOCH_HEADER+self.count*HOT_LAZY_ROW;
+        let next_id=get_u64(self.data,304);
+        let next_sequence=get_u64(self.data,288);
+        let epoch_bytes=HOT_LAZY_EPOCH_HEADER+self.count*HOT_LAZY_ROW;
+        let seats=&self.data[HEADER..HEADER+self.count*SEAT];
+        let epochs=&self.data[self.prefix+self.count*16..];
+        for (slot,epoch) in epochs.chunks_exact(epoch_bytes).enumerate(){
+            let id=get_u64(epoch,0);
             if id==0{
-                if !hot_all_zero(&self.data[e..end]){return Err(StateError::Corrupt);}
+                // The already-read zero ID covers the first eight bytes.
+                if !hot_all_zero(&epoch[8..]){return Err(StateError::Corrupt);}
                 reusable|=1u8<<slot;
                 continue;
             }
-            let side=usize::from(self.data[e+8]);
-            let bits=get_u64(self.data,e+48);
-            if id>=get_u64(self.data,304)||ids.contains(&id)||side>1||self.data[e+9..e+16]!=[0;7]
-                ||self.data[e+56..e+64]!=[0;8]||bits>>self.count!=0{return Err(StateError::Corrupt);}
+            let side=usize::from(epoch[8]);
+            let bits=get_u64(epoch,48);
+            if id>=next_id||ids.contains(&id)||side>1||epoch[9..16]!=[0;7]
+                ||get_u64(epoch,56)!=0||bits>>self.count!=0{return Err(StateError::Corrupt);}
             ids[slot]=id;
             let mut roster=0u64;
-            let price=get_u128(self.data,e+16);
-            let sqrt=get_u128(self.data,e+32);
-            for i in 0..self.count{
-                let r=self.row(e,i);
-                if hot_all_zero(&self.data[r..r+HOT_LAZY_ROW]){continue;}
+            let price=get_u128(epoch,16);
+            let sqrt=get_u128(epoch,32);
+            for (i,(row,seat)) in epoch[HOT_LAZY_EPOCH_HEADER..].chunks_exact(HOT_LAZY_ROW)
+                .zip(seats.chunks_exact(SEAT)).enumerate(){
+                let spent=get_u64(row,56);
+                // A nonzero spent field proves this row is not empty.
+                // For zero spent, still inspect every byte before
+                // accepting it as an empty row.
+                if spent==0&&hot_all_zero(row){continue;}
                 let first=roster==0;
                 roster|=1u64<<i;
-                let seat=HEADER+i*SEAT;
-                let generation=get_u64(self.data,r+32);
-                let sequence=get_u64(self.data,r+40);
-                let weight=get_u64(self.data,r+48);
-                let spent=get_u64(self.data,r+56);
-                let payout=get_u64(self.data,r+64);
-                let fee=get_u64(self.data,r+72);
+                let generation=get_u64(row,32);
+                let sequence=get_u64(row,40);
+                let weight=get_u64(row,48);
+                let payout=get_u64(row,64);
+                let fee=get_u64(row,72);
                 // Price/sqrt are shared by every roster row. Validate the
                 // pair exactly once, retaining individual nonzero checks.
                 if first||sequence==0||weight==0{
                     hot_validate_row(AskEntry{price_x64:price,sqrt_price_x64:sqrt,base_qty:weight,sequence})?;
                 }
-                if self.data[r..r+32]!=self.data[seat..seat+32]||self.data[r..r+32]==[0;32]
-                    ||generation==0||generation!=get_u64(self.data,seat+32)||sequence>=get_u64(self.data,288)
+                if row[..32]!=seat[..32]||row[..32]==[0;32]
+                    ||generation==0||generation!=get_u64(seat,32)||sequence>=next_sequence
                     ||(side==0&&spent>weight)||(side==1&&payout.checked_add(fee).ok_or(StateError::Corrupt)?>weight)
                     ||spent==0||payout==0{return Err(StateError::Corrupt);}
                 if bits&(1u64<<i)==0{
@@ -1644,6 +1650,30 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn journal_slice_scan_rejects_corrupted_empty_slots_and_rows(){
+        let q=hybrid_engine::Q64;
+        let mut b=vec![0;hot_lazy_bytes(2).unwrap()];
+        initialize_lazy_market(&mut b,2,[[1;32],[2;32],[3;32],[4;32],[5;32],[6;32]],254,[6,6]).unwrap();
+        let mut m=HotLazyMarket::load(&mut b,&[1;32]).unwrap();
+        m.claim_seat(0,&[7;32]).unwrap();
+        m.credit(0,0,1,&[7;32],100,[0,0]).unwrap();
+        m.place(false,0,1,&[7;32],100,q,q).unwrap();
+        let (_,f,ids)=m.execute(false,100,101,[100,0]).unwrap();
+        assert_eq!(ids,vec![1]);
+        let empty=m.epoch(1);
+        let end=empty+HOT_LAZY_EPOCH_HEADER+2*HOT_LAZY_ROW;
+        let row=m.row(m.epoch(0),1);
+        for off in (empty+8..end).chain(row..row+HOT_LAZY_ROW){
+            m.data[off]=1;
+            assert!(m.validate_journal().is_err(),"offset={off}");
+            m.data[off]=0;
+        }
+        assert_eq!(m.validate_journal().unwrap(),14);
+        assert_eq!(m.claim(1,0,1,&[7;32],f).unwrap(),(1,100,[0,1]));
+        assert_eq!(m.validate_journal().unwrap(),15);
+    }
+
     #[test]
     fn journal_reusable_mask_matches_authenticated_empty_and_claimed_slots(){
         let mut b=vec![0;hot_lazy_bytes(1).unwrap()];
