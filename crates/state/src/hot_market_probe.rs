@@ -1090,6 +1090,11 @@ impl<'a> HotLazyMarket<'a>{
     /// atomically transfer the taker amounts before this can be dispatched.
     pub fn execute(&mut self,bid:bool,fill:u64,limit:u64,vaults:[u64;2])->Result<(u64,[u64;2],Vec<u64>),StateError>{
         let reusable=self.validate_journal()?;
+        self.execute_reconciled(bid,fill,limit,vaults,reusable)
+    }
+    // Private: caller has reconciled this exact, exclusively borrowed
+    // journal, with no intervening changes since the mask was computed.
+    fn execute_reconciled(&mut self,bid:bool,fill:u64,limit:u64,vaults:[u64;2],reusable:u8)->Result<(u64,[u64;2],Vec<u64>),StateError>{
         let scratch=self.scratch();
         let market:[u8;32]=self.data[16..48].try_into().map_err(|_|StateError::Corrupt)?;
         let plan=HotMarket::plan_lazy_owned(scratch,&market,bid,fill,limit,vaults)?;
@@ -1154,6 +1159,11 @@ impl<'a> HotLazyMarket<'a>{
     /// the external SPL CPI atomically. No fee is released by a claim.
     pub fn claim(&mut self,id:u64,index:u16,generation:u64,owner:&[u8;32],vaults:[u64;2])->Result<(u8,u64,[u64;2]),StateError>{
         self.validate_journal()?;
+        self.claim_reconciled(id,index,generation,owner,vaults)
+    }
+    // Private: caller has proved the journal invariant and exclusively
+    // owns its bytes. Every successful transition preserves that invariant.
+    fn claim_reconciled(&mut self,id:u64,index:u16,generation:u64,owner:&[u8;32],vaults:[u64;2])->Result<(u8,u64,[u64;2]),StateError>{
         let i=usize::from(index);
         if id==0||i>=self.count||generation==0{return Err(StateError::Corrupt);}
         let e=(0..HOT_LAZY_EPOCHS).map(|s|self.epoch(s)).find(|e|get_u64(self.data,*e)==id).ok_or(StateError::NotFound)?;
@@ -1223,6 +1233,10 @@ pub struct HotPassiveMarket<'a>{
     data:&'a mut [u8],
     count:usize,
     prefix:usize,
+    // Ephemeral proof from the exclusive loader; not serialized and
+    // never supplied by a signer. None means the slot mask is stale,
+    // not that the journal invariant is invalid.
+    reusable:Option<u8>,
 }
 impl<'a> HotPassiveMarket<'a>{
     pub fn load(data:&'a mut [u8],market:&[u8;32])->Result<Self,StateError>{
@@ -1230,8 +1244,8 @@ impl<'a> HotPassiveMarket<'a>{
         let count=usize::from(get_u16(data,12));
         if data.len()!=hot_passive_bytes(count)?{return Err(StateError::Corrupt);}
         let prefix=hot_lazy_bytes(count)?;
-        HotLazyMarket::load_layout(&mut data[..prefix],market,6)?;
-        let m=Self{data,count,prefix};
+        let reusable=HotLazyMarket::load_layout_header(&mut data[..prefix],market,6)?.validate_journal()?;
+        let m=Self{data,count,prefix,reusable:Some(reusable)};
         m.decode_pool()?;
         Ok(m)
     }
@@ -1282,8 +1296,9 @@ impl<'a> HotPassiveMarket<'a>{
     }
     fn floors(data:&[u8])->Result<[u64;2],StateError>{Ok([HotLazyMarket::checked_floor(data,0)?,HotLazyMarket::checked_floor(data,1)?])}
     fn commit(&mut self,mut next:Vec<u8>)->Result<(),StateError>{
-        HotPassiveMarket::load(&mut next,&self.market())?;
+        let reusable=HotPassiveMarket::load(&mut next,&self.market())?.reusable;
         self.data.copy_from_slice(&next);
+        self.reusable=reusable;
         Ok(())
     }
     fn ordinary<T>(&mut self,f:impl FnOnce(&mut HotLazyMarket<'_>)->Result<T,StateError>)->Result<T,StateError>{
@@ -1304,8 +1319,28 @@ impl<'a> HotPassiveMarket<'a>{
     pub fn debit(&mut self,asset:u8,index:u16,generation:u64,owner:&[u8;32],amount:u64,vaults:[u64;2])->Result<WithdrawalPlan,StateError>{self.ordinary(|m|m.debit(asset,index,generation,owner,amount,vaults))}
     pub fn place(&mut self,bid:bool,index:u16,generation:u64,owner:&[u8;32],qty:u64,price:u128,sqrt:u128)->Result<(),StateError>{self.ordinary(|m|m.place(bid,index,generation,owner,qty,price,sqrt))}
     pub fn cancel(&mut self,bid:bool,index:u16,generation:u64,owner:&[u8;32],sequence:u64)->Result<(),StateError>{self.ordinary(|m|m.cancel(bid,index,generation,owner,sequence))}
-    pub fn execute_active(&mut self,bid:bool,fill:u64,limit:u64,vaults:[u64;2])->Result<(u64,[u64;2],Vec<u64>),StateError>{self.ordinary(|m|m.execute(bid,fill,limit,vaults))}
-    pub fn claim(&mut self,id:u64,index:u16,generation:u64,owner:&[u8;32],vaults:[u64;2])->Result<(u8,u64,[u64;2]),StateError>{self.ordinary(|m|m.claim(id,index,generation,owner,vaults))}
+    pub fn execute_active(&mut self,bid:bool,fill:u64,limit:u64,vaults:[u64;2])->Result<(u64,[u64;2],Vec<u64>),StateError>{
+        // Loader verified the LP ledger; all ordinary transitions
+        // preserve its liabilities and cannot touch the range suffix.
+        // Every passive/mixed commit revalidates the complete account.
+        let market=self.market();
+        let mut lazy=HotLazyMarket::load_layout_header(&mut self.data[..self.prefix],&market,6)?;
+        let reusable=match self.reusable{Some(mask)=>mask,None=>lazy.validate_journal()?};
+        let result=lazy.execute_reconciled(bid,fill,limit,vaults,reusable)?;
+        self.reusable=None;
+        Ok(result)
+    }
+    pub fn claim(&mut self,id:u64,index:u16,generation:u64,owner:&[u8;32],vaults:[u64;2])->Result<(u8,u64,[u64;2]),StateError>{
+        // The full loader reconciled the journal and LP ledger; every
+        // transition either preserves the invariant by construction or
+        // revalidates the staged state before commit. No external alias
+        // can mutate the account while this exclusive borrow lives.
+        let market=self.market();
+        let mut lazy=HotLazyMarket::load_layout_header(&mut self.data[..self.prefix],&market,6)?;
+        let result=lazy.claim_reconciled(id,index,generation,owner,vaults)?;
+        self.reusable=None;
+        Ok(result)
+    }
     /// Convert funded free custody into explicitly segregated range principal;
     /// no caller-supplied principal, mint amount or LP fee is trusted.
     pub fn open_range(&mut self,index:u16,generation:u64,owner:&[u8;32],range:hybrid_engine::range_position::RangePosition,vaults:[u64;2])->Result<[u64;2],StateError>{
@@ -1560,6 +1595,39 @@ mod tests {
             assert_eq!(payout,if buy{100}else{99});
             v[input]-=payout;assert_eq!(v,floors);
         }
+    }
+
+    #[test]
+    fn passive_reconciled_slot_mask_never_reuses_pending_epoch(){
+        let q=hybrid_engine::Q64;
+        let mut b=vec![0;hot_passive_bytes(1).unwrap()];
+        initialize_passive_market(&mut b,1,[[1;32],[2;32],[3;32],[4;32],[5;32],[6;32]],254,[6,6],q).unwrap();
+        let mut m=HotPassiveMarket::load(&mut b,&[1;32]).unwrap();
+        assert_eq!(m.reusable,Some(15));
+        m.claim_seat(0,&[7;32]).unwrap();
+        m.credit(0,0,1,&[7;32],500,[0,0]).unwrap();
+        let mut v=[500u64,0];
+        for id in 1..=4{
+            m.place(false,0,1,&[7;32],100,q,q).unwrap();
+            let (_,f,ids)=m.execute_active(false,100,101,v).unwrap();
+            assert_eq!(ids,vec![id]);
+            assert_eq!(m.reusable,None);
+            v=f;
+        }
+        m.place(false,0,1,&[7;32],100,q,q).unwrap();
+        let before=m.data.to_vec();
+        assert!(m.execute_active(false,100,101,v).is_err());
+        assert_eq!(m.data,&before[..]);
+        let (_,_,f)=m.claim(1,0,1,&[7;32],v).unwrap();
+        let (_,f,ids)=m.execute_active(false,100,101,f).unwrap();
+        assert_eq!(ids,vec![5]);
+        let before=m.data.to_vec();
+        assert!(m.claim(1,0,1,&[7;32],f).is_err());
+        assert_eq!(m.data,&before[..]);
+        HotPassiveMarket::load(m.data,&[1;32]).unwrap();
+        // Fresh load must reject corrupted pending reserves.
+        put_u64(&mut b,200,0);
+        assert!(HotPassiveMarket::load(&mut b,&[1;32]).is_err());
     }
 
     #[test]
