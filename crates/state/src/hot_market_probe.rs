@@ -1047,6 +1047,8 @@ impl<'a> HotLazyMarket<'a>{
                 ||get_u64(epoch,56)!=0||bits>>self.count!=0{return Err(StateError::Corrupt);}
             ids[slot]=id;
             let mut roster=0u64;
+            let mut epoch_debit=0u64;
+            let mut epoch_credit=0u64;
             let price=get_u128(epoch,16);
             let sqrt=get_u128(epoch,32);
             for (i,(row,seat)) in epoch[HOT_LAZY_EPOCH_HEADER..].chunks_exact(HOT_LAZY_ROW)
@@ -1073,19 +1075,24 @@ impl<'a> HotLazyMarket<'a>{
                     ||(side==0&&spent>weight)||(side==1&&payout.checked_add(fee).ok_or(StateError::Corrupt)?>weight)
                     ||spent==0||payout==0{return Err(StateError::Corrupt);}
                 if bits&(1u64<<i)==0{
-                    debits[side]=debits[side].checked_add(spent).ok_or(StateError::Corrupt)?;
-                    credits[1-side]=credits[1-side].checked_add(payout).ok_or(StateError::Corrupt)?;
+                    epoch_debit=epoch_debit.checked_add(spent).ok_or(StateError::Corrupt)?;
+                    epoch_credit=epoch_credit.checked_add(payout).ok_or(StateError::Corrupt)?;
                     pending[i][side]=pending[i][side].checked_add(spent).ok_or(StateError::Corrupt)?;
                 }
             }
             if roster==0||bits&!roster!=0{return Err(StateError::Corrupt);}
             if bits==roster{reusable|=1u8<<slot;}
+            // Nonnegative checked sums are associative. Fold each
+            // epoch's exact unclaimed contributions into global totals
+            // once, not through dynamic global indices per maker.
+            debits[side]=debits[side].checked_add(epoch_debit).ok_or(StateError::Corrupt)?;
+            credits[1-side]=credits[1-side].checked_add(epoch_credit).ok_or(StateError::Corrupt)?;
         }
-        for asset in 0..2{
-            if credits[asset]!=get_u64(self.data,192+asset*8)||debits[asset]!=get_u64(self.data,272+asset*8){return Err(StateError::Corrupt);}
-            for i in 0..self.count{
-                if pending[i][asset]!=get_u64(self.data,self.pending_offset(i,asset)){return Err(StateError::Corrupt);}
-            }
+        if credits!=[get_u64(self.data,192),get_u64(self.data,200)]
+            ||debits!=[get_u64(self.data,272),get_u64(self.data,280)]{return Err(StateError::Corrupt);}
+        let pending_bytes=&self.data[self.prefix..self.prefix+self.count*16];
+        for (expected,row) in pending[..self.count].iter().zip(pending_bytes.chunks_exact(16)){
+            if *expected!=[get_u64(row,0),get_u64(row,8)]{return Err(StateError::Corrupt);}
         }
         Ok(reusable)
     }
@@ -1257,8 +1264,11 @@ impl<'a> HotLazyMarket<'a>{
         let payout=get_u64(self.data,r+64);
         if spent==0||payout==0{return Err(StateError::Corrupt);}
         let before=[Self::checked_floor(self.data,0)?,Self::checked_floor(self.data,1)?];
-        let mut projected=vaults;
-        projected[asset]=projected[asset].checked_sub(payout).ok_or(StateError::Unauthorized)?;
+        // The unchanged asset is covered by its pre-state floor.
+        // For the payout asset, checked floor subtraction below proves
+        // payout <= before[asset]; if vault >= before, then both the
+        // projected subtraction and projected coverage necessarily hold.
+        if vaults[0]<before[0]||vaults[1]<before[1]{return Err(StateError::Unauthorized);}
         // Full journal reconciliation above establishes that this exact
         // unclaimed row contributes once to these three distinct counters.
         // Compute every fallible operation before mutation. Clearing that
@@ -1273,7 +1283,13 @@ impl<'a> HotLazyMarket<'a>{
         let pending_after=get_u64(self.data,pending_off).checked_sub(spent).ok_or(StateError::Corrupt)?;
         let mut floors=before;
         floors[asset]=floors[asset].checked_sub(payout).ok_or(StateError::Corrupt)?;
-        if (0..2).any(|a|vaults[a]<before[a]||projected[a]<floors[a]){return Err(StateError::Unauthorized);}
+        // The processor still verifies both actual post-CPI vault amounts.
+        #[cfg(test)]
+        {
+            let mut projected=vaults;
+            projected[asset]=projected[asset].checked_sub(payout).ok_or(StateError::Unauthorized)?;
+            assert!(projected[0]>=floors[0]&&projected[1]>=floors[1]);
+        }
         put_u64(self.data,credit_off,credit_after);
         put_u64(self.data,debit_off,debit_after);
         put_u64(self.data,pending_off,pending_after);
@@ -1648,6 +1664,39 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn eight_maker_claim_reconciles_epoch_totals_and_other_vault_floor(){
+        let q=hybrid_engine::Q64;
+        let mut b=vec![0;hot_passive_bytes(8).unwrap()];
+        initialize_passive_market(&mut b,8,[[1;32],[2;32],[3;32],[4;32],[5;32],[6;32]],254,[6,6],q).unwrap();
+        let mut m=HotPassiveMarket::load(&mut b,&[1;32]).unwrap();
+        let mut v=[0u64,0];
+        for i in 0..8u16{
+            let owner=[7+i as u8;32];
+            m.claim_seat(i,&owner).unwrap();
+            m.credit(0,i,1,&owner,101,v).unwrap();
+            v[0]+=101;
+            m.place(false,i,1,&owner,100,q,q).unwrap();
+        }
+        let (_,f,ids)=m.execute_active(false,800,808,v).unwrap();
+        assert_eq!(f,[8,808]);assert_eq!(ids,vec![1]);v=f;
+        for i in [7u16,0,6,1,5,2,4,3]{
+            let owner=[7+i as u8;32];
+            let before=m.data.to_vec();
+            assert!(m.claim(1,i,1,&owner,[7,v[1]]).is_err());
+            assert_eq!(m.data,&before[..]);
+            assert!(m.claim(1,i,1,&owner,[8,v[1]-1]).is_err());
+            assert_eq!(m.data,&before[..]);
+            let (_,payout,f)=m.claim(1,i,1,&owner,v).unwrap();
+            assert_eq!(payout,100);v[1]-=100;assert_eq!(f,v);
+            let key=m.market();
+            let prefix=m.prefix;
+            HotLazyMarket::load_layout(&mut m.data[..prefix],&key,6).unwrap();
+        }
+        assert_eq!(v,[8,8]);
+        HotPassiveMarket::load(m.data,&[1;32]).unwrap();
+    }
+
     #[test]
     fn journal_slice_scan_rejects_corrupted_empty_slots_and_rows(){
         let q=hybrid_engine::Q64;
