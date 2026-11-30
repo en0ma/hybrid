@@ -475,6 +475,19 @@ fn lazy_trade(program_id:&Address,accounts:&[AccountView],data:&[u8])->ProgramRe
 
 
 #[cfg(feature = "cu-hot-lazy")]
+fn collateral_distinct(keys:[&[u8;32];7],mint:Option<&[u8;32]>)->bool{
+    // Exact all-pairs identity test, with fixed bounds. The optional
+    // checked-CPI mint must also differ from every other account.
+    keys[0]!=keys[1]&&keys[0]!=keys[2]&&keys[0]!=keys[3]&&keys[0]!=keys[4]&&keys[0]!=keys[5]&&keys[0]!=keys[6]
+        &&keys[1]!=keys[2]&&keys[1]!=keys[3]&&keys[1]!=keys[4]&&keys[1]!=keys[5]&&keys[1]!=keys[6]
+        &&keys[2]!=keys[3]&&keys[2]!=keys[4]&&keys[2]!=keys[5]&&keys[2]!=keys[6]
+        &&keys[3]!=keys[4]&&keys[3]!=keys[5]&&keys[3]!=keys[6]
+        &&keys[4]!=keys[5]&&keys[4]!=keys[6]
+        &&keys[5]!=keys[6]
+        &&mint.map_or(true,|m|m!=keys[0]&&m!=keys[1]&&m!=keys[2]&&m!=keys[3]&&m!=keys[4]&&m!=keys[5]&&m!=keys[6])
+}
+
+#[cfg(feature = "cu-hot-lazy")]
 fn lazy_collateral(program_id:&Address,accounts:&[AccountView],data:&[u8])->ProgramResult{
     if data.len() != 20 || !matches!(data[0],13|14|52) || data[1] > 1 {
         return Err(ProgramError::InvalidInstructionData);
@@ -486,7 +499,9 @@ fn lazy_collateral(program_id:&Address,accounts:&[AccountView],data:&[u8])->Prog
         _ => return Err(ProgramError::NotEnoughAccountKeys),
     };
     if !maker.is_signer() { return Err(ProgramError::MissingRequiredSignature); }
-    if accounts.iter().enumerate().any(|(i,a)|accounts[i+1..].iter().any(|b|a.address()==b.address())){return Err(ProgramError::InvalidAccountData);}
+    if !collateral_distinct([market.address().as_array(),maker.address().as_array(),base.address().as_array(),
+        quote.address().as_array(),destination.address().as_array(),authority.address().as_array(),token.address().as_array()],
+        mint.map(|m|m.address().as_array())){return Err(ProgramError::InvalidAccountData);}
     if !market.owned_by(program_id) || token.address() != &pinocchio_token::ID
         || !destination.owned_by(&pinocchio_token::ID) {
         return Err(ProgramError::IncorrectProgramId);
@@ -496,8 +511,9 @@ fn lazy_collateral(program_id:&Address,accounts:&[AccountView],data:&[u8])->Prog
     let asset = usize::from(data[1]);
     let vaults = [base,quote];
     let vault = vaults[asset];
-    if !market.is_writable() || !vault.is_writable() || !destination.is_writable()
-        || destination.address() == base.address() || destination.address() == quote.address() {
+    // Destination-vault aliasing is already excluded by the exact
+    // all-pairs predicate above.
+    if !market.is_writable() || !vault.is_writable() || !destination.is_writable() {
         return Err(ProgramError::InvalidAccountData);
     }
     let amount_out = u64::from_le_bytes(data[2..10].try_into().map_err(|_| ProgramError::InvalidInstructionData)?);

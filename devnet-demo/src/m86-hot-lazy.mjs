@@ -283,6 +283,11 @@ async function main(){
  await reject("reserved-base",collateral(14,0,0,1n),f.makers[0],funds);
  await reject("claim-wrong-owner",claimIx(0,1,1,accounts[1].quote,1),f.makers[1],seeds);
  await reject("claim-wrong-asset",claimIx(0,0,1),f.makers[0],invalid);
+ await reject("claim-alias-base-destination",claimIx(0,1,1,baseVault),f.makers[0],invalid);
+ await reject("claim-alias-quote-destination",claimIx(0,1,1,quoteVault),f.makers[0],invalid);
+ const aliasedVaults=claimIx(0,1,1);
+ aliasedVaults.keys[2]={...aliasedVaults.keys[2],pubkey:quoteVault};
+ await reject("claim-alias-vaults",aliasedVaults,f.makers[0],invalid);
  await reject("claim-frozen",claimIx(0,1,1,frozenMaker),f.makers[0],frozenError);
  await cancel(7,0,0,4);
  await cancel(9,0,0,1);
