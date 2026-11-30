@@ -509,12 +509,13 @@ impl<'a> HotMarket<'a> {
     fn execute_multi_price_capture(&mut self,bid:bool,fill:u64,limit:u64,vaults:[u64;2],mut capture:Option<&mut Vec<HotLazyTick>>)->Result<(u64,[u64;2]),StateError>{
         let slots=self.slots();
         let mut rows=Vec::with_capacity(self.count*slots);
-        let mut locks=vec![0u64;self.count];
+        let mut lock_words=[0u64;TRADE_MAX_SEATS];
+        let locks=&mut lock_words[..self.count];
         for i in 0..self.count*slots{
             let o=self.order_offset(bid,i);
             let qty=get_u64(self.data,o+32);
             if qty==0{
-                if self.data[o..o+ORDER].iter().any(|b|*b!=0){return Err(StateError::Corrupt);}
+                if !hot_all_zero(&self.data[o..o+ORDER]){return Err(StateError::Corrupt);}
                 continue;
             }
             let row=AskEntry{price_x64:get_u128(self.data,o),sqrt_price_x64:get_u128(self.data,o+16),base_qty:qty,sequence:get_u64(self.data,o+40)};
@@ -549,8 +550,13 @@ impl<'a> HotMarket<'a> {
             let mut end=start+1;
             while end<rows.len()&&rows[end].0.price_x64==price{end+=1;}
             let tick=&rows[start..end];
-            let weights:Vec<u64>=tick.iter().map(|r|r.0.base_qty).collect();
-            let capacity=weights.iter().try_fold(0u64,|sum,w|sum.checked_add(*w)).ok_or(StateError::Corrupt)?;
+            let mut weight_words=[0u64;TRADE_MAX_SEATS];
+            let weights=&mut weight_words[..tick.len()];
+            let mut capacity=0u64;
+            for (w,row) in weights.iter_mut().zip(tick){
+                *w=row.0.base_qty;
+                capacity=capacity.checked_add(*w).ok_or(StateError::Corrupt)?;
+            }
             let filled=remaining.min(capacity);
             let quote=hybrid_engine::quote_for_base_at_price(filled,price).map_err(|_|StateError::InvalidAsk)?;
             if quote==0{return Err(StateError::InvalidAsk);}
@@ -567,7 +573,7 @@ impl<'a> HotMarket<'a> {
                 Ok(())
             };
             if bid{
-                let allocations=super::lazy_pro_rata::allocate_bid_at_price(&weights,filled,price,fee).map_err(|_|StateError::InvalidAsk)?;
+                let allocations=super::lazy_pro_rata::allocate_bid_at_price(weights,filled,price,fee).map_err(|_|StateError::InvalidAsk)?;
                 for ((row,i,lock),a) in tick.iter().zip(allocations){
                     let base=a.base_proceeds.checked_add(a.base_fee).ok_or(StateError::Corrupt)?;
                     let left=row.base_qty.checked_sub(base).ok_or(StateError::Corrupt)?;
@@ -583,9 +589,9 @@ impl<'a> HotMarket<'a> {
                 }
             }else{
                 #[cfg(not(feature = "hot-ask-prefix-fast"))]
-                let allocations=super::lazy_pro_rata::allocate_ask(&weights,filled,quote,fee).map_err(|_|StateError::InvalidAsk)?;
+                let allocations=super::lazy_pro_rata::allocate_ask(weights,filled,quote,fee).map_err(|_|StateError::InvalidAsk)?;
                 #[cfg(feature = "hot-ask-prefix-fast")]
-                let allocations=allocate_ask_fast(&weights,filled,quote,fee).map_err(|_|StateError::InvalidAsk)?;
+                let allocations=allocate_ask_fast(weights,filled,quote,fee).map_err(|_|StateError::InvalidAsk)?;
                 for ((row,i,_),a) in tick.iter().zip(allocations){
                     if a.base_fill>0&&a.quote_proceeds==0{return Err(StateError::InvalidAsk);}
                     let b=&mut balances[*i/slots];
@@ -1287,7 +1293,7 @@ impl<'a> HotPassiveMarket<'a>{
         let prefix=hot_lazy_bytes(count)?;
         let reusable=HotLazyMarket::load_layout_header(&mut data[..prefix],market,6)?.validate_journal()?;
         let m=Self{data,count,prefix,reusable:Some(reusable)};
-        m.decode_pool()?;
+        m.validate_pool()?;
         Ok(m)
     }
     pub fn mint(&self,asset:usize)->&[u8]{&self.data[48+asset*32..80+asset*32]}
@@ -1298,14 +1304,14 @@ impl<'a> HotPassiveMarket<'a>{
     fn market(&self)->[u8;32]{self.data[16..48].try_into().expect("validated market")}
     fn row(&self,index:usize)->usize{self.prefix+16+index*HOT_PASSIVE_ROW}
     pub fn sqrt_price(&self)->u128{get_u128(self.data,self.prefix)}
-    fn decode_pool(&self)->Result<(crate::passive_segments::SegmentedPool,Vec<usize>),StateError>{
-        use crate::passive_segments::{RangeClaim,SegmentedPool};
+    // Single shared row validator. Callers that only need custody
+    // reconciliation never construct heap-owned range collections.
+    fn scan_pool(&self,mut visit:impl FnMut(usize,crate::passive_segments::RangeClaim))->Result<crate::passive::PassivePool,StateError>{
+        use crate::passive_segments::RangeClaim;
         use crate::passive::PassivePool;
         use hybrid_engine::range_position::RangePosition;
         if self.sqrt_price()==0{return Err(StateError::Corrupt);}
         let mut pool=PassivePool::default();
-        let mut positions=Vec::new();
-        let mut indices=Vec::new();
         for i in 0..self.count{
             let o=self.row(i);
             if hot_all_zero(&self.data[o..o+HOT_PASSIVE_ROW]){continue;}
@@ -1319,11 +1325,21 @@ impl<'a> HotPassiveMarket<'a>{
             pool.quote_reserve=pool.quote_reserve.checked_add(p.quote).ok_or(StateError::Corrupt)?;
             pool.accrued_base_fees=pool.accrued_base_fees.checked_add(p.base_fees).ok_or(StateError::Corrupt)?;
             pool.accrued_quote_fees=pool.accrued_quote_fees.checked_add(p.quote_fees).ok_or(StateError::Corrupt)?;
-            positions.push(p);indices.push(i);
+            visit(i,p);
         }
         let b=pool.base_reserve.checked_add(pool.accrued_base_fees).ok_or(StateError::Corrupt)?;
         let q=pool.quote_reserve.checked_add(pool.accrued_quote_fees).ok_or(StateError::Corrupt)?;
         if [b,q]!=[get_u64(self.data,256),get_u64(self.data,264)]{return Err(StateError::Corrupt);}
+        Ok(pool)
+    }
+    fn validate_pool(&self)->Result<(),StateError>{
+        self.scan_pool(|_,_|{}).map(|_|())
+    }
+    fn decode_pool(&self)->Result<(crate::passive_segments::SegmentedPool,Vec<usize>),StateError>{
+        use crate::passive_segments::SegmentedPool;
+        let mut positions=Vec::new();
+        let mut indices=Vec::new();
+        let pool=self.scan_pool(|i,p|{positions.push(p);indices.push(i);})?;
         let book=SegmentedPool{pool,positions};
         book.verify().map_err(|_|StateError::Corrupt)?;
         Ok((book,indices))
@@ -1343,7 +1359,7 @@ impl<'a> HotPassiveMarket<'a>{
         Ok(())
     }
     fn ordinary<T>(&mut self,f:impl FnOnce(&mut HotLazyMarket<'_>)->Result<T,StateError>)->Result<T,StateError>{
-        self.decode_pool()?;
+        self.validate_pool()?;
         let market=self.market();
         // Borrow the authenticated lazy prefix directly. Its private
         // transitions validate every fallible operation before commit,
@@ -1364,8 +1380,12 @@ impl<'a> HotPassiveMarket<'a>{
         // Loader verified the LP ledger; all ordinary transitions
         // preserve its liabilities and cannot touch the range suffix.
         // Every passive/mixed commit revalidates the complete account.
-        let market=self.market();
-        let mut lazy=HotLazyMarket::load_layout_header(&mut self.data[..self.prefix],&market,6)?;
+        // Shape and bindings were authenticated at the exclusive load.
+        // All exposed transitions preserve the header shape/discriminator,
+        // and commit() fully checks any changed passive account.
+        let count=self.count;
+        let prefix=HEADER+count*(SEAT+2*MULTI_ORDER_SLOTS*ORDER);
+        let mut lazy=HotLazyMarket{data:&mut self.data[..self.prefix],count,prefix};
         let reusable=match self.reusable{Some(mask)=>mask,None=>lazy.validate_journal()?};
         let result=lazy.execute_reconciled(bid,fill,limit,vaults,reusable)?;
         self.reusable=None;
@@ -1376,8 +1396,12 @@ impl<'a> HotPassiveMarket<'a>{
         // transition either preserves the invariant by construction or
         // revalidates the staged state before commit. No external alias
         // can mutate the account while this exclusive borrow lives.
-        let market=self.market();
-        let mut lazy=HotLazyMarket::load_layout_header(&mut self.data[..self.prefix],&market,6)?;
+        // Shape and bindings were authenticated at the exclusive load.
+        // All exposed transitions preserve the header shape/discriminator,
+        // and commit() fully checks any changed passive account.
+        let count=self.count;
+        let prefix=HEADER+count*(SEAT+2*MULTI_ORDER_SLOTS*ORDER);
+        let mut lazy=HotLazyMarket{data:&mut self.data[..self.prefix],count,prefix};
         let result=lazy.claim_reconciled(id,index,generation,owner,vaults)?;
         self.reusable=None;
         Ok(result)
@@ -1387,7 +1411,7 @@ impl<'a> HotPassiveMarket<'a>{
     pub fn open_range(&mut self,index:u16,generation:u64,owner:&[u8;32],range:hybrid_engine::range_position::RangePosition,vaults:[u64;2])->Result<[u64;2],StateError>{
         let seat=self.owner_seat(index,generation,owner)?;
         let o=self.row(usize::from(index));
-        self.decode_pool()?;
+        self.validate_pool()?;
         if !hot_all_zero(&self.data[o..o+HOT_PASSIVE_ROW]){return Err(StateError::Full);}
         let (base,quote)=range.required_deposit(self.sqrt_price()).map_err(|_|StateError::InvalidAsk)?;
         if base==0&&quote==0{return Err(StateError::InvalidAsk);}
@@ -1669,6 +1693,32 @@ mod tests {
         // Fresh load must reject corrupted pending reserves.
         put_u64(&mut b,200,0);
         assert!(HotPassiveMarket::load(&mut b,&[1;32]).is_err());
+    }
+
+    #[test]
+    fn passive_validation_only_scan_matches_materialized_decode(){
+        use hybrid_engine::range_position::RangePosition;
+        let q=hybrid_engine::Q64;
+        let mut b=vec![0;hot_passive_bytes(2).unwrap()];
+        initialize_passive_market(&mut b,2,[[1;32],[2;32],[3;32],[4;32],[5;32],[6;32]],254,[6,6],q).unwrap();
+        let mut m=HotPassiveMarket::load(&mut b,&[1;32]).unwrap();
+        assert_eq!(m.scan_pool(|_,_|{}).unwrap(),m.decode_pool().unwrap().0.pool);
+        m.claim_seat(0,&[7;32]).unwrap();
+        m.credit(0,0,1,&[7;32],2000,[0,0]).unwrap();
+        m.credit(1,0,1,&[7;32],2000,[2000,0]).unwrap();
+        m.open_range(0,1,&[7;32],RangePosition{lower_sqrt_price_x64:q/2,upper_sqrt_price_x64:2*q,liquidity:1000},[2000,2000]).unwrap();
+        assert_eq!(m.scan_pool(|_,_|{}).unwrap(),m.decode_pool().unwrap().0.pool);
+        let empty=m.row(1);
+        let live=m.row(0);
+        for off in [256,264,live,live+16,live+48,empty+79,HEADER+32]{
+            let old=m.data[off];
+            // Some mutations to price may still describe a valid range;
+            // require exact parity rather than blanket rejection.
+            m.data[off]^=1;
+            assert_eq!(m.validate_pool().is_ok(),m.decode_pool().is_ok());
+            m.data[off]=old;
+        }
+        assert!(m.validate_pool().is_ok());
     }
 
     #[test]
