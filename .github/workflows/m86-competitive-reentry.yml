@@ -1,7 +1,7 @@
 name: M86 competitive reentry paired Manifest benchmarks
 on:
   push:
-    branches: [research/m86-hot-bid-funded, research/m86-hot-bid-funded-mixed, research/m86-hot-bid-funded-capacity, research/m86-hot-bid-funded-payout]
+    branches: [research/m86-hot-bid-funded, research/m86-hot-bid-funded-mixed, research/m86-hot-bid-funded-capacity, research/m86-hot-bid-funded-payout, research/m86-hot-bid-funded-payout-accounting]
   workflow_dispatch:
 permissions:
   contents: read

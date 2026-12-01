@@ -1360,14 +1360,21 @@ impl<'a> HotLazyMarket<'a>{
     fn claim_reconciled(&mut self,id:u64,index:u16,generation:u64,owner:&[u8;32],vaults:[u64;2])->Result<(u8,u64,[u64;2]),StateError>{
         let i=usize::from(index);
         if id==0||i>=self.count||generation==0{return Err(StateError::Corrupt);}
+        // The exclusive loader proved the journal shape. Use a single
+        // exact epoch-header slice and a single exact row slice rather
+        // than repeatedly adding absolute offsets to the full account.
+        // Keep the original slot search order (including reused epochs).
         let e=(0..HOT_LAZY_EPOCHS).map(|s|self.epoch(s)).find(|e|get_u64(self.data,*e)==id).ok_or(StateError::NotFound)?;
+        let header=&self.data[e..e+HOT_LAZY_EPOCH_HEADER];
         let r=self.row(e,i);
-        let bits=get_u64(self.data,e+48);
-        if bits&(1u64<<i)!=0||self.data[r..r+32]!=*owner||*owner==[0;32]||get_u64(self.data,r+32)!=generation{return Err(StateError::InvalidOwner);}
-        let side=usize::from(self.data[e+8]);
+        let row=&self.data[r..r+HOT_LAZY_ROW];
+        let bits=get_u64(header,48);
+        let mask=1u64<<i;
+        if bits&mask!=0||row[..32]!=*owner||*owner==[0;32]||get_u64(row,32)!=generation{return Err(StateError::InvalidOwner);}
+        let side=usize::from(header[8]);
         let asset=1-side;
-        let spent=get_u64(self.data,r+56);
-        let payout=get_u64(self.data,r+64);
+        let spent=get_u64(row,56);
+        let payout=get_u64(row,64);
         if spent==0||payout==0{return Err(StateError::Corrupt);}
         let before=[Self::checked_floor(self.data,0)?,Self::checked_floor(self.data,1)?];
         // The unchanged asset is covered by its pre-state floor.
@@ -1399,7 +1406,7 @@ impl<'a> HotLazyMarket<'a>{
         put_u64(self.data,credit_off,credit_after);
         put_u64(self.data,debit_off,debit_after);
         put_u64(self.data,pending_off,pending_after);
-        put_u64(self.data,e+48,bits|(1u64<<i));
+        put_u64(self.data,e+48,bits|mask);
         Ok((asset as u8,payout,floors))
     }
 }
@@ -1946,6 +1953,58 @@ mod tests {
         }
         assert_eq!(v,[8,8]);
         HotPassiveMarket::load(m.data,&[1;32]).unwrap();
+    }
+
+    #[test]
+    fn claim_fixed_slices_match_exact_byte_transition_in_both_directions(){
+        let q=hybrid_engine::Q64;
+        for count in [1usize,8]{
+            for bid in [false,true]{
+                let mut b=vec![0;hot_lazy_bytes(count).unwrap()];
+                initialize_lazy_market(&mut b,count,[[1;32],[2;32],[3;32],[4;32],[5;32],[6;32]],254,[6,6]).unwrap();
+                let mut m=HotLazyMarket::load(&mut b,&[1;32]).unwrap();
+                let side=usize::from(bid);
+                let asset=1-side;
+                let mut v=[0u64;2];
+                for i in 0..count as u16{
+                    let owner=[7+i as u8;32];
+                    m.claim_seat(i,&owner).unwrap();
+                    m.credit(side as u8,i,1,&owner,200,v).unwrap();
+                    v[side]+=200;
+                    m.place(bid,i,1,&owner,100,q,q).unwrap();
+                }
+                let fill=100*count as u64;
+                let (_,f,ids)=m.execute(bid,fill,if bid{fill}else{fill+fill/100},v).unwrap();
+                assert_eq!(ids,vec![1]);v=f;
+                for i in (0..count as u16).rev(){
+                    let owner=[7+i as u8;32];
+                    let e=m.epoch(0);
+                    let row=m.row(e,usize::from(i));
+                    let spent=get_u64(m.data,row+56);
+                    let payout=get_u64(m.data,row+64);
+                    let before=m.data.to_vec();
+                    assert_eq!(m.claim(1,i,1,&[99;32],v),Err(StateError::InvalidOwner));
+                    assert_eq!(m.claim(1,i,2,&owner,v),Err(StateError::InvalidOwner));
+                    let mut low=v;low[asset]-=1;
+                    assert_eq!(m.claim(1,i,1,&owner,low),Err(StateError::Unauthorized));
+                    assert_eq!(m.data,&before[..]);
+                    let mut expected=before;
+                    for (off,n) in [(192+asset*8,payout),(272+side*8,spent),(m.pending_offset(usize::from(i),side),spent)]{
+                        let next=get_u64(&expected,off)-n;
+                        put_u64(&mut expected,off,next);
+                    }
+                    let bits=get_u64(&expected,e+48)|(1u64<<i);
+                    put_u64(&mut expected,e+48,bits);
+                    v[asset]-=payout;
+                    let mut pre=v;pre[asset]+=payout;
+                    assert_eq!(m.claim(1,i,1,&owner,pre).unwrap(),(asset as u8,payout,v));
+                    assert_eq!(m.data,&expected[..]);
+                    assert_eq!(m.validate_journal(),m.validate_journal_sized::<0>());
+                    assert_eq!(m.claim(1,i,1,&owner,v),Err(StateError::InvalidOwner));
+                    assert_eq!(m.data,&expected[..]);
+                }
+            }
+        }
     }
 
     #[test]
