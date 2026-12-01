@@ -1562,6 +1562,9 @@ impl<'a> HotPassiveMarket<'a>{
         self.reusable=reusable;
         Ok(())
     }
+    // Retain the previous complete-scan path as an independent native
+    // differential oracle; no production caller uses this wrapper now.
+    #[cfg(test)]
     fn ordinary<T>(&mut self,f:impl FnOnce(&mut HotLazyMarket<'_>)->Result<T,StateError>)->Result<T,StateError>{
         self.validate_pool()?;
         let market=self.market();
@@ -1575,7 +1578,27 @@ impl<'a> HotPassiveMarket<'a>{
         // themselves before writing. Do not scan it twice here.
         f(&mut HotLazyMarket::load_layout_header(&mut self.data[..self.prefix],&market,6)?)
     }
-    pub fn claim_seat(&mut self,index:u16,owner:&[u8;32])->Result<(),StateError>{self.ordinary(|m|m.claim_seat(index,owner))}
+    pub fn claim_seat(&mut self,index:u16,owner:&[u8;32])->Result<(),StateError>{
+        // The exclusive layout-6 loader already authenticated shape,
+        // journal and pool. Every retained epoch row and nonempty LP
+        // row requires a nonzero seat owner/generation. A wholly zero
+        // seat therefore has no historical row, pending debit or LP
+        // position. Registering a new unique owner and generation 1
+        // changes neither custody nor the authenticated slot mask.
+        // Preserve the exact base claim_seat rejection order.
+        let i=usize::from(index);
+        if i>=self.count||*owner==[0;32]{return Err(StateError::Corrupt);}
+        let offset=HEADER+i*SEAT;
+        if !hot_all_zero(&self.data[offset..offset+SEAT])
+            ||self.data[HEADER..HEADER+self.count*SEAT].chunks_exact(SEAT).any(|seat|seat[..32]==*owner){
+            return Err(StateError::InvalidOwner);
+        }
+        // No fallible operations after these two writes. Other fields,
+        // including reserved bytes, remain exactly as authenticated.
+        self.data[offset..offset+32].copy_from_slice(owner);
+        put_u64(self.data,offset+32,1);
+        Ok(())
+    }
     pub fn credit(&mut self,asset:u8,index:u16,generation:u64,owner:&[u8;32],amount:u64,vaults:[u64;2])->Result<[u64;2],StateError>{self.reconciled_mutation(|m|m.credit(asset,index,generation,owner,amount,vaults))}
     pub fn debit(&mut self,asset:u8,index:u16,generation:u64,owner:&[u8;32],amount:u64,vaults:[u64;2])->Result<WithdrawalPlan,StateError>{self.reconciled_mutation(|m|m.debit(asset,index,generation,owner,amount,vaults))}
     // The exclusive layout-6 loader authenticated the pool and journal.
@@ -2356,6 +2379,88 @@ mod tests {
             assert_eq!(m.claim(1,1,1,&[8;32],v),old.claim(1,1,1,&[8;32],v));
             assert_eq!(m.data,old.data);
             HotPassiveMarket::load(m.data,&[1;32]).unwrap();
+        }
+    }
+
+    #[test]
+    fn passive_direct_seat_claim_matches_full_scans_and_exact_bytes(){
+        use hybrid_engine::range_position::RangePosition;
+        let q=hybrid_engine::Q64;
+        for count in [4usize,8]{
+            for bid in [false,true]{
+                let mut b=vec![0;hot_passive_bytes(count).unwrap()];
+                initialize_passive_market(&mut b,count,[[1;32],[2;32],[3;32],[4;32],[5;32],[6;32]],254,[6,6],q).unwrap();
+                let mut m=HotPassiveMarket::load(&mut b,&[1;32]).unwrap();
+                let mut expected=m.data.to_vec();
+                let mut old=HotPassiveMarket::load(&mut expected,&[1;32]).unwrap();
+                let mask=m.reusable;
+                // Clean empty journal and pool. Exact byte oracle plus
+                // old scratch/scan path, including duplicate and zero owner.
+                for (index,owner) in [(count as u16,[7;32]),(0,[0;32]),(0,[7;32]),(0,[8;32]),(1,[7;32]),(1,[8;32])]{
+                    let before=m.data.to_vec();
+                    let result=m.claim_seat(index,&owner);
+                    assert_eq!(result,old.ordinary(|l|l.claim_seat(index,&owner)));
+                    let mut oracle=before;
+                    if result.is_ok(){
+                        let o=HEADER+usize::from(index)*SEAT;
+                        oracle[o..o+32].copy_from_slice(&owner);
+                        put_u64(&mut oracle,o+32,1);
+                    }
+                    assert_eq!(m.data,&oracle[..]);
+                    assert_eq!(m.data,old.data);
+                    assert_eq!(m.reusable,mask);
+                }
+                let side=usize::from(bid);
+                m.credit(0,0,1,&[7;32],2000,[0,0]).unwrap();
+                m.credit(1,0,1,&[7;32],2000,[2000,0]).unwrap();
+                m.credit(side as u8,1,1,&[8;32],500,[2000,2000]).unwrap();
+                let mut v=[2000u64,2000];v[side]+=500;
+                m.open_range(0,1,&[7;32],RangePosition{lower_sqrt_price_x64:q/2,upper_sqrt_price_x64:2*q,liquidity:1000},v).unwrap();
+                m.place(bid,1,1,&[8;32],100,q,q).unwrap();
+                let (_,f,ids)=m.execute_active(bid,100,if bid{100}else{101},v).unwrap();
+                assert_eq!(ids,vec![1]);v=f;
+                // Test both an invalidated and a freshly reloaded slot
+                // mask with an outstanding epoch and a live LP position.
+                assert_eq!(m.reusable,None);
+                let mut expected=m.data.to_vec();
+                let mut old=HotPassiveMarket::load(&mut expected,&[1;32]).unwrap();
+                let before=m.data.to_vec();
+                for (index,owner) in [(2,[8;32]),(2,[0;32]),(1,[9;32]),(count as u16,[9;32])]{
+                    let result=m.claim_seat(index,&owner);
+                    assert!(result.is_err());
+                    assert_eq!(result,old.ordinary(|l|l.claim_seat(index,&owner)));
+                    assert_eq!(m.data,&before[..]);assert_eq!(m.reusable,None);
+                }
+                m.claim_seat(2,&[9;32]).unwrap();
+                old.ordinary(|l|l.claim_seat(2,&[9;32])).unwrap();
+                let mut oracle=before;
+                let o=HEADER+2*SEAT;
+                oracle[o..o+32].copy_from_slice(&[9;32]);put_u64(&mut oracle,o+32,1);
+                assert_eq!(m.data,&oracle[..]);assert_eq!(m.data,old.data);
+                assert_eq!(m.reusable,None);
+                let mut m=HotPassiveMarket::load(m.data,&[1;32]).unwrap();
+                let mask=m.reusable;
+                m.claim_seat(3,&[10;32]).unwrap();
+                old.ordinary(|l|l.claim_seat(3,&[10;32])).unwrap();
+                assert_eq!(m.data,old.data);assert_eq!(m.reusable,mask);
+                assert_eq!(m.claim(1,1,1,&[8;32],v),old.claim(1,1,1,&[8;32],v));
+                assert_eq!(m.data,old.data);
+                HotPassiveMarket::load(m.data,&[1;32]).unwrap();
+            }
+        }
+        // Every byte in an otherwise unused seat must be zero, even
+        // if the loader does not reject that unrelated dirty byte.
+        for i in 0..SEAT{
+            let mut b=vec![0;hot_passive_bytes(1).unwrap()];
+            initialize_passive_market(&mut b,1,[[1;32],[2;32],[3;32],[4;32],[5;32],[6;32]],254,[6,6],q).unwrap();
+            b[HEADER+i]=1;
+            let before=b.clone();
+            let mut m=HotPassiveMarket::load(&mut b,&[1;32]).unwrap();
+            let mut expected=before.clone();
+            let mut old=HotPassiveMarket::load(&mut expected,&[1;32]).unwrap();
+            assert_eq!(m.claim_seat(0,&[7;32]),Err(StateError::InvalidOwner));
+            assert_eq!(old.ordinary(|l|l.claim_seat(0,&[7;32])),Err(StateError::InvalidOwner));
+            assert_eq!(m.data,&before[..]);
         }
     }
 

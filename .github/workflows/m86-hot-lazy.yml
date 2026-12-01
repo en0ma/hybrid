@@ -1,7 +1,7 @@
 name: M86 integrated funded lazy feature regression
 on:
   push:
-    branches: [research/m86-hot-bid-funded, research/m86-hot-bid-funded-lazy, research/m86-hot-bid-funded-passive, research/m86-hot-bid-funded-mixed, research/m86-hot-bid-funded-payout, research/m86-hot-bid-funded-order-mutation, research/m86-hot-bid-funded-combined, research/m86-hot-bid-funded-collateral-reuse, research/m86-hot-bid-funded-journal-stream, research/m86-hot-bid-funded-claim-side, research/m86-hot-bid-funded-init-scan]
+    branches: [research/m86-hot-bid-funded, research/m86-hot-bid-funded-lazy, research/m86-hot-bid-funded-passive, research/m86-hot-bid-funded-mixed, research/m86-hot-bid-funded-payout, research/m86-hot-bid-funded-order-mutation, research/m86-hot-bid-funded-combined, research/m86-hot-bid-funded-collateral-reuse, research/m86-hot-bid-funded-journal-stream, research/m86-hot-bid-funded-claim-side, research/m86-hot-bid-funded-init-scan, research/m86-hot-bid-funded-seat-direct]
   workflow_dispatch:
 permissions:
   contents: read
