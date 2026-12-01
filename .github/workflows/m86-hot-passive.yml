@@ -1,7 +1,7 @@
 name: M86 integrated funded passive feature regression
 on:
   push:
-    branches: [research/m86-hot-bid-funded, research/m86-hot-bid-funded-passive, research/m86-hot-bid-funded-mixed, research/m86-hot-bid-funded-payout, research/m86-hot-bid-funded-order-mutation, research/m86-hot-bid-funded-combined]
+    branches: [research/m86-hot-bid-funded, research/m86-hot-bid-funded-passive, research/m86-hot-bid-funded-mixed, research/m86-hot-bid-funded-payout, research/m86-hot-bid-funded-order-mutation, research/m86-hot-bid-funded-combined, research/m86-hot-bid-funded-collateral-reuse]
   workflow_dispatch:
 permissions:
   contents: read

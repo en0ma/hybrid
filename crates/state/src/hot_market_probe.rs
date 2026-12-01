@@ -1547,16 +1547,21 @@ impl<'a> HotPassiveMarket<'a>{
         f(&mut HotLazyMarket::load_layout_header(&mut self.data[..self.prefix],&market,6)?)
     }
     pub fn claim_seat(&mut self,index:u16,owner:&[u8;32])->Result<(),StateError>{self.ordinary(|m|m.claim_seat(index,owner))}
-    pub fn credit(&mut self,asset:u8,index:u16,generation:u64,owner:&[u8;32],amount:u64,vaults:[u64;2])->Result<[u64;2],StateError>{self.ordinary(|m|m.credit(asset,index,generation,owner,amount,vaults))}
-    pub fn debit(&mut self,asset:u8,index:u16,generation:u64,owner:&[u8;32],amount:u64,vaults:[u64;2])->Result<WithdrawalPlan,StateError>{self.ordinary(|m|m.debit(asset,index,generation,owner,amount,vaults))}
+    pub fn credit(&mut self,asset:u8,index:u16,generation:u64,owner:&[u8;32],amount:u64,vaults:[u64;2])->Result<[u64;2],StateError>{self.reconciled_mutation(|m|m.credit(asset,index,generation,owner,amount,vaults))}
+    pub fn debit(&mut self,asset:u8,index:u16,generation:u64,owner:&[u8;32],amount:u64,vaults:[u64;2])->Result<WithdrawalPlan,StateError>{self.reconciled_mutation(|m|m.debit(asset,index,generation,owner,amount,vaults))}
     // The exclusive layout-6 loader authenticated the pool and journal.
     // Placement/cancellation preserve seat identities, epoch and pending
     // bytes, passive suffix/liabilities and only increase next_sequence
     // (or leave it unchanged). All prior row sequence bounds still hold.
+    // Credit/debit change only authenticated free collateral and the
+    // corresponding custody total, with checked arithmetic and both
+    // projected vault floors; neither changes a pending debit, lazy
+    // credit, seat identity, range or historical row. The checked scratch
+    // commit still verifies passive liability equality before writing.
     // Every other exposed transition preserves these invariants or
     // revalidates staged bytes before commit, as for claim/execute_active.
     // Do not expose a caller-provided proof or arbitrary public callback.
-    fn order_mutation<T>(&mut self,f:impl FnOnce(&mut HotMarket<'_>)->Result<T,StateError>)->Result<T,StateError>{
+    fn reconciled_mutation<T>(&mut self,f:impl FnOnce(&mut HotMarket<'_>)->Result<T,StateError>)->Result<T,StateError>{
         let count=self.count;
         let prefix=HEADER+count*(SEAT+2*MULTI_ORDER_SLOTS*ORDER);
         let mut lazy=HotLazyMarket{data:&mut self.data[..self.prefix],count,prefix};
@@ -1568,8 +1573,8 @@ impl<'a> HotPassiveMarket<'a>{
         }
         Ok(result)
     }
-    pub fn place(&mut self,bid:bool,index:u16,generation:u64,owner:&[u8;32],qty:u64,price:u128,sqrt:u128)->Result<(),StateError>{self.order_mutation(|m|if bid{m.place_bid(index,generation,owner,qty,price,sqrt)}else{m.place_ask(index,generation,owner,qty,price,sqrt)})}
-    pub fn cancel(&mut self,bid:bool,index:u16,generation:u64,owner:&[u8;32],sequence:u64)->Result<(),StateError>{self.order_mutation(|m|if bid{m.cancel_bid(index,generation,owner,sequence)}else{m.cancel_ask(index,generation,owner,sequence)})}
+    pub fn place(&mut self,bid:bool,index:u16,generation:u64,owner:&[u8;32],qty:u64,price:u128,sqrt:u128)->Result<(),StateError>{self.reconciled_mutation(|m|if bid{m.place_bid(index,generation,owner,qty,price,sqrt)}else{m.place_ask(index,generation,owner,qty,price,sqrt)})}
+    pub fn cancel(&mut self,bid:bool,index:u16,generation:u64,owner:&[u8;32],sequence:u64)->Result<(),StateError>{self.reconciled_mutation(|m|if bid{m.cancel_bid(index,generation,owner,sequence)}else{m.cancel_ask(index,generation,owner,sequence)})}
     pub fn execute_active(&mut self,bid:bool,fill:u64,limit:u64,vaults:[u64;2])->Result<(u64,[u64;2],Vec<u64>),StateError>{
         // Loader verified the LP ledger; all ordinary transitions
         // preserve its liabilities and cannot touch the range suffix.
@@ -2227,6 +2232,64 @@ mod tests {
             assert_eq!(m.data,&before[..]);
             assert_eq!(m.cancel(bid,1,1,&[8;32],seq),old.ordinary(|l|l.cancel(bid,1,1,&[8;32],seq)));
             assert_eq!(m.data,old.data);
+            assert_eq!(m.claim(1,1,1,&[8;32],v),old.claim(1,1,1,&[8;32],v));
+            assert_eq!(m.data,old.data);
+            HotPassiveMarket::load(m.data,&[1;32]).unwrap();
+        }
+    }
+
+    #[test]
+    fn passive_collateral_mutation_matches_full_scans_with_live_epoch_and_range(){
+        use hybrid_engine::range_position::RangePosition;
+        let q=hybrid_engine::Q64;
+        for bid in [false,true]{
+            let mut b=vec![0;hot_passive_bytes(2).unwrap()];
+            initialize_passive_market(&mut b,2,[[1;32],[2;32],[3;32],[4;32],[5;32],[6;32]],254,[6,6],q).unwrap();
+            let mut m=HotPassiveMarket::load(&mut b,&[1;32]).unwrap();
+            m.claim_seat(0,&[7;32]).unwrap();
+            m.claim_seat(1,&[8;32]).unwrap();
+            m.credit(0,0,1,&[7;32],2000,[0,0]).unwrap();
+            m.credit(1,0,1,&[7;32],2000,[2000,0]).unwrap();
+            let side=usize::from(bid);
+            m.credit(side as u8,1,1,&[8;32],500,[2000,2000]).unwrap();
+            let mut v=[2000u64,2000];v[side]+=500;
+            m.open_range(0,1,&[7;32],RangePosition{lower_sqrt_price_x64:q/2,upper_sqrt_price_x64:2*q,liquidity:1000},v).unwrap();
+            m.place(bid,1,1,&[8;32],100,q,q).unwrap();
+            let (_,f,ids)=m.execute_active(bid,100,if bid{100}else{101},v).unwrap();
+            assert_eq!(ids,vec![1]);v=f;
+            assert_eq!(m.reusable,None);
+            let mut expected=m.data.to_vec();
+            let mut old=HotPassiveMarket::load(&mut expected,&[1;32]).unwrap();
+            let prefix=m.prefix;
+            let liabilities=m.data[192..208].to_vec();
+            let tail=m.data[HEADER+2*(SEAT+2*MULTI_ORDER_SLOTS*ORDER)..].to_vec();
+            for asset in 0..2u8{
+                let before=m.data.to_vec();
+                let mut low=v;low[1-usize::from(asset)]-=1;
+                let fail=m.credit(asset,1,1,&[8;32],25,low);
+                assert!(fail.is_err());
+                assert_eq!(fail,old.ordinary(|l|l.credit(asset,1,1,&[8;32],25,low)));
+                assert_eq!(m.credit(asset,1,1,&[8;32],u64::MAX,v),old.ordinary(|l|l.credit(asset,1,1,&[8;32],u64::MAX,v)));
+                assert_eq!(m.debit(asset,1,2,&[8;32],1,v),old.ordinary(|l|l.debit(asset,1,2,&[8;32],1,v)));
+                assert_eq!(m.data,&before[..]);
+                let credited=m.credit(asset,1,1,&[8;32],25,v);
+                assert_eq!(credited,old.ordinary(|l|l.credit(asset,1,1,&[8;32],25,v)));
+                v[usize::from(asset)]+=25;assert_eq!(credited.unwrap(),v);
+                assert_eq!(m.data,old.data);
+                let before=m.data.to_vec();
+                let mut low=v;low[1-usize::from(asset)]-=1;
+                let fail=m.debit(asset,1,1,&[8;32],15,low);
+                assert!(fail.is_err());
+                assert_eq!(fail,old.ordinary(|l|l.debit(asset,1,1,&[8;32],15,low)));
+                assert_eq!(m.data,&before[..]);
+                let debited=m.debit(asset,1,1,&[8;32],15,v);
+                assert_eq!(debited,old.ordinary(|l|l.debit(asset,1,1,&[8;32],15,v)));
+                v[usize::from(asset)]-=15;assert_eq!(debited.unwrap().floor_after,v);
+                assert_eq!(m.data,old.data);
+            }
+            assert_eq!(&m.data[192..208],&liabilities[..]);
+            assert_eq!(&m.data[HEADER+2*(SEAT+2*MULTI_ORDER_SLOTS*ORDER)..],&tail[..]);
+            assert_eq!(m.prefix,prefix);
             assert_eq!(m.claim(1,1,1,&[8;32],v),old.claim(1,1,1,&[8;32],v));
             assert_eq!(m.data,old.data);
             HotPassiveMarket::load(m.data,&[1;32]).unwrap();
