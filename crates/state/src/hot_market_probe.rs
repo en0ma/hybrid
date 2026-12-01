@@ -116,7 +116,7 @@ pub fn initialize(data: &mut [u8], keys: [[u8; 32]; 6], bump: u8, decimals: [u8;
     -> Result<(), StateError>
 {
     if data.len() < HEADER || (data.len() - HEADER) % SEAT != 0
-        || data.iter().any(|b| *b != 0)
+        || !hot_all_zero(data)
         || keys.iter().any(|k| *k == [0;32])
         || keys.iter().enumerate().any(|(i,k)| keys[i+1..].contains(k))
     {
@@ -173,10 +173,14 @@ pub fn initialize_multi_price(data:&mut [u8],keys:[[u8;32];6],bump:u8,decimals:[
 /// prices. Bound total rows per side to the existing 32-row envelope.
 pub fn initialize_multi_order(data:&mut [u8],keys:[[u8;32];6],bump:u8,decimals:[u8;2])->Result<(),StateError>{
     let stride=SEAT+2*MULTI_ORDER_SLOTS*ORDER;
-    if data.len()<HEADER||(data.len()-HEADER)%stride!=0||data.iter().any(|b|*b!=0){return Err(StateError::Corrupt);}
+    if data.len()<HEADER||(data.len()-HEADER)%stride!=0{return Err(StateError::Corrupt);}
     let count=(data.len()-HEADER)/stride;
     if count==0||count>MULTI_ORDER_MAX_SEATS{return Err(StateError::Corrupt);}
-    initialize(&mut data[..HEADER+count*SEAT],keys,bump,decimals)?;
+    let seat_end=HEADER+count*SEAT;
+    // Validate the disjoint order suffix first. The base initializer
+    // checks every header/seat byte before its first write.
+    if !hot_all_zero(&data[seat_end..]){return Err(StateError::Corrupt);}
+    initialize(&mut data[..seat_end],keys,bump,decimals)?;
     put_u64(data,288,1);
     data[296]=4;
     Ok(())
@@ -970,8 +974,11 @@ pub fn hot_lazy_bytes(count:usize)->Result<usize,StateError>{
         +HOT_LAZY_EPOCHS*(HOT_LAZY_EPOCH_HEADER+count*HOT_LAZY_ROW))
 }
 pub fn initialize_lazy_market(data:&mut [u8],count:usize,keys:[[u8;32];6],bump:u8,decimals:[u8;2])->Result<(),StateError>{
-    if data.len()!=hot_lazy_bytes(count)?||data.iter().any(|b|*b!=0){return Err(StateError::Corrupt);}
+    if data.len()!=hot_lazy_bytes(count)?{return Err(StateError::Corrupt);}
     let prefix=HEADER+count*(SEAT+2*MULTI_ORDER_SLOTS*ORDER);
+    // All pending/epoch bytes must be zero before the nested
+    // initializer writes. It authenticates the remaining prefix.
+    if !hot_all_zero(&data[prefix..]){return Err(StateError::Corrupt);}
     initialize_multi_order(&mut data[..prefix],keys,bump,decimals)?;
     data[296]=5;
     put_u64(data,304,1);
@@ -1443,8 +1450,11 @@ pub fn hot_passive_bytes(count:usize)->Result<usize,StateError>{
     Ok(hot_lazy_bytes(count)?+16+count*HOT_PASSIVE_ROW)
 }
 pub fn initialize_passive_market(data:&mut [u8],count:usize,keys:[[u8;32];6],bump:u8,decimals:[u8;2],sqrt:u128)->Result<(),StateError>{
-    if sqrt==0||data.len()!=hot_passive_bytes(count)?||data.iter().any(|b|*b!=0){return Err(StateError::Corrupt);}
+    if sqrt==0||data.len()!=hot_passive_bytes(count)?{return Err(StateError::Corrupt);}
     let prefix=hot_lazy_bytes(count)?;
+    // Check the complete passive suffix once, before the nested
+    // initializer checks the lazy/active sections and writes anything.
+    if !hot_all_zero(&data[prefix..]){return Err(StateError::Corrupt);}
     initialize_lazy_market(&mut data[..prefix],count,keys,bump,decimals)?;
     data[296]=6;
     put_u128(data,prefix,sqrt);
@@ -1820,6 +1830,67 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn disjoint_initializers_reject_every_dirty_byte_before_writing(){
+        let keys=[[1;32],[2;32],[3;32],[4;32],[5;32],[6;32]];
+        let q=hybrid_engine::Q64;
+        for count in [1usize,8,MULTI_ORDER_MAX_SEATS]{
+            let seat_end=HEADER+count*SEAT;
+            let active_end=HEADER+count*(SEAT+2*MULTI_ORDER_SLOTS*ORDER);
+            let lazy_end=hot_lazy_bytes(count).unwrap();
+            let passive_end=hot_passive_bytes(count).unwrap();
+            for (layout,len) in [(0u8,seat_end),(4,active_end),(5,lazy_end),(6,passive_end)]{
+                let init=|data:&mut [u8]|match layout{
+                    0=>initialize(data,keys,254,[6,9]),
+                    4=>initialize_multi_order(data,keys,254,[6,9]),
+                    5=>initialize_lazy_market(data,count,keys,254,[6,9]),
+                    6=>initialize_passive_market(data,count,keys,254,[6,9],q),
+                    _=>unreachable!(),
+                };
+                // Independent byte-level oracle for every clean layout.
+                let mut expected=vec![0;len];
+                expected[..8].copy_from_slice(&MAGIC);
+                expected[8]=2;expected[9]=254;
+                expected[10..12].copy_from_slice(&[6,9]);
+                expected[12..14].copy_from_slice(&(count as u16).to_le_bytes());
+                for (i,key) in keys[..5].iter().enumerate(){
+                    expected[16+i*32..48+i*32].copy_from_slice(key);
+                }
+                expected[224..256].copy_from_slice(&keys[5]);
+                if layout!=0{put_u64(&mut expected,288,1);expected[296]=layout;}
+                if layout>=5{put_u64(&mut expected,304,1);}
+                if layout==6{put_u128(&mut expected,lazy_end,q);}
+                let mut clean=vec![0;len];init(&mut clean).unwrap();
+                assert_eq!(clean,expected);
+                let before=clean.clone();
+                assert_eq!(init(&mut clean),Err(StateError::Corrupt));
+                assert_eq!(clean,before);
+                // Poison every byte, including all section boundaries.
+                // A rejection must never partially initialize the prefix.
+                let mut dirty=vec![0;len];
+                for i in 0..len{
+                    dirty[i]=1;
+                    let before=dirty.clone();
+                    assert_eq!(init(&mut dirty),Err(StateError::Corrupt),"layout={layout} count={count} byte={i}");
+                    assert_eq!(dirty,before);
+                    dirty[i]=0;
+                }
+                for bad_keys in [[[0;32];6],[[1;32],[1;32],[3;32],[4;32],[5;32],[6;32]]]{
+                    let before=dirty.clone();
+                    let result=match layout{
+                        0=>initialize(&mut dirty,bad_keys,254,[6,9]),
+                        4=>initialize_multi_order(&mut dirty,bad_keys,254,[6,9]),
+                        5=>initialize_lazy_market(&mut dirty,count,bad_keys,254,[6,9]),
+                        6=>initialize_passive_market(&mut dirty,count,bad_keys,254,[6,9],q),
+                        _=>unreachable!(),
+                    };
+                    assert_eq!(result,Err(StateError::Corrupt));
+                    assert_eq!(dirty,before);
+                }
+            }
+        }
+    }
+
     #[test]
     fn word_zero_scan_matches_every_reserved_byte(){
         for len in [0usize,1,7,8,9,16,48,64,80,144,224,704,1344,1345,2112,5376,5377]{
