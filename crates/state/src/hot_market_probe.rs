@@ -1139,6 +1139,16 @@ impl<'a> HotLazyMarket<'a>{
     // of accumulating a cross-epoch scratch matrix.
     #[inline(never)]
     fn validate_first_epoch<const N:usize,const SIDE:usize>(&self,epoch:&[u8],seats:&[u8],pending:&[u8],next_id:u64,next_sequence:u64)->Result<u8,StateError>{
+        // The caller has already authenticated the account's exact
+        // layout. Recover fixed section lengths across this noinline
+        // boundary for the eight-seat specialization, with checked
+        // conversions rather than unchecked indexing or alignment.
+        let (epoch,seats,pending)=if N==8{
+            let e:&[u8;HOT_LAZY_EPOCH_HEADER+8*HOT_LAZY_ROW]=epoch.try_into().map_err(|_|StateError::Corrupt)?;
+            let s:&[u8;8*SEAT]=seats.try_into().map_err(|_|StateError::Corrupt)?;
+            let p:&[u8;8*16]=pending.try_into().map_err(|_|StateError::Corrupt)?;
+            (&e[..],&s[..],&p[..])
+        }else{(epoch,seats,pending)};
         let id=get_u64(epoch,0);
         // SIDE=2 retains the runtime-side implementation for one seat.
         // Fixed-side callers must still agree with the serialized side.
@@ -1849,6 +1859,37 @@ mod tests {
             }
             let (_,f,ids)=m.execute(bid,300,if bid{300}else{303},v).unwrap();
             assert_eq!(ids,vec![1]);v=f;
+            // Check the private fixed-length boundary directly: short
+            // or oversized sections and an incorrect side must fail
+            // closed before any row access. Valid sections still agree
+            // with the unchanged general scanner.
+            {
+                let epoch=&m.data[m.epoch(0)..m.epoch(1)];
+                let seats=&m.data[HEADER..HEADER+8*SEAT];
+                let pending=&m.data[m.prefix..m.prefix+8*16];
+                let next_id=get_u64(m.data,304);
+                let next_sequence=get_u64(m.data,288);
+                let scan=|e:&[u8],s:&[u8],p:&[u8]|if bid{
+                    m.validate_first_epoch::<8,1>(e,s,p,next_id,next_sequence)
+                }else{
+                    m.validate_first_epoch::<8,0>(e,s,p,next_id,next_sequence)
+                };
+                assert_eq!(scan(epoch,seats,pending),m.validate_journal_sized::<0>());
+                assert_eq!(scan(&epoch[..epoch.len()-1],seats,pending),Err(StateError::Corrupt));
+                assert_eq!(scan(epoch,&seats[..seats.len()-1],pending),Err(StateError::Corrupt));
+                assert_eq!(scan(epoch,seats,&pending[..pending.len()-1]),Err(StateError::Corrupt));
+                for (e,s,p) in [(epoch.to_vec(),seats.to_vec(),pending.to_vec())]{
+                    let mut too_long=e.clone();too_long.push(0);
+                    assert_eq!(scan(&too_long,&s,&p),Err(StateError::Corrupt));
+                    let mut too_long=s.clone();too_long.push(0);
+                    assert_eq!(scan(&e,&too_long,&p),Err(StateError::Corrupt));
+                    let mut too_long=p.clone();too_long.push(0);
+                    assert_eq!(scan(&e,&s,&too_long),Err(StateError::Corrupt));
+                }
+                let wrong=if bid{m.validate_first_epoch::<8,0>(epoch,seats,pending,next_id,next_sequence)}
+                    else{m.validate_first_epoch::<8,1>(epoch,seats,pending,next_id,next_sequence)};
+                assert_eq!(wrong,Err(StateError::Corrupt));
+            }
             let order=[4u16,1,7];
             for stage in 0..=order.len(){
                 assert_eq!(m.validate_journal().unwrap(),if stage==order.len(){15}else{14});
