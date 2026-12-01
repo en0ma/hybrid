@@ -1383,10 +1383,23 @@ impl<'a> HotLazyMarket<'a>{
         let mask=1u64<<i;
         if bits&mask!=0||row[..32]!=*owner||*owner==[0;32]||get_u64(row,32)!=generation{return Err(StateError::InvalidOwner);}
         let side=usize::from(header[8]);
-        let asset=1-side;
         let spent=get_u64(row,56);
         let payout=get_u64(row,64);
         if spent==0||payout==0{return Err(StateError::Corrupt);}
+        // The journal proof fixes the side. Dispatch once so the
+        // reserve offsets and payout-floor index are compile-time
+        // constants in each accounting lane. No caller-selected side.
+        match side{
+            0=>self.claim_accounting::<0>(e,i,bits|mask,spent,payout,vaults),
+            1=>self.claim_accounting::<1>(e,i,bits|mask,spent,payout,vaults),
+            _=>Err(StateError::Corrupt),
+        }
+    }
+    // Private, reached only after authenticated row/bitmap validation.
+    #[inline]
+    fn claim_accounting<const SIDE:usize>(&mut self,e:usize,i:usize,claimed:u64,spent:u64,payout:u64,vaults:[u64;2])->Result<(u8,u64,[u64;2]),StateError>{
+        let side=SIDE;
+        let asset=1-SIDE;
         let before=[Self::checked_floor(self.data,0)?,Self::checked_floor(self.data,1)?];
         // The unchanged asset is covered by its pre-state floor.
         // For the payout asset, checked floor subtraction below proves
@@ -1417,7 +1430,7 @@ impl<'a> HotLazyMarket<'a>{
         put_u64(self.data,credit_off,credit_after);
         put_u64(self.data,debit_off,debit_after);
         put_u64(self.data,pending_off,pending_after);
-        put_u64(self.data,e+48,bits|mask);
+        put_u64(self.data,e+48,claimed);
         Ok((asset as u8,payout,floors))
     }
 }
@@ -2050,6 +2063,8 @@ mod tests {
                     assert_eq!(m.claim(1,i,1,&[99;32],v),Err(StateError::InvalidOwner));
                     assert_eq!(m.claim(1,i,2,&owner,v),Err(StateError::InvalidOwner));
                     let mut low=v;low[asset]-=1;
+                    assert_eq!(m.claim(1,i,1,&owner,low),Err(StateError::Unauthorized));
+                    let mut low=v;low[side]-=1;
                     assert_eq!(m.claim(1,i,1,&owner,low),Err(StateError::Unauthorized));
                     assert_eq!(m.data,&before[..]);
                     let mut expected=before;

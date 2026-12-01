@@ -1,7 +1,7 @@
 name: M86 integrated partial fill cancel replace diagnostic
 on:
   push:
-    branches: [research/m86-hot-bid-funded-workloads-current, research/m86-hot-bid-funded-order-mutation, research/m86-hot-bid-funded-combined, research/m86-hot-bid-funded-collateral-reuse, research/m86-hot-bid-funded-journal-stream]
+    branches: [research/m86-hot-bid-funded-workloads-current, research/m86-hot-bid-funded-order-mutation, research/m86-hot-bid-funded-combined, research/m86-hot-bid-funded-collateral-reuse, research/m86-hot-bid-funded-journal-stream, research/m86-hot-bid-funded-claim-side]
   workflow_dispatch:
 permissions:
   contents: read
