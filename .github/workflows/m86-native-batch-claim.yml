@@ -1,0 +1,19 @@
+name: M86 native bounded batch claim prototype
+on:
+  push:
+    branches: [research/m86-hot-bid-funded-batch-native]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - name: Verify exact revision
+        run: test "$(git rev-parse HEAD)" = "${{ github.sha }}"
+      - name: Run native hot-market invariant suite
+        run: cargo test -p hybrid-state --features hot-ask-prefix-fast hot_market_probe
