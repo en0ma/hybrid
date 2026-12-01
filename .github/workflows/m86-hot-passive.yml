@@ -28,6 +28,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Pin native Rust toolchain for both feature lanes
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup override set 1.100.1
+          test "$(rustc --version | cut -d' ' -f2)" = "1.100.1"
+          rustc --version
       - name: Configure runner-local paths
         run: |
           set -euo pipefail
