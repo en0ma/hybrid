@@ -1,7 +1,7 @@
 name: M86 integrated adverse-price collateral stress diagnostic
 on:
   push:
-    branches: [research/m86-hot-bid-funded-workloads-current]
+    branches: [research/m86-hot-bid-funded-workloads-current, research/m86-hot-bid-funded-combined]
   workflow_dispatch:
 permissions:
   contents: read
