@@ -579,13 +579,13 @@ fn lazy_collateral(program_id:&Address,accounts:&[AccountView],data:&[u8])->Prog
 }
 
 // Research-only compact classic SPL batch. The shared accounts come
-// first, then one distinct signer/destination pair per claim. Three
-// signatures fit the existing signed receipt auditor; native capacity
+// first, then one distinct signer/destination pair per claim. Six
+// is the explicit research packet/fanout experiment; native capacity
 // remains eight. The original opcode 52 is unchanged.
 #[cfg(feature="cu-hot-batch-claim")]
 fn batch_claim(program_id:&Address,accounts:&[AccountView],data:&[u8])->ProgramResult{
     use hybrid_state::hot_market_probe::HotBatchClaim;
-    const MAX:usize=3;
+    const MAX:usize=6;
     const ROW:usize=19; // asset, epoch u64, index u16, generation u64
     if data.len()<2{return Err(ProgramError::InvalidInstructionData);}
     let n=usize::from(data[1]);
