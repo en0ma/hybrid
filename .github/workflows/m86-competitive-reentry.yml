@@ -29,7 +29,14 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '22.23.5'
+      - name: Pin native Rust toolchain for paired lanes
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup override set 1.100.1
+          test "$(rustc --version | cut -d' ' -f2)" = "1.100.1"
+          rustc --version
       - name: Configure runner-local paths
         run: |
           set -euo pipefail
@@ -112,7 +119,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '22.23.5'
       - uses: actions/download-artifact@v4
         with:
           pattern: m86-competitive-reentry-*-${{ github.run_id }}
