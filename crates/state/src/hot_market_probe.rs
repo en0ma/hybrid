@@ -1213,6 +1213,11 @@ impl<'a> HotLazyMarket<'a>{
     /// never pending spent locks. No public arbitrary mutation callback.
     fn ordinary<T>(&mut self,f:impl FnOnce(&mut HotMarket<'_>)->Result<T,StateError>)->Result<T,StateError>{
         self.validate_journal()?;
+        self.ordinary_reconciled(f)
+    }
+    // Private: caller has authenticated the journal under an exclusive
+    // borrow. The scratch transition and passive-liability guard remain.
+    fn ordinary_reconciled<T>(&mut self,f:impl FnOnce(&mut HotMarket<'_>)->Result<T,StateError>)->Result<T,StateError>{
         let mut scratch=self.scratch();
         let market:[u8;32]=self.data[16..48].try_into().map_err(|_|StateError::Corrupt)?;
         let result=f(&mut HotMarket::load(&mut scratch,&market)?)?;
@@ -1537,8 +1542,27 @@ impl<'a> HotPassiveMarket<'a>{
     pub fn claim_seat(&mut self,index:u16,owner:&[u8;32])->Result<(),StateError>{self.ordinary(|m|m.claim_seat(index,owner))}
     pub fn credit(&mut self,asset:u8,index:u16,generation:u64,owner:&[u8;32],amount:u64,vaults:[u64;2])->Result<[u64;2],StateError>{self.ordinary(|m|m.credit(asset,index,generation,owner,amount,vaults))}
     pub fn debit(&mut self,asset:u8,index:u16,generation:u64,owner:&[u8;32],amount:u64,vaults:[u64;2])->Result<WithdrawalPlan,StateError>{self.ordinary(|m|m.debit(asset,index,generation,owner,amount,vaults))}
-    pub fn place(&mut self,bid:bool,index:u16,generation:u64,owner:&[u8;32],qty:u64,price:u128,sqrt:u128)->Result<(),StateError>{self.ordinary(|m|m.place(bid,index,generation,owner,qty,price,sqrt))}
-    pub fn cancel(&mut self,bid:bool,index:u16,generation:u64,owner:&[u8;32],sequence:u64)->Result<(),StateError>{self.ordinary(|m|m.cancel(bid,index,generation,owner,sequence))}
+    // The exclusive layout-6 loader authenticated the pool and journal.
+    // Placement/cancellation preserve seat identities, epoch and pending
+    // bytes, passive suffix/liabilities and only increase next_sequence
+    // (or leave it unchanged). All prior row sequence bounds still hold.
+    // Every other exposed transition preserves these invariants or
+    // revalidates staged bytes before commit, as for claim/execute_active.
+    // Do not expose a caller-provided proof or arbitrary public callback.
+    fn order_mutation<T>(&mut self,f:impl FnOnce(&mut HotMarket<'_>)->Result<T,StateError>)->Result<T,StateError>{
+        let count=self.count;
+        let prefix=HEADER+count*(SEAT+2*MULTI_ORDER_SLOTS*ORDER);
+        let mut lazy=HotLazyMarket{data:&mut self.data[..self.prefix],count,prefix};
+        let result=lazy.ordinary_reconciled(f)?;
+        #[cfg(test)]
+        {
+            lazy.validate_journal()?;
+            self.validate_pool()?;
+        }
+        Ok(result)
+    }
+    pub fn place(&mut self,bid:bool,index:u16,generation:u64,owner:&[u8;32],qty:u64,price:u128,sqrt:u128)->Result<(),StateError>{self.order_mutation(|m|if bid{m.place_bid(index,generation,owner,qty,price,sqrt)}else{m.place_ask(index,generation,owner,qty,price,sqrt)})}
+    pub fn cancel(&mut self,bid:bool,index:u16,generation:u64,owner:&[u8;32],sequence:u64)->Result<(),StateError>{self.order_mutation(|m|if bid{m.cancel_bid(index,generation,owner,sequence)}else{m.cancel_ask(index,generation,owner,sequence)})}
     pub fn execute_active(&mut self,bid:bool,fill:u64,limit:u64,vaults:[u64;2])->Result<(u64,[u64;2],Vec<u64>),StateError>{
         // Loader verified the LP ledger; all ordinary transitions
         // preserve its liabilities and cannot touch the range suffix.
@@ -2111,6 +2135,43 @@ mod tests {
             m.data[off]=old;
         }
         assert!(m.validate_pool().is_ok());
+    }
+
+    #[test]
+    fn passive_order_mutation_matches_full_scans_with_live_epoch_and_range(){
+        use hybrid_engine::range_position::RangePosition;
+        let q=hybrid_engine::Q64;
+        for bid in [false,true]{
+            let mut b=vec![0;hot_passive_bytes(2).unwrap()];
+            initialize_passive_market(&mut b,2,[[1;32],[2;32],[3;32],[4;32],[5;32],[6;32]],254,[6,6],q).unwrap();
+            let mut m=HotPassiveMarket::load(&mut b,&[1;32]).unwrap();
+            m.claim_seat(0,&[7;32]).unwrap();
+            m.claim_seat(1,&[8;32]).unwrap();
+            m.credit(0,0,1,&[7;32],2000,[0,0]).unwrap();
+            m.credit(1,0,1,&[7;32],2000,[2000,0]).unwrap();
+            m.credit(bid as u8,1,1,&[8;32],500,[2000,2000]).unwrap();
+            let mut v=[2000u64,2000];v[usize::from(bid)]+=500;
+            m.open_range(0,1,&[7;32],RangePosition{lower_sqrt_price_x64:q/2,upper_sqrt_price_x64:2*q,liquidity:1000},v).unwrap();
+            m.place(bid,1,1,&[8;32],100,q,q).unwrap();
+            let (_,f,ids)=m.execute_active(bid,100,if bid{100}else{101},v).unwrap();
+            assert_eq!(ids,vec![1]);v=f;
+            assert_eq!(m.reusable,None);
+            // Compare the new private proof-reusing route against the
+            // previous fully rescanned ordinary route from identical bytes.
+            let mut expected=m.data.to_vec();
+            let mut old=HotPassiveMarket::load(&mut expected,&[1;32]).unwrap();
+            let seq=get_u64(m.data,288);
+            assert_eq!(m.place(bid,1,1,&[8;32],50,q,q),old.ordinary(|l|l.place(bid,1,1,&[8;32],50,q,q)));
+            assert_eq!(m.data,old.data);
+            let before=m.data.to_vec();
+            assert_eq!(m.cancel(bid,1,2,&[8;32],seq),old.ordinary(|l|l.cancel(bid,1,2,&[8;32],seq)));
+            assert_eq!(m.data,&before[..]);
+            assert_eq!(m.cancel(bid,1,1,&[8;32],seq),old.ordinary(|l|l.cancel(bid,1,1,&[8;32],seq)));
+            assert_eq!(m.data,old.data);
+            assert_eq!(m.claim(1,1,1,&[8;32],v),old.claim(1,1,1,&[8;32],v));
+            assert_eq!(m.data,old.data);
+            HotPassiveMarket::load(m.data,&[1;32]).unwrap();
+        }
     }
 
     #[test]
