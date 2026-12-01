@@ -1139,6 +1139,11 @@ impl<'a> HotLazyMarket<'a>{
     // of accumulating a cross-epoch scratch matrix.
     #[inline(never)]
     fn validate_first_epoch<const N:usize,const SIDE:usize>(&self,epoch:&[u8],seats:&[u8],pending:&[u8],next_id:u64,next_sequence:u64)->Result<u8,StateError>{
+        // Exact lengths are already established by the caller's
+        // authenticated layout. Keep an explicit fail-closed guard so
+        // zipped iterators cannot silently truncate any section.
+        if epoch.len()!=HOT_LAZY_EPOCH_HEADER+N*HOT_LAZY_ROW
+            ||seats.len()!=N*SEAT||pending.len()!=N*16{return Err(StateError::Corrupt);}
         let id=get_u64(epoch,0);
         // SIDE=2 retains the runtime-side implementation for one seat.
         // Fixed-side callers must still agree with the serialized side.
@@ -1156,10 +1161,12 @@ impl<'a> HotLazyMarket<'a>{
         // Validate on the first occupied row, keeping the exact
         // per-row sequence and weight requirements separately.
         let mut price_checked=false;
-        for i in 0..N{
-            let start=HOT_LAZY_EPOCH_HEADER+i*HOT_LAZY_ROW;
-            let row=&epoch[start..start+HOT_LAZY_ROW];
-            let seat=&seats[i*SEAT..(i+1)*SEAT];
+        // Advance each exact row slice once; avoid multiplying the
+        // index into three separate variable-offset slices per seat.
+        let rows=epoch[HOT_LAZY_EPOCH_HEADER..].chunks_exact(HOT_LAZY_ROW);
+        let seats=seats.chunks_exact(SEAT);
+        let pending=pending.chunks_exact(16);
+        for (i,((row,seat),pending_row)) in rows.zip(seats).zip(pending).enumerate(){
             let spent=get_u64(row,56);
             let mut expected_spent=0u64;
             if spent!=0||!hot_all_zero(row){
@@ -1187,7 +1194,6 @@ impl<'a> HotLazyMarket<'a>{
             // The opposite pending asset is zero in a single epoch,
             // including empty and claimed rows. Compare both exact
             // words without constructing a dynamically indexed pair.
-            let pending_row=&pending[i*16..i*16+16];
             if SIDE==2{
                 let (base,quote)=if side==0{(expected_spent,0)}else{(0,expected_spent)};
                 if get_u64(pending_row,0)!=base||get_u64(pending_row,8)!=quote{return Err(StateError::Corrupt);}
@@ -1885,6 +1891,35 @@ mod tests {
             }
             let (_,f,ids)=m.execute(bid,300,if bid{300}else{303},v).unwrap();
             assert_eq!(ids,vec![1]);v=f;
+            // A zip must never accept shortened or extended sections.
+            {
+                let epoch=&m.data[m.epoch(0)..m.epoch(1)];
+                let seats=&m.data[HEADER..HEADER+8*SEAT];
+                let pending=&m.data[m.prefix..m.prefix+8*16];
+                let next_id=get_u64(m.data,304);
+                let next_sequence=get_u64(m.data,288);
+                let scan=|e:&[u8],s:&[u8],p:&[u8]|if bid{
+                    m.validate_first_epoch::<8,1>(e,s,p,next_id,next_sequence)
+                }else{
+                    m.validate_first_epoch::<8,0>(e,s,p,next_id,next_sequence)
+                };
+                assert_eq!(scan(epoch,seats,pending),m.validate_journal_sized::<0>());
+                for n in [1,HOT_LAZY_ROW]{
+                    assert_eq!(scan(&epoch[..epoch.len()-n],seats,pending),Err(StateError::Corrupt));
+                }
+                for n in [1,SEAT]{
+                    assert_eq!(scan(epoch,&seats[..seats.len()-n],pending),Err(StateError::Corrupt));
+                }
+                for n in [1,16]{
+                    assert_eq!(scan(epoch,seats,&pending[..pending.len()-n]),Err(StateError::Corrupt));
+                }
+                let mut e=epoch.to_vec();e.push(0);
+                let mut s=seats.to_vec();s.push(0);
+                let mut p=pending.to_vec();p.push(0);
+                assert_eq!(scan(&e,seats,pending),Err(StateError::Corrupt));
+                assert_eq!(scan(epoch,&s,pending),Err(StateError::Corrupt));
+                assert_eq!(scan(epoch,seats,&p),Err(StateError::Corrupt));
+            }
             let order=[4u16,1,7];
             for stage in 0..=order.len(){
                 assert_eq!(m.validate_journal().unwrap(),if stage==order.len(){15}else{14});
