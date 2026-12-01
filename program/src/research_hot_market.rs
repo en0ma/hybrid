@@ -578,6 +578,73 @@ fn lazy_collateral(program_id:&Address,accounts:&[AccountView],data:&[u8])->Prog
     Ok(())
 }
 
+// Research-only compact classic SPL batch. The shared accounts come
+// first, then one distinct signer/destination pair per claim. Six
+// is the explicit research packet/fanout experiment; native capacity
+// remains eight. The original opcode 52 is unchanged.
+#[cfg(feature="cu-hot-batch-claim")]
+fn batch_claim(program_id:&Address,accounts:&[AccountView],data:&[u8])->ProgramResult{
+    use hybrid_state::hot_market_probe::HotBatchClaim;
+    const MAX:usize=6;
+    const ROW:usize=19; // asset, epoch u64, index u16, generation u64
+    if data.len()<2{return Err(ProgramError::InvalidInstructionData);}
+    let n=usize::from(data[1]);
+    if n==0||n>MAX||data.len()!=2+n*ROW{return Err(ProgramError::InvalidInstructionData);}
+    if accounts.len()!=5+2*n{return Err(ProgramError::NotEnoughAccountKeys);}
+    let market=&accounts[0];let base=&accounts[1];let quote=&accounts[2];
+    let authority=&accounts[3];let token=&accounts[4];
+    if !market.owned_by(program_id)||token.address()!=&pinocchio_token::ID{return Err(ProgramError::IncorrectProgramId);}
+    if !market.is_writable()||!base.is_writable()||!quote.is_writable()
+        ||accounts.iter().enumerate().any(|(i,a)|accounts[i+1..].iter().any(|b|a.address()==b.address())){
+        return Err(ProgramError::InvalidAccountData);
+    }
+    let vaults=[base,quote];
+    let (bump,payouts)={
+        let mut bytes=market.try_borrow_mut()?;
+        if bytes.get(296)!=Some(&6){return Err(ProgramError::InvalidAccountData);}
+        let mut state=HotPassiveMarket::load(&mut bytes,market.address().as_array()).map_err(map_state)?;
+        if state.seat_count_for_batch()>usize::from(passive_seat_cap())
+            ||base.address().as_array()!=state.vault(0)||quote.address().as_array()!=state.vault(1)
+            ||authority.address().as_array()!=state.authority(){return Err(ProgramError::InvalidAccountData);}
+        let balances=[amount(base,state.mint(0),state.authority())?,amount(quote,state.mint(1),state.authority())?];
+        let mut claims=Vec::with_capacity(n);
+        for (i,row) in data[2..].chunks_exact(ROW).enumerate(){
+            let maker=&accounts[5+2*i];let dest=&accounts[6+2*i];
+            if !maker.is_signer(){return Err(ProgramError::MissingRequiredSignature);}
+            let asset=usize::from(row[0]);
+            if asset>1{return Err(ProgramError::InvalidInstructionData);}
+            if !dest.is_writable()||!dest.owned_by(&pinocchio_token::ID){return Err(ProgramError::InvalidAccountData);}
+            {
+                let d=dest.try_borrow()?;
+                // Preserve classic single-claim behavior: frozen destination
+                // is rejected by the actual token CPI, atomically.
+                if d.len()!=165||d[..32]!=*state.mint(asset)||d[32..64]!=*maker.address().as_array()||d[108]==0{
+                    return Err(ProgramError::InvalidAccountData);
+                }
+            }
+            claims.push(HotBatchClaim{epoch:u64::from_le_bytes(row[1..9].try_into().unwrap()),
+                index:u16::from_le_bytes(row[9..11].try_into().unwrap()),
+                generation:u64::from_le_bytes(row[11..19].try_into().unwrap()),owner:*maker.address().as_array()});
+        }
+        let bump=state.authority_bump();
+        let payouts=state.claim_batch(&claims,balances).map_err(map_state)?;
+        if payouts.len()!=n||payouts.iter().zip(data[2..].chunks_exact(ROW)).any(|(p,r)|p.asset!=r[0]){
+            return Err(ProgramError::InvalidAccountData);
+        }
+        (bump,payouts)
+    };
+    let bump_seed=[bump];
+    let seeds=[Seed::from(b"vault-authority".as_slice()),Seed::from(market.address().as_array().as_slice()),Seed::from(bump_seed.as_slice())];
+    for (i,p) in payouts.iter().enumerate(){
+        Transfer{from:vaults[usize::from(p.asset)],to:&accounts[6+2*i],authority,amount:p.amount}
+            .invoke_signed(&[Signer::from(&seeds)])?;
+        // Both actual vault floors checked after every individual CPI.
+        let post=[amount_after_classic_transfer(base)?,amount_after_classic_transfer(quote)?];
+        if post[0]<p.floors[0]||post[1]<p.floors[1]{return Err(ProgramError::InsufficientFunds);}
+    }
+    Ok(())
+}
+
 pub(super) fn execute(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> ProgramResult {
     if *program_id.as_array() != super::ID.to_bytes() { return Err(ProgramError::IncorrectProgramId); }
     match data.first() {
@@ -595,6 +662,8 @@ pub(super) fn execute(program_id: &Address, accounts: &[AccountView], data: &[u8
         Some(55|56) => return passive_trade(program_id,accounts,data),
         #[cfg(feature = "cu-hot-mixed")]
         Some(57|58) => return passive_trade(program_id,accounts,data),
+        #[cfg(feature="cu-hot-batch-claim")]
+        Some(59) => return batch_claim(program_id,accounts,data),
         _ => {}
     }
     #[cfg(feature = "cu-hot-lazy")]

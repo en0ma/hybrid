@@ -2,14 +2,14 @@
 export const MANIFEST_PIN="d04b7aa90b098ba64ebcdf398e9a24d89a9114d8";
 const validInt=n=>Number.isSafeInteger(n)&&n>=0;
 const errorEquals=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
-export function auditExecutedReceipt(receipt,{signature,wire,programId,market,bs58,expectedError=null}){
+export function auditExecutedReceipt(receipt,{signature,wire,programId,market,bs58,expectedError=null,allowBatchSignatures=false}){
  if(!receipt||receipt.version!==0||!validInt(receipt.slot)||receipt.slot===0||
    !errorEquals(receipt.meta?.err,expectedError)||!validInt(receipt.meta.computeUnitsConsumed)||
    receipt.meta.computeUnitsConsumed===0||!validInt(receipt.meta.fee)||
    receipt.transaction?.signatures?.[0]!==signature)
   throw Error("Missing or invalid finalized metered receipt");
  const signatures=receipt.transaction.signatures;
- if(!Array.isArray(signatures)||signatures.length===0||signatures.length>3||
+ if(!Array.isArray(signatures)||signatures.length===0||signatures.length>(allowBatchSignatures===true?6:3)||
    !Buffer.isBuffer(wire)||wire[0]!==signatures.length||wire.length>1232)
   throw Error("Unsupported signed wire");
  const message=receipt.transaction.message;
@@ -22,6 +22,10 @@ export function auditExecutedReceipt(receipt,{signature,wire,programId,market,bs
  const target=message.compiledInstructions.filter(ix=>keys[ix.programIdIndex]?.equals(programId));
  if(target.length!==1||!target[0].accountKeyIndexes.some(i=>keys[i]?.equals(market)))
   throw Error("Missing target program/market instruction");
+ // The wider signature budget is explicit and limited to opcode 59.
+ // Retain the original three-signature ceiling for every other path.
+ if(signatures.length>3&&(allowBatchSignatures!==true||target[0].data[0]!==59||message.header.numRequiredSignatures!==signatures.length))
+  throw Error("Unsupported wide signature receipt");
  return {signature,slot:receipt.slot,computeUnits:receipt.meta.computeUnitsConsumed,
   packetBytes:wire.length,accountKeys:keys.length,instructionMetas:target[0].accountKeyIndexes.length,
   feeLamports:receipt.meta.fee,opcode:target[0].data[0]};

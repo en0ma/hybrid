@@ -16,6 +16,7 @@ import {buildSettlementClaim,recoverEpochProofs,reserveVaultFloor} from "../../s
 import {loadLiveMakerSnapshot} from "../../sdk/src/maker-live-snapshot.mjs";
 import {canonicalSqrtPriceX64} from "../../sdk/src/quote-orders.mjs";
 import {auditExecutedReceipt,summarizeReceipts,validateFullFillPair,validateTwoMarketPair,validatePartialPair,validateStressPair,validateEagerDiagnostic,validateDirectDiagnostic,submitAndReconcileOnce,waitForFinalized,MANIFEST_PIN} from "./m84-metrics.mjs";
+import {validateBatchFullFillPair} from "./m86-batch-metrics.mjs";
 const {PublicKey,Keypair,Connection,SystemProgram,ComputeBudgetProgram,TransactionMessage,VersionedTransaction}=web3;
 const H=new PublicKey(PROGRAM_ID),M=new PublicKey("MNFSTqtC93rEfYHB6hF82sKdZpUDFWkViLByLd1k1Ms");
 const T=new PublicKey(TOKEN_PROGRAM_ID),T22=new PublicKey("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
@@ -23,6 +24,10 @@ const mode=process.env.M86_HOT_TRADE_MODE;
 failMode();
 function failMode(){if(!["narrow","integrated-eager","integrated-lazy"].includes(mode))throw Error("Invalid hot trade mode");}
 const compact=true,layout=mode==="narrow"?1:mode==="integrated-eager"?4:6;
+const batch=process.env.M86_BATCH_CLAIM==="1";
+const batchSize=Number(process.env.M86_BATCH_SIZE??"3");
+if(![3,6].includes(batchSize))throw Error("Unsupported batch size");
+if(batch&&layout!==6)throw Error("Batch diagnostic requires integrated lazy layout");
 const SYS=SystemProgram.programId,Q=1n<<64n,ORDER=100n,FUND=1000000000n,NIL=0xffffffff;
 import {fixtureKeyFactory,FIXTURE_SCHEME} from "./m86-fixture.mjs";
 import {runFundedSignedSetup} from "./m86-funded-signed-setup.mjs";
@@ -82,8 +87,8 @@ async function send(result,stage,market,program,instructions,payer,others=[],sim
    return waitForFinalized(rpc,sig);
   }
  });
- const proof=auditExecutedReceipt(receipt,{signature,wire,programId:program,market,bs58});
- result.receipts.push({stage,...proof,simulationComputeUnits:sim.value.unitsConsumed});
+ const proof=auditExecutedReceipt(receipt,{signature,wire,programId:program,market,bs58,allowBatchSignatures:batch&&program.equals(H)&&instructions[0].data[0]===59});
+ result.receipts.push({stage,...proof,simulationComputeUnits:sim.value.unitsConsumed,...(proof.opcode===59&&program.equals(H)?{batchDataHex:Buffer.from(instructions[0].data).toString("hex"),signerCount:message.header.numRequiredSignatures}: {})});
  if(process.env.M86_PROFILE_ONLY==="1"&&program.equals(H)&&[14,48].includes(proof.opcode)){
   const profile=parseCuProfile(receipt.meta.logMessages,{opcode:proof.opcode,totalCU:proof.computeUnits});
   (result.cuProfiles??=[]).push({signature,market:pk(market),opcode:proof.opcode,...profile});
@@ -267,12 +272,60 @@ async function hybrid(f,accounts,result){
  }
  await check("execute");
  fail(await amount(baseVault,f.baseMint,authority)===0n&&await amount(quoteVault,f.quoteMint,authority)===fill+fee,"Post-trade vaults");
- for(const [i,maker] of f.makers.entries()){
-  await send(result,"payout",mk,H,[layout===6?collateral(52,i,1,1n):collateral(14,i,1,ORDER)],maker);
+ const recordClaim=i=>{
   expected.writeBigUInt64LE(0n,seat(i)+56);
   if(layout===6){const left=fill-ORDER*BigInt(i+1);expected.writeBigUInt64LE(left,200);expected.writeBigUInt64LE(left,272);expected.writeBigUInt64LE(0n,prefix+i*16);expected.writeBigUInt64LE((1n<<BigInt(i+1))-1n,prefix+n*16+48);}
   else expected.writeBigUInt64LE(fill-ORDER*BigInt(i+1),184);
-  await check("payout");
+ };
+ if(batch){
+  const batchIx=(indices,{frozenDest=null,missingSigner=false,wrongGeneration=false,alias=false}={})=>{
+   const rows=indices.map((i,j)=>{const r=Buffer.alloc(19);r[0]=1;r.writeBigUInt64LE(1n,1);r.writeUInt16LE(i,9);r.writeBigUInt64LE(wrongGeneration&&j===indices.length-1?2n:1n,11);return r;});
+   return ix(H,[meta(mk,true),meta(baseVault,true),meta(quoteVault,true),meta(authority),meta(T),
+    ...indices.flatMap((i,j)=>[meta(f.makers[i].publicKey,false,!(missingSigner&&j===indices.length-1)),meta(alias&&j===indices.length-1?accounts[indices[0]].quote:frozenDest&&j===indices.length-1?frozenDest:accounts[i].quote,true)])],Buffer.concat([Buffer.from([59,indices.length]),...rows]));
+  };
+  result.batchRejections=[];result.batchSize=batchSize;
+  const rejectBatch=async(name,instruction,signers,error,late=false,extra=[])=>{
+   const watched=[...observed,...extra];
+   const snap=async()=>{const a=await rpc.getMultipleAccountsInfo(watched,"finalized");fail(a.every(Boolean),"Missing batch rollback account");return a.map(x=>({owner:pk(x.owner),lamports:x.lamports,bytes:x.data.toString("hex")}));};
+   const before=await snap();
+   const {blockhash}=await rpc.getLatestBlockhash("confirmed");
+   const message=new TransactionMessage({payerKey:signers[0].publicKey,recentBlockhash:blockhash,instructions:[ComputeBudgetProgram.setComputeUnitLimit({units:400000}),instruction]}).compileToV0Message();
+   const tx=new VersionedTransaction(message);tx.sign(signers);
+   const wire=Buffer.from(tx.serialize()),signature=bs58.encode(tx.signatures[0]);
+   const sim=await rpc.simulateTransaction(tx,{sigVerify:true,replaceRecentBlockhash:false,commitment:"confirmed"});
+   fail(JSON.stringify(sim.value.err)===JSON.stringify(error),"Wrong batch rejection "+name+": "+JSON.stringify(sim.value.err));
+   const {receipt}=await submitAndReconcileOnce({signature,sendOnce:()=>rpc.sendRawTransaction(wire,{maxRetries:0,skipPreflight:true}),reconcile:sig=>waitForFinalized(rpc,sig,{expectedError:error})});
+   const proof=auditExecutedReceipt(receipt,{signature,wire,programId:H,market:mk,bs58,expectedError:error,allowBatchSignatures:true});
+   fail(JSON.stringify(before)===JSON.stringify(await snap()),"Failed batch changed state "+name);
+   const logs=receipt.meta.logMessages??[];
+   const failure=logs.findIndex(l=>l.startsWith("Program "+pk(T)+" failed:"));
+   const successfulCpisBeforeFailure=failure<0?0:logs.slice(0,failure).filter(l=>l==="Program "+pk(T)+" success").length;
+   if(late)fail(successfulCpisBeforeFailure===instruction.data[1]-1,"Missing all prior token CPIs before late rollback");
+   result.batchRejections.push({name,error,...proof,lateCpi:late,successfulCpisBeforeFailure,rollbackSha256:hash(Buffer.from(JSON.stringify(before)))});
+   await checkpoint();
+  };
+  if(n>1){
+   const indices=[0,1],signers=indices.map(i=>f.makers[i]);
+   await rejectBatch("missing-signer",batchIx(indices,{missingSigner:true}),[signers[0]],{InstructionError:[1,"MissingRequiredSignature"]});
+   await rejectBatch("destination-alias",batchIx(indices,{alias:true}),signers,{InstructionError:[1,"InvalidAccountData"]});
+   await rejectBatch("late-generation",batchIx(indices,{wrongGeneration:true}),signers,{InstructionError:[1,"InvalidSeeds"]});
+   const full=Array.from({length:Math.min(n,batchSize)},(_,i)=>i);
+   const frozenQuote=key().publicKey,fd=classicTokenBytes(f.quoteMint,f.makers[full.at(-1)].publicKey,0n);fd[108]=2;await seed(frozenQuote,T,fd);
+   await rejectBatch("late-frozen",batchIx(full,{frozenDest:frozenQuote}),full.map(i=>f.makers[i]),{InstructionError:[1,{Custom:17}]},true,[frozenQuote]);
+   const oversized=batchIx(indices);oversized.data[1]=7;
+   await rejectBatch("oversized-count",oversized,signers,{InstructionError:[1,"InvalidInstructionData"]});
+  }
+  for(let start=0;start<n;start+=batchSize){
+   const indices=Array.from({length:Math.min(batchSize,n-start)},(_,j)=>start+j),signers=indices.map(i=>f.makers[i]);
+   await send(result,"payout",mk,H,[batchIx(indices)],signers[0],signers.slice(1));
+   indices.forEach(recordClaim);await check("batch payout");
+  }
+  await rejectBatch("replay",batchIx([0]),[f.makers[0]],{InstructionError:[1,"InvalidSeeds"]});
+ }else{
+  for(const [i,maker] of f.makers.entries()){
+   await send(result,"payout",mk,H,[layout===6?collateral(52,i,1,1n):collateral(14,i,1,ORDER)],maker);
+   recordClaim(i);await check("payout");
+  }
  }
  result.footprint=await footprint([mk,baseVault,quoteVault]);
  await verifyPayout(result,f,accounts,{base:await amount(baseVault,f.baseMint,authority),quote:await amount(quoteVault,f.quoteMint,authority)},fee,start);
@@ -370,7 +423,7 @@ async function main(){
  fail(selected.every(m=>[1,8].includes(m)),"Unknown benchmark case selection");
  const trial=Number(process.env.M86_FIXTURE_TRIAL??"0");
  fail(Number.isSafeInteger(trial)&&trial>=0&&trial<20,"Invalid fixture trial");
- const report={schemaVersion:1,kind:"m86-competitive-reentry",mode,network:"offline-surfpool",selectedMakers:selected,
+ const report={schemaVersion:1,kind:batch?"m86-batch-claim":"m86-competitive-reentry",mode,network:"offline-surfpool",selectedMakers:selected,
   fixtureScheme:FIXTURE_SCHEME,fixtureTrial:trial,
   hybridCommit,manifestCommit,genesis:pk(genesis),...(process.env.M86_PROFILE_ONLY==="1"?{instrumented:true}:{}),toolchain:{node:process.version,
    solana:execFileSync("solana",["--version"],{encoding:"utf8"}).trim(),
@@ -420,7 +473,7 @@ async function main(){
    await hybrid(f,h,row.hybrid);
    await manifest(f,m,row.manifest);
    row.manifest.walletKeys=m.map(a=>({owner:pk(a.owner.publicKey),base:pk(a.base),quote:pk(a.quote)}));
-   validateFullFillPair(row);
+   if(batch)validateBatchFullFillPair(row,batchSize);else validateFullFillPair(row);
    await checkpoint();
   }
   report.complete=true;
