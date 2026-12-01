@@ -2141,6 +2141,105 @@ mod tests {
     }
 
     #[test]
+    fn batch_mixed_epochs_assets_live_range_and_reused_slot_match_serial(){
+        use hybrid_engine::range_position::RangePosition;
+        let q=hybrid_engine::Q64;
+        let mut b=vec![0;hot_passive_bytes(8).unwrap()];
+        initialize_passive_market(&mut b,8,[[1;32],[2;32],[3;32],[4;32],[5;32],[6;32]],254,[6,6],q).unwrap();
+        let mut m=HotPassiveMarket::load(&mut b,&[1;32]).unwrap();
+        let mut v=[0u64;2];
+        for i in 0..4u16{
+            let owner=[7+i as u8;32];
+            m.claim_seat(i,&owner).unwrap();
+            for a in 0..2u8{
+                m.credit(a,i,1,&owner,2000,v).unwrap();
+                v[usize::from(a)]+=2000;
+            }
+        }
+        let range=RangePosition{lower_sqrt_price_x64:q/2,upper_sqrt_price_x64:2*q,liquidity:1000};
+        assert_eq!(m.open_range(3,1,&[10;32],range,v).unwrap(),[500,500]);
+        // First epoch has two makers; settle just one before creating
+        // further ASK/BID epochs. The historical claimed row remains.
+        m.place(false,0,1,&[7;32],100,q,q).unwrap();
+        m.place(false,2,1,&[9;32],100,q,q).unwrap();
+        let (_,f,ids)=m.execute_active(false,200,202,v).unwrap();
+        assert_eq!(ids,vec![1]);v=f;
+        let (_,p,f)=m.claim(1,0,1,&[7;32],v).unwrap();
+        assert_eq!(p,100);v=f;
+        m.place(true,1,1,&[8;32],100,q,q).unwrap();
+        let (_,f,ids)=m.execute_active(true,100,100,v).unwrap();
+        assert_eq!(ids,vec![2]);v=f;
+        m.place(false,0,1,&[7;32],100,q,q).unwrap();
+        let (_,f,ids)=m.execute_active(false,100,101,v).unwrap();
+        assert_eq!(ids,vec![3]);v=f;
+        assert_eq!(HotPassiveMarket::floors(m.data).unwrap(),v);
+        // Include nonzero LP fees from both passive directions while
+        // outstanding epochs coexist with the range ledger.
+        let (buy,f)=m.swap_passive(true,101,1,v).unwrap();
+        assert_eq!(buy.fee,2);v=f;
+        let (sell,f)=m.swap_passive(false,101,1,v).unwrap();
+        assert_eq!(sell.fee,2);v=f;
+        let before=m.data.to_vec();
+        let reusable=m.reusable;
+        let suffix=m.data[m.prefix..].to_vec();
+        let lp=m.data[256..272].to_vec();
+        let fees=m.data[208..224].to_vec();
+        let claims=[
+            HotBatchClaim{epoch:3,index:0,generation:1,owner:[7;32]},
+            HotBatchClaim{epoch:2,index:1,generation:1,owner:[8;32]},
+            HotBatchClaim{epoch:1,index:2,generation:1,owner:[9;32]},
+        ];
+        let mut invalid=claims;
+        invalid[2]=HotBatchClaim{epoch:1,index:0,generation:1,owner:[7;32]};
+        assert_eq!(m.claim_batch(&invalid,v),Err(StateError::InvalidOwner));
+        assert_eq!(m.data,&before[..]);assert_eq!(m.reusable,reusable);
+        for a in 0..2{
+            let mut low=v;low[a]-=1;
+            assert_eq!(m.claim_batch(&claims,low),Err(StateError::Unauthorized));
+            assert_eq!(m.data,&before[..]);assert_eq!(m.reusable,reusable);
+        }
+        // Compare out-of-order mixed-asset payouts and the entire account
+        // against independently reloaded serial claims at every step.
+        let mut expected=before;
+        let mut out=Vec::new();
+        let mut actual=v;
+        for c in &claims{
+            let mut serial=HotPassiveMarket::load(&mut expected,&[1;32]).unwrap();
+            let (asset,amount,floors)=serial.claim(c.epoch,c.index,c.generation,&c.owner,actual).unwrap();
+            actual[usize::from(asset)]-=amount;
+            assert_eq!(floors,actual);
+            out.push(HotBatchPayout{asset,amount,floors});
+        }
+        assert_eq!(out.iter().map(|p|p.asset).collect::<Vec<_>>(),vec![1,0,1]);
+        assert_eq!(m.claim_batch(&claims,v).unwrap(),out);
+        assert_eq!(m.data,&expected[..]);
+        assert_eq!(&m.data[m.prefix..],&suffix[..]);
+        assert_eq!(&m.data[256..272],&lp[..]);
+        assert_eq!(&m.data[208..224],&fees[..]);
+        assert_eq!(HotPassiveMarket::floors(m.data).unwrap(),actual);
+        assert_eq!(m.reusable,None);
+        // Reload, reuse a fully claimed slot, then batch a fresh claim.
+        let mut m=HotPassiveMarket::load(m.data,&[1;32]).unwrap();
+        assert_eq!(m.reusable,Some(15));
+        m.place(false,2,1,&[9;32],100,q,q).unwrap();
+        let (_,f,ids)=m.execute_active(false,100,101,actual).unwrap();
+        assert_eq!(ids,vec![4]);v=f;
+        let before=m.data.to_vec();
+        assert_eq!(m.claim_batch(&[claims[2]],v),Err(StateError::NotFound));
+        assert_eq!(m.data,&before[..]);
+        let fresh=HotBatchClaim{epoch:4,index:2,generation:1,owner:[9;32]};
+        let mut expected=before;
+        let mut serial=HotPassiveMarket::load(&mut expected,&[1;32]).unwrap();
+        let (asset,amount,floors)=serial.claim(4,2,1,&[9;32],v).unwrap();
+        assert_eq!(m.claim_batch(&[fresh],v).unwrap(),vec![HotBatchPayout{asset,amount,floors}]);
+        assert_eq!(m.data,serial.data);
+        let mut m=HotPassiveMarket::load(m.data,&[1;32]).unwrap();
+        assert_eq!(m.redeem(3,1,&[10;32],floors).unwrap(),[get_u64(&lp,0),get_u64(&lp,8)]);
+        assert_eq!([get_u64(m.data,256),get_u64(m.data,264)],[0,0]);
+        HotPassiveMarket::load(m.data,&[1;32]).unwrap();
+    }
+
+    #[test]
     fn claim_fixed_slices_match_exact_byte_transition_in_both_directions(){
         let q=hybrid_engine::Q64;
         for count in [1usize,8]{

@@ -1,7 +1,7 @@
 name: M86 native bounded batch claim prototype
 on:
   push:
-    branches: [research/m86-hot-bid-funded-batch-native]
+    branches: [research/m86-hot-bid-funded-batch-native, research/m86-hot-bid-funded-batch-mixed-native]
   workflow_dispatch:
 permissions:
   contents: read
