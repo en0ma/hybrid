@@ -1053,7 +1053,19 @@ impl<'a> HotLazyMarket<'a>{
         // All remaining epoch bytes, including headers and padding, must
         // be zero. A populated/dirty tail always uses the full validator.
         if (N==1||N==8)&&get_u64(epochs,0)!=0&&hot_all_zero(&epochs[epoch_bytes..]){
-            return self.validate_first_epoch::<N>(&epochs[..epoch_bytes],seats,&self.data[prefix..prefix+count*16],next_id,next_sequence);
+            let epoch=&epochs[..epoch_bytes];
+            let pending=&self.data[prefix..prefix+count*16];
+            // Keep the existing one-seat scan. At eight seats dispatch
+            // once on the persisted side, not once per historical row.
+            // Invalid sides fail closed; the zero-tail proof is unchanged.
+            if N==8{
+                return match epoch[8]{
+                    0=>self.validate_first_epoch::<N,0>(epoch,seats,pending,next_id,next_sequence),
+                    1=>self.validate_first_epoch::<N,1>(epoch,seats,pending,next_id,next_sequence),
+                    _=>Err(StateError::Corrupt),
+                };
+            }
+            return self.validate_first_epoch::<N,2>(epoch,seats,pending,next_id,next_sequence);
         }
         for slot in 0..HOT_LAZY_EPOCHS{
             let epoch=&epochs[slot*epoch_bytes..(slot+1)*epoch_bytes];
@@ -1126,11 +1138,14 @@ impl<'a> HotLazyMarket<'a>{
     // one pending debit, so check the persisted pair directly instead
     // of accumulating a cross-epoch scratch matrix.
     #[inline(never)]
-    fn validate_first_epoch<const N:usize>(&self,epoch:&[u8],seats:&[u8],pending:&[u8],next_id:u64,next_sequence:u64)->Result<u8,StateError>{
+    fn validate_first_epoch<const N:usize,const SIDE:usize>(&self,epoch:&[u8],seats:&[u8],pending:&[u8],next_id:u64,next_sequence:u64)->Result<u8,StateError>{
         let id=get_u64(epoch,0);
-        let side=usize::from(epoch[8]);
+        // SIDE=2 retains the runtime-side implementation for one seat.
+        // Fixed-side callers must still agree with the serialized side.
+        let stored_side=usize::from(epoch[8]);
+        let side=if SIDE==2{stored_side}else{SIDE};
         let bits=get_u64(epoch,48);
-        if id==0||id>=next_id||side>1||epoch[9..16]!=[0;7]
+        if id==0||id>=next_id||side>1||stored_side!=side||epoch[9..16]!=[0;7]
             ||get_u64(epoch,56)!=0||bits>>N!=0{return Err(StateError::Corrupt);}
         let price=get_u128(epoch,16);
         let sqrt=get_u128(epoch,32);
@@ -1173,8 +1188,12 @@ impl<'a> HotLazyMarket<'a>{
             // including empty and claimed rows. Compare both exact
             // words without constructing a dynamically indexed pair.
             let pending_row=&pending[i*16..i*16+16];
-            let (base,quote)=if side==0{(expected_spent,0)}else{(0,expected_spent)};
-            if get_u64(pending_row,0)!=base||get_u64(pending_row,8)!=quote{return Err(StateError::Corrupt);}
+            if SIDE==2{
+                let (base,quote)=if side==0{(expected_spent,0)}else{(0,expected_spent)};
+                if get_u64(pending_row,0)!=base||get_u64(pending_row,8)!=quote{return Err(StateError::Corrupt);}
+            }else if get_u64(pending_row,side*8)!=expected_spent||get_u64(pending_row,(1-side)*8)!=0{
+                return Err(StateError::Corrupt);
+            }
         }
         if roster==0||bits&!roster!=0{return Err(StateError::Corrupt);}
         let (credits,debits)=if side==0{([0,credit],[debit,0])}else{([credit,0],[0,debit])};
@@ -1806,6 +1825,55 @@ mod tests {
                 let (_,_,ids)=m.execute(bid,fill,limit,v).unwrap();
                 assert_eq!(ids,vec![2]);
                 assert_eq!(m.validate_journal(),m.validate_journal_sized::<0>());
+            }
+        }
+    }
+
+    #[test]
+    fn side_specialized_first_epoch_matches_sparse_and_interleaved_claims(){
+        let q=hybrid_engine::Q64;
+        for bid in [false,true]{
+            let mut b=vec![0;hot_lazy_bytes(8).unwrap()];
+            initialize_lazy_market(&mut b,8,[[1;32],[2;32],[3;32],[4;32],[5;32],[6;32]],254,[6,6]).unwrap();
+            let mut m=HotLazyMarket::load(&mut b,&[1;32]).unwrap();
+            let asset=usize::from(bid);
+            let mut v=[0u64;2];
+            for i in 0..8u16{
+                let owner=[7+i as u8;32];
+                m.claim_seat(i,&owner).unwrap();
+                if [1u16,4,7].contains(&i){
+                    m.credit(asset as u8,i,1,&owner,200,v).unwrap();
+                    v[asset]+=200;
+                    m.place(bid,i,1,&owner,100,q,q).unwrap();
+                }
+            }
+            let (_,f,ids)=m.execute(bid,300,if bid{300}else{303},v).unwrap();
+            assert_eq!(ids,vec![1]);v=f;
+            let order=[4u16,1,7];
+            for stage in 0..=order.len(){
+                assert_eq!(m.validate_journal().unwrap(),if stage==order.len(){15}else{14});
+                assert_eq!(m.validate_journal(),m.validate_journal_sized::<0>());
+                // Exercise every byte of occupied and unused roster rows,
+                // both pending words, both reserve pairs and seat identity.
+                // Compare acceptance and the exact reusable mask with the
+                // unchanged general scanner after each out-of-order claim.
+                for off in (m.prefix..m.epoch(1)).chain(192..208).chain(272..288)
+                    .chain((0..8).flat_map(|i|HEADER+i*SEAT..HEADER+i*SEAT+40)){
+                    m.data[off]^=1;
+                    let fast=m.validate_journal();
+                    let general=m.validate_journal_sized::<0>();
+                    assert_eq!(fast.ok(),general.ok(),"bid={bid} stage={stage} off={off}");
+                    m.data[off]^=1;
+                }
+                // Invalid persisted side must never select an accepted lane.
+                let e=m.epoch(0);
+                let old=m.data[e+8];
+                m.data[e+8]=2;
+                assert_eq!(m.validate_journal(),Err(StateError::Corrupt));
+                m.data[e+8]=old;
+                if let Some(&i)=order.get(stage){
+                    let (_,_,f)=m.claim(1,i,1,&[7+i as u8;32],v).unwrap();v=f;
+                }
             }
         }
     }
