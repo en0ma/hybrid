@@ -1,6 +1,31 @@
 # Milestone 86: Beat pinned Manifest benchmarks
 
-Status: implementation started; based on merged M84 `1f42870d40cac197052ff5b5b890584f7f6d7fef`. M85 (production security, PR #84) remains a separate milestone. M86 may be developed alongside audit preparation, but **both M85 and M86 must be accepted before launch approval**. No public deployment, mainnet activation, or relaxation of security invariants is authorized.
+Status: research closeout approved by operator on 2026-12-01; merge pending exact-head CI and independent security review. Based on merged M84 `1f42870d40cac197052ff5b5b890584f7f6d7fef`. M85 (production security, PR #84) remains a separate milestone. M86 may be developed alongside audit preparation, but **both M85 and M86 must be accepted before launch approval**. No public deployment, mainnet activation, or relaxation of security invariants is authorized.
+
+
+## Operator closeout disposition — 2026-12-01
+
+The operator agreed to defer the remaining rent, packet-size, fee and statistical-testing limitations to follow-up [#87](https://github.com/en0ma/hybrid/issues/87) and focus on reviewing and merging PR #86, rather than continuing optimization within M86. This is a scoped research closeout decision, **not a finding that the original competitive acceptance gates all passed**. The original objective, thresholds, exit checklist and failing evidence below are retained as the historical benchmark contract and follow-up requirements. No change to security, correctness, feature-preservation or production authorization requirements is approved.
+
+### Evidence selected for closeout
+
+- Exact serial primary `e45302e2`: nine primary workflows and seven isolated gates passed; [full-fill audit](https://github.com/en0ma/hybrid/actions/runs/46758577837/job/143049435748). All five lazy workloads beat Manifest on successful lifecycle CU in trial zero.
+- Exact combined implementation `09cae2a5`: [12 funded probes and two-trial distribution audit](https://github.com/en0ma/hybrid/actions/runs/46761741746/job/143076830748) passed. Eight-maker six-signer batch settlement median 36,939 vs 41,264.5 CU (10.48% lower), p95 36,939 vs 41,358; lifecycle median 111,009 vs 141,097 (21.32% lower); settlement bytes 2,216 vs 3,558; lifecycle bytes 11,812 vs 11,940; settlement fees equal at 45,000 lamports. Same ELF 362,520 bytes. One-maker serial median 11,170 vs 11,850 CU, below 10% advantage target. The signed batch remains an additive, opt-in research path. All original paths remain available; no batch requirement is imposed on makers.
+- [Six-signer signed rollback audit](https://github.com/en0ma/hybrid/actions/runs/46653740955/job/142672954848) demonstrated complete rollback after five successful token transfers and a sixth failed CPI. [Native mixed-epoch/asset/live-range suite](https://github.com/en0ma/hybrid/actions/runs/46652427498/job/142659859701) passed all 30 tests. These do not substitute for independent review.
+
+### Explicitly retained limitations
+
+Eight-maker maximum packet 1,176 vs 462 bytes; lifecycle fees 195,000 vs 175,000 lamports; footprint 6,362 vs 2,026 bytes; allocated rent 34,269,680 vs 12,242,800 lamports. Eight-maker individual settlement remains slower (46,642 vs 41,264.5 CU); lazy partial/stress trial-zero settlement remains slower (12,297 vs 11,898 and 24,596 vs 23,732 CU). Two trials are not the original 20-per-scenario acceptance study. Signed mixed-asset/epoch/live-LP batch evidence and complete differentiated distributions remain incomplete. Follow-up #87 tracks these unresolved competitive/evidence items; report them without claiming all-five victory or silently changing the original gates.
+
+### Merge-only closeout checklist
+
+- [x] Operator disposition to defer listed performance limitations recorded; follow-up #87 opened.
+- [x] PR #86 advanced to the verified combined research implementation.
+- [ ] Exact final PR head passes all normal CI and security/regression gates; no unresolved review findings; obtain independent security review receipt for the changed architecture.
+- [ ] Merge only the reviewed, exact tested head with no production activation; record merged commit and scoped M86 research closeout. M85 (#84) remains separate. Full original competitive acceptance and production readiness are **not** certified by this closeout.
+
+Do not stack pending seat-registration or other unreviewed optimization candidates onto this PR. The seat-direct experiment remains isolated for follow-up. No public network deployment or launch is authorized.
+
 
 ## Objective
 
