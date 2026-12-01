@@ -29,6 +29,8 @@ cu-hot-passive = ["cu-hot-lazy"]
 cu-hot-mixed = ["cu-hot-passive"]
 # Explicit wider-capacity research probe; default cap remains two.
 cu-hot-passive-eight = ["cu-hot-mixed"]
+# Isolated signed batch experiment. Never deploy; no default routing.
+cu-hot-batch-claim = ["cu-hot-passive-eight", "cu-hot-compact-cpi"]
 
 [dependencies]
 hybrid-engine.workspace = true

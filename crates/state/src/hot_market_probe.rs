@@ -1509,6 +1509,7 @@ impl<'a> HotPassiveMarket<'a>{
     fn market(&self)->[u8;32]{self.data[16..48].try_into().expect("validated market")}
     fn row(&self,index:usize)->usize{self.prefix+16+index*HOT_PASSIVE_ROW}
     pub fn sqrt_price(&self)->u128{get_u128(self.data,self.prefix)}
+    pub fn seat_count_for_batch(&self)->usize{self.count}
     // Single shared row validator. Callers that only need custody
     // reconciliation never construct heap-owned range collections.
     fn scan_pool(&self,mut visit:impl FnMut(usize,crate::passive_segments::RangeClaim))->Result<crate::passive::PassivePool,StateError>{
