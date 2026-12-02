@@ -325,6 +325,26 @@ pub(super) fn execute_and_seal_bid(
     accounts: &[AccountInfo],
     data: &[u8],
 ) -> ProgramResult {
+    execute_and_seal_bid_impl(program_id, accounts, data, false)
+}
+
+// Candidate compact execution is deliberately not dispatched.
+#[allow(dead_code)]
+pub(super) fn execute_and_seal_bid_compact(
+    program_id: &Pubkey,
+    accounts: &[AccountInfo],
+    data: &[u8],
+) -> ProgramResult {
+    execute_and_seal_bid_impl(program_id, accounts, data, true)
+}
+
+#[inline(never)]
+fn execute_and_seal_bid_impl(
+    program_id: &Pubkey,
+    accounts: &[AccountInfo],
+    data: &[u8],
+    compact: bool,
+) -> ProgramResult {
     if data.len() != 17 || data[0] != 42 || accounts.len() < 18 || accounts.len() > 33 {
         return Err(ProgramError::InvalidInstructionData);
     }
@@ -381,8 +401,30 @@ pub(super) fn execute_and_seal_bid(
     if *bid_account.key != expected_page || market.bid_owner_tag() != owner_tag(owner_account.key) {
         return Err(ProgramError::InvalidSeeds);
     }
-    let mut bids = load_active_bid_page(bid_account)?;
-    let mut owner_page = load_owner_page_box(owner_account)?;
+    let (mut bids, mut owner_page) = if compact {
+        compact_book_resize::authenticate_head(
+            program_id,
+            market_account,
+            bid_account,
+            owner_account,
+            1,
+        )?;
+        let mut page = Box::new(hybrid_state::BidPage::default());
+        let mut owners = Box::new(hybrid_state::AskOwnerPage::default());
+        hybrid_state::BidPage::decode_compact_into(&bid_account.try_borrow_data()?, &mut page)
+            .map_err(|_| ProgramError::InvalidAccountData)?;
+        hybrid_state::AskOwnerPage::decode_compact_into(
+            &owner_account.try_borrow_data()?,
+            &mut owners,
+        )
+        .map_err(|_| ProgramError::InvalidAccountData)?;
+        (page, owners)
+    } else {
+        (
+            load_active_bid_page(bid_account)?,
+            load_owner_page_box(owner_account)?,
+        )
+    };
     if owner_page.len() != bids.len()
         || owner_page.links() != bids.links()
         || owner_page.as_slice().contains(&[0; 32])
@@ -547,6 +589,8 @@ pub(super) fn execute_and_seal_bid(
     // First initialize the canonical epoch PDA, then atomically perform
     // both checked SPL CPIs and commit all bookkeeping. Any failed CPI
     // reverts the account creation and ALL account and token changes.
+    let epoch_bytes = hybrid_state::frozen_epoch::compact_epoch_bytes(header.maker_count)
+        .map_err(|_| ProgramError::InvalidAccountData)?;
     create_program_pda(
         program_id,
         payer,
@@ -554,12 +598,12 @@ pub(super) fn execute_and_seal_bid(
         system_program,
         &[b"frozen-epoch", market_account.key.as_ref(), &id_bytes],
         epoch_bump,
-        hybrid_state::frozen_epoch::FROZEN_EPOCH_BYTES,
+        epoch_bytes,
     )?;
     {
         let mut bytes = epoch_account.try_borrow_mut_data()?;
         header
-            .initialize(&mut bytes)
+            .initialize_compact(&mut bytes)
             .map_err(|_| ProgramError::InvalidAccountData)?;
     }
     transfer_checked(
@@ -590,14 +634,21 @@ pub(super) fn execute_and_seal_bid(
     }
     {
         let mut bytes = bid_account.try_borrow_mut_data()?;
-        bids.encode_into(&mut bytes)
-            .map_err(|_| ProgramError::InvalidAccountData)?;
+        if compact {
+            bids.encode_compact_into(&mut bytes)
+        } else {
+            bids.encode_into(&mut bytes)
+        }
+        .map_err(|_| ProgramError::InvalidAccountData)?;
     }
     {
         let mut bytes = owner_account.try_borrow_mut_data()?;
-        owner_page
-            .encode_into(&mut bytes)
-            .map_err(|_| ProgramError::InvalidAccountData)?;
+        if compact {
+            owner_page.encode_compact_into(&mut bytes)
+        } else {
+            owner_page.encode_into(&mut bytes)
+        }
+        .map_err(|_| ProgramError::InvalidAccountData)?;
     }
     // Refunds only reclassify free/locked quote, never move SPL tokens.
     for (account, balance) in maker_balance_accounts.iter().zip(&updated_maker_balances) {

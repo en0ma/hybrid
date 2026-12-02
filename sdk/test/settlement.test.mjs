@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {buildSettlementExecution,decodeLazyReserve,decodeFrozenEpoch,recoverEpochProofs,
-  buildSettlementClaim,reserveVaultFloor} from "../src/settlement.mjs";
+  buildSettlementClaim,reserveVaultFloor,compactEpochBytes} from "../src/settlement.mjs";
 import {hashPubkeyFrozenEpochV1,hashPubkeyMakerClaim,hashPubkeyClaimNode} from "../src/frozen-pubkey-claim.mjs";
 const k=n=>Buffer.alloc(32,n);
 const a={market:k(1),custody:k(2),reserve:k(3),epochs:[k(4),k(5)],
@@ -69,6 +69,16 @@ test("epoch proof recovery, claim construction and replay rejection",()=>{
   assert.throws(()=>buildSettlementClaim(k(99),accounts,{...e,claimed:[0]},proofs[0]));
   assert.throws(()=>recoverEpochProofs({...e,claimRoot:k(77).toString("hex")},makers));
   assert.throws(()=>buildSettlementClaim(k(99),{...accounts,vault:k(14)},e,proofs[0]));
+  const compact=Buffer.from(b.subarray(0,compactEpochBytes(2)));compact[8]=2;
+  const ce=decodeFrozenEpoch(compact);
+  assert.deepEqual(ce,e);
+  assert.deepEqual(recoverEpochProofs(ce,makers),proofs);
+  assert.deepEqual(buildSettlementClaim(k(99),accounts,ce,proofs[0]),
+    buildSettlementClaim(k(99),accounts,e,proofs[0]));
+  compact[400]=1;compact.writeUInt32LE(1,348);
+  assert.deepEqual(decodeFrozenEpoch(compact).claimed,[0]);
+  assert.throws(()=>buildSettlementClaim(k(99),accounts,decodeFrozenEpoch(compact),proofs[0]));
+  compact[400]=4;assert.throws(()=>decodeFrozenEpoch(compact),/outside roster/);
   b[400]=4;assert.throws(()=>decodeFrozenEpoch(b));
 });
 
@@ -81,4 +91,33 @@ test("guarded settlement execution appends canonical ledger and vault tail after
   assert.deepEqual(guarded.keys.slice(-4).map(x=>x.pubkey),Object.values(guard));
   assert.throws(()=>buildSettlementExecution(k(99),{...a,marketFlags:3},params),/guard required/);
   assert.throws(()=>buildSettlementExecution(k(99),{...a,marketFlags:3,aggregateGuard:{...guard,reserve:k(23)}},params),/mismatch/);
+});
+
+test("compact epoch canonical lengths and replay bitmap parity for all roster sizes",()=>{
+  const legacy=Buffer.alloc(912);legacy.write("HYBEPOCH");legacy[8]=1;legacy[10]=1;
+  for(const [offset,value] of [[16,1],[48,2],[80,3],[112,4],[168,5],[200,6],[284,7],[316,8]])
+    legacy.fill(value,offset,offset+32);
+  legacy.writeBigUInt64LE(1n,160);
+  legacy.writeBigUInt64LE(100n,236);legacy.writeBigUInt64LE(100n,352);
+  for(let count=1;count<=4096;count++){
+    legacy.fill(0,400);legacy.writeUInt32LE(count,232);legacy.writeUInt32LE(1,348);
+    const last=count-1;legacy[400+(last>>3)]=1<<(last%8);
+    const compact=Buffer.from(legacy.subarray(0,compactEpochBytes(count)));compact[8]=2;
+    assert.deepEqual(decodeFrozenEpoch(compact),decodeFrozenEpoch(legacy));
+    assert.throws(()=>decodeFrozenEpoch(compact.subarray(0,-1)),/length/);
+    if(count<4096&&count%64!==0){
+      compact[400+(count>>3)]|=1<<(count%8);
+      assert.throws(()=>decodeFrozenEpoch(compact),/outside roster/);
+    }
+  }
+  assert.equal(compactEpochBytes(1),408);assert.equal(compactEpochBytes(64),408);
+  assert.equal(compactEpochBytes(65),416);assert.equal(compactEpochBytes(4096),912);
+  for(const n of [0,4097,1.5,NaN,"1"])assert.throws(()=>compactEpochBytes(n));
+  legacy.writeUInt32LE(1,232);legacy.writeUInt32LE(0,348);legacy.fill(0,400);
+  const compact=Buffer.from(legacy.subarray(0,408));compact[8]=2;
+  assert.throws(()=>decodeFrozenEpoch(Buffer.concat([compact,Buffer.alloc(8)])),/length/);
+  const padded=Buffer.from(legacy);padded[8]=2;assert.throws(()=>decodeFrozenEpoch(padded),/length/);
+  compact[8]=1;assert.throws(()=>decodeFrozenEpoch(compact),/length/);
+  compact[8]=3;assert.throws(()=>decodeFrozenEpoch(compact),/layout/);
+  compact[8]=2;compact[0]^=128;assert.throws(()=>decodeFrozenEpoch(compact),/layout/);
 });

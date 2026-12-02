@@ -15,12 +15,17 @@ import {prepareSettlement} from "../../sdk/src/settlement-plan.mjs";
 import {buildSettlementClaim,recoverEpochProofs,reserveVaultFloor} from "../../sdk/src/settlement.mjs";
 import {loadLiveMakerSnapshot} from "../../sdk/src/maker-live-snapshot.mjs";
 import {canonicalSqrtPriceX64} from "../../sdk/src/quote-orders.mjs";
-import {auditExecutedReceipt,summarizeReceipts,validateFullFillPair,validateTwoMarketPair,validatePartialPair,validateStressPair,submitAndReconcileOnce,waitForFinalized,MANIFEST_PIN} from "./m84-metrics.mjs";
+import {auditExecutedReceipt,summarizeReceipts,validateFullFillPair,validateTwoMarketPair,validatePartialPair,validateStressPair,validateEagerDiagnostic,validateDirectDiagnostic,submitAndReconcileOnce,waitForFinalized,MANIFEST_PIN} from "./m84-metrics.mjs";
 const {PublicKey,Keypair,Connection,SystemProgram,ComputeBudgetProgram,TransactionMessage,VersionedTransaction}=web3;
 const H=new PublicKey(PROGRAM_ID),M=new PublicKey("MNFSTqtC93rEfYHB6hF82sKdZpUDFWkViLByLd1k1Ms");
 const T=new PublicKey(TOKEN_PROGRAM_ID),T22=new PublicKey("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
 const SYS=SystemProgram.programId,Q=1n<<64n,ORDER=100n,FUND=1000000000n,NIL=0xffffffff;
-const key=()=>Keypair.generate(),bytes=k=>k.toBuffer(),hex=k=>bytes(k).toString("hex"),pk=k=>k.toBase58();
+import {fixtureKeyFactory,FIXTURE_SCHEME} from "./m86-fixture.mjs";
+import {runFundedSignedSetup} from "./m86-funded-signed-setup.mjs";
+import {summarizeSignedFullFill} from "./m86-signed-lifecycle.mjs";
+import {parseCuProfile} from "./m86-cu-profile.mjs";
+let key=()=>{throw Error("Fixture not initialized");};
+const bytes=k=>k.toBuffer(),hex=k=>bytes(k).toString("hex"),pk=k=>k.toBase58();
 const meta=(pubkey,isWritable=false,isSigner=false)=>({pubkey,isWritable,isSigner});
 const u32=n=>{const b=Buffer.alloc(4);b.writeUInt32LE(n);return b;};
 const u64=n=>{const b=Buffer.alloc(8);b.writeBigUInt64LE(n);return b;};
@@ -75,6 +80,11 @@ async function send(result,stage,market,program,instructions,payer,others=[],sim
  });
  const proof=auditExecutedReceipt(receipt,{signature,wire,programId:program,market,bs58});
  result.receipts.push({stage,...proof,simulationComputeUnits:sim.value.unitsConsumed});
+ if(process.env.M86_PROFILE_ONLY==="1"&&program.equals(H)&&[14,48].includes(proof.opcode)){
+  const profile=parseCuProfile(receipt.meta.logMessages,{opcode:proof.opcode,totalCU:proof.computeUnits});
+  (result.cuProfiles??=[]).push({signature,market:pk(market),opcode:proof.opcode,...profile});
+  console.log(JSON.stringify({scope:"instrumented diagnostic only",signature,opcode:proof.opcode,...profile}));
+ }
  if(simulateTimeout)Object.assign(result.timeout,{reconciled:true,finalizedSlot:proof.slot,sendAttempts:attempts,acknowledgementLost});
  delete result.pendingAttempt;
  await checkpoint();
@@ -149,24 +159,41 @@ async function verifyPayout(result,f,accounts,vaults,fee,start){
 }
 async function hybrid(f,accounts,result){
  Object.assign(result,{programId:pk(H),receipts:[],verified:false,initialization:"seeded empty market/book/custody; signed balance/reserve initialization"});
- const market=key(),askOwner=key().publicKey,bidOwner=key().publicKey;
+ const market=key();
  const derive=(name,...rest)=>PublicKey.findProgramAddressSync([Buffer.from(name),bytes(market.publicKey),...rest],H);
+ // Keep the legacy deterministic key consumption exactly unchanged.
+ const askOwner=f.signedSetup?derive("ask-owner-page",u32(0))[0]:key().publicKey;
+ const bidOwner=f.signedSetup?derive("bid-owner-page",u32(0))[0]:key().publicKey;
  const [custody,bump]=derive("custody"),[reserve]=derive("lazy-reserve"),[authority]=derive("vault-authority");
  const [askPage]=derive("ask-page",u32(0)),[bidPage]=derive("bid-page",u32(0));
- const baseVault=key().publicKey,quoteVault=key().publicKey;
- const header=marketBytes(askOwner,bidOwner);header.writeUInt16LE(1,10);
- await seed(market.publicKey,H,header);
- for(const [address,sidecar] of [[askPage,false],[bidPage,false],[askOwner,true],[bidOwner,true]])
-  await seed(address,H,detachedBookPage(0,sidecar));
- const c=Buffer.alloc(192);c.write("HYBCUST1");c[8]=1;c[9]=bump;c[10]=6;c[11]=6;
- [market.publicKey,f.baseMint,f.quoteMint,baseVault,quoteVault].forEach((k,i)=>bytes(k).copy(c,16+i*32));
- await seed(custody,H,c);
- await seed(baseVault,T,classicTokenBytes(f.baseMint,authority));
- await seed(quoteVault,T,classicTokenBytes(f.quoteMint,authority));
+ const baseVaultSigner=key(),quoteVaultSigner=key();
+ const baseVault=baseVaultSigner.publicKey,quoteVault=quoteVaultSigner.publicKey;
  const mk=market.publicKey,payer=f.payer,price=f.price??1n,priceX64=price*Q;
  result.market=pk(mk);result.priceAtoms=String(price);
- await send(result,"initialize",mk,H,[ix(H,[meta(mk,false,true),meta(custody),meta(reserve,true),meta(payer.publicKey,true,true),meta(SYS)],
-  Buffer.concat([Buffer.from([39]),bytes(genesis)]))],payer,[market]);
+ if(f.signedSetup){
+  fail(!f.partial&&!f.stress&&!f.eagerDiagnostic&&[1,8].includes(f.makers.length),"Signed full-fill diagnostic only");
+  result.initialization="signed market, vaults, custody, canonical heads and reserve";
+  result.signedSetup={};
+  await runFundedSignedSetup(rpc,{payer,market,baseVault:baseVaultSigner,quoteVault:quoteVaultSigner,
+   baseMint:f.baseMint,quoteMint:f.quoteMint},result.signedSetup,checkpoint);
+  fail(result.signedSetup.verified===true&&result.signedSetup.accounts.market===pk(mk),"Signed market mismatch");
+  // All four signed transactions are lifecycle receipts, not settlement.
+  // Do not submit opcode 39 a second time or add its costs twice.
+  result.receipts.push(...result.signedSetup.receipts.map(proof=>({...proof,stage:"initialize"})));
+  await checkpoint();
+ }else{
+  const header=marketBytes(askOwner,bidOwner);header.writeUInt16LE(1,10);
+  await seed(mk,H,header);
+  for(const [address,sidecar] of [[askPage,false],[bidPage,false],[askOwner,true],[bidOwner,true]])
+   await seed(address,H,detachedBookPage(0,sidecar));
+  const c=Buffer.alloc(192);c.write("HYBCUST1");c[8]=1;c[9]=bump;c[10]=6;c[11]=6;
+  [mk,f.baseMint,f.quoteMint,baseVault,quoteVault].forEach((k,i)=>bytes(k).copy(c,16+i*32));
+  await seed(custody,H,c);
+  await seed(baseVault,T,classicTokenBytes(f.baseMint,authority));
+  await seed(quoteVault,T,classicTokenBytes(f.quoteMint,authority));
+  await send(result,"initialize",mk,H,[ix(H,[meta(mk,false,true),meta(custody),meta(reserve,true),meta(payer.publicKey,true,true),meta(SYS)],
+   Buffer.concat([Buffer.from([39]),bytes(genesis)]))],payer,[market]);
+ }
  const balances=[];
  for(const [i,maker] of f.makers.entries()){
   const [makerBalance]=derive("maker-balance",bytes(maker.publicKey));balances.push(makerBalance);
@@ -254,6 +281,60 @@ async function hybrid(f,accounts,result){
  async function finish(){
  await checkOpen();
  const start=await walletState(accounts,f);
+ if(f.eagerDiagnostic||f.directDiagnostic){
+  fail(price===1n&&!f.partial&&[1,8].includes(f.makers.length)&&!(f.eagerDiagnostic&&f.directDiagnostic),"Unsupported direct/eager diagnostic");
+  const direct=!!f.directDiagnostic,chargedFee=direct?fee:0n;
+  result.settlementMode=direct?"direct-pro-rata-full-fill":"eager-fifo-full-fill";
+  const execution=direct?ix(H,[meta(mk,true),meta(custody,true),meta(reserve,true),meta(askPage,true),meta(askOwner,true),
+   meta(f.taker.publicKey,false,true),meta(taker.quote,true),meta(taker.base,true),meta(quoteVault,true),meta(baseVault,true),
+   meta(f.quoteMint),meta(f.baseMint),meta(authority),meta(T),...balances.map(b=>meta(b,true))],
+   Buffer.concat([Buffer.from([48]),u64(fill),u64(gross+chargedFee)])):
+   swap(H,{market:mk,custody,page:askPage,ownerPage:askOwner,
+    taker:f.taker.publicKey,takerQuote:taker.quote,takerBase:taker.base,quoteVault,baseVault,
+    vaultAuthority:authority,tokenProgram:T,makerBalances:balances},
+    {side:"buy",mode:"exact-out",amount:fill,limit:gross});
+  await send(result,"execute",mk,H,[execution],f.taker);
+  // Before external payout, independently reconcile every eager credit.
+  const credited=[];
+  for(const maker of f.makers){
+   const state=await makerSnapshot(maker,"finalized",result.receipts.at(-1).slot);
+   fail(state.ownedOrders.length===0&&state.inventory.freeBase===0n&&state.inventory.lockedBase===0n&&
+    state.inventory.lockedQuote===0n&&state.inventory.freeQuote===ORDER*price&&!state.pendingLazySettlement,
+    "Eager maker credit mismatch");
+   credited.push({owner:pk(maker.publicKey),freeBase:"0",lockedBase:"0",lockedQuote:"0",
+    freeQuote:String(state.inventory.freeQuote),orderCount:0,slot:state.slot});
+  }
+  const cCredit=decodeSettlementCustody((await rpc.getAccountInfo(custody,"finalized")).data);
+  fail(cCredit.totalBase===0n&&cCredit.totalQuote===gross&&
+   await amount(baseVault,f.baseMint,authority)===0n&&await amount(quoteVault,f.quoteMint,authority)===gross+chargedFee,
+   "Direct/eager credited custody mismatch");
+  result.credited=credited;
+  result.creditedVaults={base:"0",quote:String(gross+chargedFee)};
+  await checkpoint();
+  for(const [i,maker] of f.makers.entries()){
+   await send(result,"payout",mk,H,[transferMakerCollateral(H,{market:mk,custody,makerBalance:balances[i],
+    maker:maker.publicKey,vault:quoteVault,destination:accounts[i].quote,mint:f.quoteMint,
+    vaultAuthority:authority,tokenProgram:T},{direction:"withdraw",asset:"quote",amount:ORDER*price})],maker);
+  }
+  const cFinal=decodeSettlementCustody((await rpc.getAccountInfo(custody,"finalized")).data);
+  fail(cFinal.totalBase===0n&&cFinal.totalQuote===0n,"Eager final custody mismatch");
+  const finalMakers=[];
+  for(const maker of f.makers){
+   const state=await makerSnapshot(maker,"finalized",result.receipts.at(-1).slot);
+   fail(state.ownedOrders.length===0&&["freeBase","lockedBase","freeQuote","lockedQuote"].every(k=>state.inventory[k]===0n)&&
+    !state.pendingLazySettlement&&state.reserveState.baseFees===0n&&state.reserveState.quoteFees===chargedFee&&
+    state.reserveState.nextEpochId===0n,
+    "Direct/eager final maker or reserve mismatch");
+   finalMakers.push({owner:pk(maker.publicKey),freeBase:"0",lockedBase:"0",freeQuote:"0",lockedQuote:"0",
+    orderCount:0,slot:state.slot});
+  }
+  const [epochZero]=derive("frozen-epoch",u64(0n));
+  fail(!(await rpc.getAccountInfo(epochZero,"finalized")),"Eager diagnostic unexpectedly sealed epoch");
+  result.noEpoch=true;result.finalMakers=finalMakers;
+  result.footprint=await footprint([mk,askPage,askOwner,bidPage,bidOwner,custody,reserve,baseVault,quoteVault,...balances]);
+  await verifyPayout(result,f,accounts,{base:await amount(baseVault,f.baseMint,authority),quote:await amount(quoteVault,f.quoteMint,authority)},chargedFee,start);
+  return result;
+ }
  const fresh=await snap(),prepared=prepareSettlement(H,fresh,{payer:f.taker.publicKey,systemProgram:SYS},
   {baseFill:fill,quoteLimit:gross+fee});
  await send(result,"execute",mk,H,[prepared.instruction],f.taker);
@@ -484,8 +565,11 @@ async function main(){
  const dir=resolve(process.env.M84_EVIDENCE_DIR||".m84-evidence");await mkdir(dir,{recursive:true,mode:0o700});
  const selected=process.env.M84_CASE_MAKERS===undefined?[1,8,2,4,5]:[Number(process.env.M84_CASE_MAKERS)];
  fail(selected.every(m=>[1,8,2,4,5].includes(m)),"Unknown benchmark case selection");
+ const trial=Number(process.env.M86_FIXTURE_TRIAL??"0");
+ fail(Number.isSafeInteger(trial)&&trial>=0&&trial<20,"Invalid fixture trial");
  const report={schemaVersion:1,kind:"preliminary-paired-full-fill",network:"offline-surfpool",selectedMakers:selected,
-  hybridCommit,manifestCommit,genesis:pk(genesis),toolchain:{node:process.version,
+  fixtureScheme:FIXTURE_SCHEME,fixtureTrial:trial,
+  hybridCommit,manifestCommit,genesis:pk(genesis),...(process.env.M86_PROFILE_ONLY==="1"?{instrumented:true}:{}),toolchain:{node:process.version,
    solana:execFileSync("solana",["--version"],{encoding:"utf8"}).trim(),
    rust:execFileSync("rustc",["--version"],{encoding:"utf8"}).trim(),
    surfpool:execFileSync("surfpool",["--version"],{encoding:"utf8"}).trim(),
@@ -505,11 +589,13 @@ async function main(){
   report.manifestBuild=await deploy(M,process.env.MANIFEST_SBF_PATH);
   await checkpoint();
   for(const selection of selected){
+   key=fixtureKeyFactory(Keypair,{selection,trial,offline:true});
    const makers=selection===2?1:[4,5].includes(selection)?2:selection;
    const f={makers:Array.from({length:makers},key),taker:key(),payer:key(),baseMint:key().publicKey,quoteMint:key().publicKey};
    // Distinct newly generated actor accounts: issue funding once per actor,
    // then wait for all finalized balances concurrently. No trade is parallelized.
    const funding=await Promise.all([f.payer,f.taker,...f.makers].map(async actor=>{
+    fail(!(await rpc.getAccountInfo(actor.publicKey,"confirmed")),"Expected unused disposable actor");
     const signature=await rpc.requestAirdrop(actor.publicKey,2000000000);
     return {actor,signature};
    }));
@@ -543,6 +629,57 @@ async function main(){
    }else{
     await hybrid(f,h,row.hybrid);await manifest(f,m,row.manifest);
     validateFullFillPair(row);
+    // Diagnostic only: keep the primary lazy/Manifest pair intact. New
+    // mints and token accounts isolate funding; same actor identities and
+    // order economics, but eager charges no protocol fee.
+    const eager={...f,eagerDiagnostic:true,baseMint:key().publicKey,quoteMint:key().publicKey};
+    for(const mint of [eager.baseMint,eager.quoteMint]){
+     const data=classicMintBytes(f.payer.publicKey);data.writeBigUInt64LE(BigInt(makers+1)*FUND,36);
+     await seed(mint,T,data);
+    }
+    const eagerAccounts=await externalAccounts(eager);
+    row.eagerDiagnostic={baseMint:pk(eager.baseMint),quoteMint:pk(eager.quoteMint),
+     walletKeys:eagerAccounts.map(a=>({owner:pk(a.owner.publicKey),base:pk(a.base),quote:pk(a.quote)}))};
+    await checkpoint();
+    await hybrid(eager,eagerAccounts,row.eagerDiagnostic);
+    validateEagerDiagnostic(row);
+    // Separate fee-equivalent direct settlement, never replaces lazy primary.
+    if(process.env.M86_DIRECT_DIAGNOSTIC==="1"&&trial===0){
+     const direct={...f,directDiagnostic:true,baseMint:key().publicKey,quoteMint:key().publicKey};
+     for(const mint of [direct.baseMint,direct.quoteMint]){
+      const data=classicMintBytes(f.payer.publicKey);data.writeBigUInt64LE(BigInt(makers+1)*FUND,36);
+      await seed(mint,T,data);
+     }
+     const directAccounts=await externalAccounts(direct);
+     row.directDiagnostic={baseMint:pk(direct.baseMint),quoteMint:pk(direct.quoteMint),
+      walletKeys:directAccounts.map(a=>({owner:pk(a.owner.publicKey),base:pk(a.base),quote:pk(a.quote)}))};
+     await checkpoint();
+     await hybrid(direct,directAccounts,row.directDiagnostic);
+     validateDirectDiagnostic(row);
+    }
+   }
+   // Opt-in only, after the original paired workload and eager diagnostic.
+   // Extra fixture keys never replace any primary market or wallet account.
+   if(process.env.M86_SIGNED_SETUP_DIAGNOSTIC==="1"){
+    row.signedSetupDiagnostic={};
+    await runFundedSignedSetup(rpc,{payer:f.payer,market:key(),baseVault:key(),quoteVault:key(),
+     baseMint:f.baseMint,quoteMint:f.quoteMint},row.signedSetupDiagnostic,checkpoint);
+   }
+   // Independent opt-in paired signed-market lifecycle diagnostic. Never
+   // substitute this pair for the historical primary observation.
+   if(process.env.M86_SIGNED_LIFECYCLE_DIAGNOSTIC==="1"&&selection===1&&trial===0){
+    const signed={...f,signedSetup:true,baseMint:key().publicKey,quoteMint:key().publicKey};
+    for(const mint of [signed.baseMint,signed.quoteMint]){
+     const data=classicMintBytes(signed.payer.publicKey);data.writeBigUInt64LE(supply,36);await seed(mint,T,data);
+    }
+    const sh=await externalAccounts(signed),sm=await externalAccounts(signed);
+    const pair={name:"signed-one-maker-full-fill-diagnostic",makers:row.makers,
+     baseMint:pk(signed.baseMint),quoteMint:pk(signed.quoteMint),makerOwners:row.makerOwners,
+     taker:row.taker,orderBaseAtoms:row.orderBaseAtoms,initialMakerBaseAtoms:row.initialMakerBaseAtoms,
+     hybrid:{},manifest:{}};
+    row.signedLifecycleDiagnostic=pair;await checkpoint();
+    await hybrid(signed,sh,pair.hybrid);await manifest(signed,sm,pair.manifest);
+    pair.comparison=summarizeSignedFullFill(pair,row);await checkpoint();
    }
    await checkpoint();
   }

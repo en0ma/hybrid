@@ -2,14 +2,14 @@
 export const MANIFEST_PIN="d04b7aa90b098ba64ebcdf398e9a24d89a9114d8";
 const validInt=n=>Number.isSafeInteger(n)&&n>=0;
 const errorEquals=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
-export function auditExecutedReceipt(receipt,{signature,wire,programId,market,bs58,expectedError=null}){
+export function auditExecutedReceipt(receipt,{signature,wire,programId,market,bs58,expectedError=null,allowBatchSignatures=false}){
  if(!receipt||receipt.version!==0||!validInt(receipt.slot)||receipt.slot===0||
    !errorEquals(receipt.meta?.err,expectedError)||!validInt(receipt.meta.computeUnitsConsumed)||
    receipt.meta.computeUnitsConsumed===0||!validInt(receipt.meta.fee)||
    receipt.transaction?.signatures?.[0]!==signature)
   throw Error("Missing or invalid finalized metered receipt");
  const signatures=receipt.transaction.signatures;
- if(!Array.isArray(signatures)||signatures.length===0||signatures.length>3||
+ if(!Array.isArray(signatures)||signatures.length===0||signatures.length>(allowBatchSignatures===true?6:3)||
    !Buffer.isBuffer(wire)||wire[0]!==signatures.length||wire.length>1232)
   throw Error("Unsupported signed wire");
  const message=receipt.transaction.message;
@@ -22,9 +22,13 @@ export function auditExecutedReceipt(receipt,{signature,wire,programId,market,bs
  const target=message.compiledInstructions.filter(ix=>keys[ix.programIdIndex]?.equals(programId));
  if(target.length!==1||!target[0].accountKeyIndexes.some(i=>keys[i]?.equals(market)))
   throw Error("Missing target program/market instruction");
+ // The wider signature budget is explicit and limited to opcode 59.
+ // Retain the original three-signature ceiling for every other path.
+ if(signatures.length>3&&(allowBatchSignatures!==true||target[0].data[0]!==59||message.header.numRequiredSignatures!==signatures.length))
+  throw Error("Unsupported wide signature receipt");
  return {signature,slot:receipt.slot,computeUnits:receipt.meta.computeUnitsConsumed,
   packetBytes:wire.length,accountKeys:keys.length,instructionMetas:target[0].accountKeyIndexes.length,
-  feeLamports:receipt.meta.fee};
+  feeLamports:receipt.meta.fee,opcode:target[0].data[0]};
 }
 export function summarizeReceipts(receipts){
  if(!Array.isArray(receipts)||!receipts.length||new Set(receipts.map(r=>r.signature)).size!==receipts.length)
@@ -101,7 +105,10 @@ export async function waitForFinalized(connection,signature,{receiptRequired=tru
 }
 
 // A CI shard is evidence for exactly one paired workload on one runtime.
-export function validatePairedShard(report,{hybridCommit,manifestCommit,makers}){
+export function validatePairedShard(report,{hybridCommit,manifestCommit,makers,fixtureTrial,requireEagerDiagnostic=false}){
+ if(fixtureTrial!==undefined&&(!Number.isSafeInteger(fixtureTrial)||fixtureTrial<0||fixtureTrial>=20||
+  report?.fixtureScheme!=="m86-offline-v1"||report.fixtureTrial!==fixtureTrial))
+  throw Error("Wrong deterministic offline fixture trial");
  if(![1,8,2,4,5].includes(makers)||!report||report.complete!==true||report.error!==undefined||
   report.kind!=="preliminary-paired-full-fill"||report.network!=="offline-surfpool"||
   report.hybridCommit!==hybridCommit||report.manifestCommit!==manifestCommit||
@@ -118,6 +125,7 @@ export function validatePairedShard(report,{hybridCommit,manifestCommit,makers})
      .every(x=>typeof x==="string"&&/^[0-9a-f]{64}$/.test(x))||
    typeof report.genesis!=="string"||!report.genesis||report.toolchain?.caseMakers!==String(makers))
   throw Error("Missing pinned runtime or completed receipt evidence");
+ if(requireEagerDiagnostic&&[1,8].includes(makers))validateEagerDiagnostic(row);
  return makers===2?validateTwoMarketPair(row):makers===4?validatePartialPair(row):makers===5?validateStressPair(row):validateFullFillPair(row);
 }
 
@@ -339,6 +347,7 @@ export function summarizePairedReport(report,options){
  const side=v=>{
   const markets=v.markets??[v];
   const entries=markets.map(x=>({market:x.market,priceAtoms:x.priceAtoms,metrics:x.metrics,
+   opcodeProfile:profileReceiptOpcodes(x.receipts,x.rejectedWithdrawal),
    preTradeFootprint:footprint(x.preTradeFootprint??x.states?.before?.footprint),
    finalFootprint:footprint(x.footprint),rejectedWithdrawal:x.rejectedWithdrawal??null}));
   const sum=(select)=>entries.reduce((n,x)=>n+select(x),0);
@@ -352,7 +361,118 @@ export function summarizePairedReport(report,options){
    preTradeBytes:sum(x=>x.preTradeFootprint.bytes),preTradeLamports:sum(x=>x.preTradeFootprint.lamports),
    finalBytes:sum(x=>x.finalFootprint.bytes),finalLamports:sum(x=>x.finalFootprint.lamports)};
  };
- return {name:row.name,makers:row.makers,genesis:report.genesis,hybridCommit:report.hybridCommit,
+ return {name:row.name,makers:row.makers,fixtureScheme:report.fixtureScheme,fixtureTrial:report.fixtureTrial,
+  genesis:report.genesis,hybridCommit:report.hybridCommit,
   manifestCommit:report.manifestCommit,toolchain:report.toolchain,hybridBuild:report.hybridBuild,manifestBuild:report.manifestBuild,
-  hybrid:side(row.hybrid),manifest:side(row.manifest)};
+  hybrid:side(row.hybrid),manifest:side(row.manifest),
+  ...(row.eagerDiagnostic?{eagerDiagnostic:{scope:"distinct market and mints; zero protocol fee; diagnostic only",
+    ...side(row.eagerDiagnostic)}}:{})};
+}
+
+// Transaction-level attribution from audited target opcode. Includes all
+// transaction overhead and CPIs; not exclusive instruction CU profiling.
+export function profileReceiptOpcodes(receipts,rejectedWithdrawal){
+ const groups=new Map();
+ for(const [receipt,failed] of [...receipts.map(r=>[r,false]),...(rejectedWithdrawal?[[rejectedWithdrawal,true]]:[])]){
+  if(!validInt(receipt.opcode)||receipt.opcode>255||!validInt(receipt.computeUnits)||receipt.computeUnits===0)
+   throw Error("Missing exact receipt opcode profile");
+  const stage=failed?"rejected-withdrawal":receipt.stage;
+  const key=stage+":"+receipt.opcode;
+  const entry=groups.get(key)??{stage,opcode:receipt.opcode,count:0,totalCU:0,minCU:receipt.computeUnits,maxCU:0};
+  entry.count++;entry.totalCU+=receipt.computeUnits;entry.minCU=Math.min(entry.minCU,receipt.computeUnits);
+  entry.maxCU=Math.max(entry.maxCU,receipt.computeUnits);groups.set(key,entry);
+ }
+ return [...groups.values()];
+}
+
+// Separate architectural experiment: never replace the required lazy pair.
+export function validateEagerDiagnostic(row){
+ validateFullFillPair(row);
+ const v=row.eagerDiagnostic,n=row.makers,fill=String(n*100),fund=1000000000n;
+ if(!v||v.verified!==true||v.settlementMode!=="eager-fifo-full-fill"||v.programId!==row.hybrid.programId||
+  v.market===row.hybrid.market||v.market===row.manifest.market||v.protocolFeeQuoteAtoms!=="0"||
+  v.grossBaseAtoms!==fill||v.grossQuoteAtoms!==fill||v.noEpoch!==true||
+  v.payouts?.length!==n||v.payouts.some(x=>x!=="100")||v.inventoryUtilization?.numerator!==fill||
+  v.inventoryUtilization?.denominator!==String(BigInt(n)*fund)||
+  new Set([row.baseMint,row.quoteMint,v.baseMint,v.quoteMint]).size!==4||
+  v.walletKeys?.length!==n+1||v.walletKeys.some((x,i)=>x.owner!==(i<n?row.makerOwners[i]:row.taker))||
+  new Set(v.walletKeys.flatMap(x=>[x.base,x.quote])).size!==2*(n+1)||
+  v.creditedVaults?.base!=="0"||v.creditedVaults?.quote!==fill||
+  String(v.finalVaults?.base)!=="0"||String(v.finalVaults?.quote)!=="0")throw Error("Invalid eager diagnostic economics");
+ const expectedStages=[["initialize",39],...Array.from({length:n},()=>[["initialize",12],["deposit",13],["place",6]]).flat(),
+  ["execute",16],...Array.from({length:n},()=>["payout",14])];
+ if(v.receipts?.length!==expectedStages.length||v.receipts.some((x,i)=>x.stage!==expectedStages[i][0]||x.opcode!==expectedStages[i][1])||
+  new Set([...row.hybrid.receipts,...row.manifest.receipts,...v.receipts].map(x=>x.signature)).size!==
+   row.hybrid.receipts.length+row.manifest.receipts.length+v.receipts.length||v.pendingAttempt)
+  throw Error("Invalid eager diagnostic receipt roster");
+ const execute=v.receipts.find(x=>x.stage==="execute").slot,last=v.receipts.at(-1).slot;
+ for(const [states,credit,min] of [[v.credited,"100",execute],[v.finalMakers,"0",last]]){
+  if(!validInt(min)||min===0||states?.length!==n||states.some((x,i)=>x.owner!==row.makerOwners[i]||x.freeQuote!==credit||
+   x.freeBase!=="0"||x.lockedBase!=="0"||x.lockedQuote!=="0"||x.orderCount!==0||!validInt(x.slot)||x.slot<min))
+   throw Error("Invalid eager diagnostic maker reconciliation");
+ }
+ const wallet=(x,b,q)=>String(x?.base)===String(b)&&String(x?.quote)===String(q);
+ if(v.preSettlementWallets?.length!==n+1||v.finalWallets?.length!==n+1||
+  !v.preSettlementWallets.every((x,i)=>wallet(x,i<n?fund-100n:fund,fund))||
+  !v.finalWallets.every((x,i)=>wallet(x,i<n?fund-100n:fund+BigInt(fill),i<n?fund+100n:fund-BigInt(fill))))
+  throw Error("Invalid eager diagnostic external wallets");
+ if(JSON.stringify(summarizeReceipts(v.receipts))!==JSON.stringify(v.metrics))throw Error("Invalid eager diagnostic metrics");
+ for(const f of [v.preTradeFootprint,v.footprint]){
+  if(!validInt(f?.slot)||f.slot===0||!Array.isArray(f.accounts)||f.accounts.length!==9+n||
+   new Set(f.accounts.map(x=>x.address)).size!==f.accounts.length||
+   f.accounts.some(x=>!validInt(x.bytes)||!validInt(x.lamports)||!/^[0-9a-f]{64}$/.test(x.dataSha256??""))||
+   f.bytes!==f.accounts.reduce((sum,x)=>sum+x.bytes,0)||f.lamports!==f.accounts.reduce((sum,x)=>sum+x.lamports,0))
+   throw Error("Invalid eager diagnostic footprint");
+ }
+ if(v.footprint.slot<last||v.preTradeFootprint.slot>execute)throw Error("Invalid eager diagnostic footprint slot");
+ return true;
+}
+
+/** Fee-equivalent direct settlement diagnostic. Retains the primary lazy
+ * and zero-fee FIFO diagnostic, with independent receipt and wallet evidence. */
+export function validateDirectDiagnostic(row){
+ validateFullFillPair(row);
+ validateEagerDiagnostic(row);
+ const v=row.directDiagnostic,n=row.makers,fill=BigInt(n)*100n,fee=fill/100n,fund=1000000000n;
+ if(!v||v.verified!==true||v.settlementMode!=="direct-pro-rata-full-fill"||v.programId!==row.hybrid.programId||
+  new Set([row.hybrid.market,row.manifest.market,row.eagerDiagnostic.market,v.market]).size!==4||
+  new Set([row.baseMint,row.quoteMint,row.eagerDiagnostic.baseMint,row.eagerDiagnostic.quoteMint,v.baseMint,v.quoteMint]).size!==6||
+  v.protocolFeeQuoteAtoms!==String(fee)||v.grossBaseAtoms!==String(fill)||v.grossQuoteAtoms!==String(fill)||
+  v.noEpoch!==true||v.payouts?.length!==n||v.payouts.some(x=>x!=="100")||
+  v.inventoryUtilization?.numerator!==String(fill)||v.inventoryUtilization?.denominator!==String(BigInt(n)*fund)||
+  v.walletKeys?.length!==n+1||v.walletKeys.some((x,i)=>x.owner!==(i<n?row.makerOwners[i]:row.taker))||
+  new Set([...row.eagerDiagnostic.walletKeys,...v.walletKeys].flatMap(x=>[x.base,x.quote])).size!==4*(n+1)||
+  v.creditedVaults?.base!=="0"||v.creditedVaults?.quote!==String(fill+fee)||
+  String(v.finalVaults?.base)!=="0"||String(v.finalVaults?.quote)!==String(fee)||v.pendingAttempt)
+  throw Error("Invalid direct diagnostic economics");
+ const stages=[["initialize",39],...Array.from({length:n},()=>[["initialize",12],["deposit",13],["place",6]]).flat(),
+  ["execute",48],...Array.from({length:n},()=>["payout",14])];
+ const receipts=[...row.hybrid.receipts,...row.manifest.receipts,...row.eagerDiagnostic.receipts,...(v.receipts??[])];
+ if(v.receipts?.length!==stages.length||v.receipts.some((x,i)=>x.stage!==stages[i][0]||x.opcode!==stages[i][1]||
+  !validInt(x.slot)||x.slot===0||(i>0&&x.slot<v.receipts[i-1].slot))||
+  new Set(receipts.map(x=>x.signature)).size!==receipts.length||
+  JSON.stringify(summarizeReceipts(v.receipts))!==JSON.stringify(v.metrics))
+  throw Error("Invalid direct diagnostic receipt roster");
+ const execute=v.receipts.find(x=>x.stage==="execute").slot,last=v.receipts.at(-1).slot;
+ for(const [states,credit,min] of [[v.credited,"100",execute],[v.finalMakers,"0",last]]){
+  if(states?.length!==n||states.some((x,i)=>x.owner!==row.makerOwners[i]||x.freeQuote!==credit||
+   x.freeBase!=="0"||x.lockedBase!=="0"||x.lockedQuote!=="0"||x.orderCount!==0||!validInt(x.slot)||x.slot<min))
+   throw Error("Invalid direct diagnostic maker reconciliation");
+ }
+ const wallet=(x,b,q)=>String(x?.base)===String(b)&&String(x?.quote)===String(q);
+ if(v.preSettlementWallets?.length!==n+1||v.finalWallets?.length!==n+1||
+  !v.preSettlementWallets.every((x,i)=>wallet(x,i<n?fund-100n:fund,fund))||
+  !v.finalWallets.every((x,i)=>wallet(x,i<n?fund-100n:fund+fill,i<n?fund+100n:fund-fill-fee)))
+  throw Error("Invalid direct diagnostic external wallets");
+ for(const f of [v.preTradeFootprint,v.footprint]){
+  if(!validInt(f?.slot)||f.slot===0||!Array.isArray(f.accounts)||f.accounts.length!==9+n||
+   new Set(f.accounts.map(x=>x.address)).size!==f.accounts.length||
+   f.accounts.some(x=>!validInt(x.bytes)||!validInt(x.lamports)||!/^[0-9a-f]{64}$/.test(x.dataSha256??""))||
+   f.bytes!==f.accounts.reduce((sum,x)=>sum+x.bytes,0)||f.lamports!==f.accounts.reduce((sum,x)=>sum+x.lamports,0))
+   throw Error("Invalid direct diagnostic footprint");
+ }
+ if(v.footprint.slot<last||v.preTradeFootprint.slot>execute)throw Error("Invalid direct diagnostic footprint slot");
+ return {scope:"separate fee-equivalent direct credit; no competitive acceptance",
+  lazy:row.hybrid.metrics,direct:v.metrics,manifest:row.manifest.metrics,
+  finalLamports:{lazy:row.hybrid.footprint.lamports,direct:v.footprint.lamports,manifest:row.manifest.footprint.lamports}};
 }

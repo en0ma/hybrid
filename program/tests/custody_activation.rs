@@ -361,3 +361,205 @@ async fn legacy_orders_cancel_before_prefunded_custody_activation() {
     let balance = MakerBalance::decode_from(&balance_account.data).unwrap();
     assert_eq!(balance.owner, maker.pubkey().to_bytes());
 }
+
+#[tokio::test]
+async fn signed_market_initialization_creates_canonical_heads_and_custody() {
+    let market = Keypair::new();
+    let market_key = market.pubkey();
+    let (custody, _) = Pubkey::find_program_address(&[b"custody", market_key.as_ref()], &ID);
+    let (authority, _) =
+        Pubkey::find_program_address(&[b"vault-authority", market_key.as_ref()], &ID);
+    let seeds: [&[u8]; 4] = [
+        b"ask-page",
+        b"ask-owner-page",
+        b"bid-page",
+        b"bid-owner-page",
+    ];
+    let heads = seeds.map(|seed| {
+        Pubkey::find_program_address(&[seed, market_key.as_ref(), &0u32.to_le_bytes()], &ID).0
+    });
+    let base_mint = Pubkey::new_unique();
+    let quote_mint = Pubkey::new_unique();
+    let base_vault = Pubkey::new_unique();
+    let quote_vault = Pubkey::new_unique();
+    let mut test = ProgramTest::new("hybrid_program", ID, None);
+    test.add_account(
+        base_mint,
+        account(2_000_000, mint_data(6), TOKEN_PROGRAM_ID),
+    );
+    test.add_account(
+        quote_mint,
+        account(2_000_000, mint_data(6), TOKEN_PROGRAM_ID),
+    );
+    test.add_account(
+        base_vault,
+        account(
+            2_000_000,
+            token_account_data(base_mint, authority),
+            TOKEN_PROGRAM_ID,
+        ),
+    );
+    test.add_account(
+        quote_vault,
+        account(
+            2_000_000,
+            token_account_data(quote_mint, authority),
+            TOKEN_PROGRAM_ID,
+        ),
+    );
+    test.add_account(
+        TOKEN_PROGRAM_ID,
+        account(1_000_000, Vec::new(), Pubkey::default()),
+    );
+    // Model preexisting classic token accounts with unsafe state.
+    let mut bad_vaults = Vec::new();
+    for offset in [64, 72, 108, 109, 121, 129] {
+        let key = Pubkey::new_unique();
+        let mut data = token_account_data(base_mint, authority);
+        data[offset] = if offset == 108 { 2 } else { 1 };
+        test.add_account(key, account(2_000_000, data, TOKEN_PROGRAM_ID));
+        bad_vaults.push(key);
+    }
+    let mut context = test.start_with_context().await;
+    let payer = context.payer.pubkey();
+    let mut create_data = 0u32.to_le_bytes().to_vec();
+    create_data.extend_from_slice(
+        &solana_program::rent::Rent::default()
+            .minimum_balance(MARKET_HEADER_BYTES)
+            .to_le_bytes(),
+    );
+    create_data.extend_from_slice(&(MARKET_HEADER_BYTES as u64).to_le_bytes());
+    create_data.extend_from_slice(ID.as_ref());
+    let create = Instruction {
+        program_id: Pubkey::default(),
+        accounts: vec![
+            AccountMeta::new(payer, true),
+            AccountMeta::new(market_key, true),
+        ],
+        data: create_data,
+    };
+    let mut init = custody_instruction(
+        market_key,
+        custody,
+        payer,
+        base_mint,
+        quote_mint,
+        base_vault,
+        quote_vault,
+        true,
+    );
+    init.data[0] = 47;
+    init.accounts
+        .extend(heads.map(|key| AccountMeta::new(key, false)));
+
+    for key in bad_vaults {
+        let mut invalid = init.clone();
+        invalid.accounts[5].pubkey = key;
+        let hash = context.get_new_latest_blockhash().await.unwrap();
+        let tx = Transaction::new_signed_with_payer(
+            &[create.clone(), invalid],
+            Some(&payer),
+            &[&context.payer, &market],
+            hash,
+        );
+        assert!(context.banks_client.process_transaction(tx).await.is_err());
+        assert!(context
+            .banks_client
+            .get_account(market_key)
+            .await
+            .unwrap()
+            .is_none());
+    }
+    // Invalid decimals fail after header encoding, rolling back the entire
+    // signed account creation and leaving no market or custody account.
+    let mut invalid = init.clone();
+    invalid.data[1] = 5;
+    let hash = context.get_new_latest_blockhash().await.unwrap();
+    let tx = Transaction::new_signed_with_payer(
+        &[create.clone(), invalid],
+        Some(&payer),
+        &[&context.payer, &market],
+        hash,
+    );
+    assert!(context.banks_client.process_transaction(tx).await.is_err());
+    for key in [market_key, custody].into_iter().chain(heads) {
+        assert!(context
+            .banks_client
+            .get_account(key)
+            .await
+            .unwrap()
+            .is_none());
+    }
+    let hash = context.get_new_latest_blockhash().await.unwrap();
+    let tx = Transaction::new_signed_with_payer(
+        &[create, init.clone()],
+        Some(&payer),
+        &[&context.payer, &market],
+        hash,
+    );
+    context.banks_client.process_transaction(tx).await.unwrap();
+    let stored = context
+        .banks_client
+        .get_account(market_key)
+        .await
+        .unwrap()
+        .unwrap();
+    let header = MarketHeader::decode_from(&stored.data).unwrap();
+    assert!(header.collateralized_active());
+    assert_eq!(header.next_sequence, 1);
+    assert_eq!(header.liquidity, 0);
+    assert_eq!(header.reserved2, heads[1].to_bytes());
+    assert_eq!(header.bid_owner_tag().as_slice(), &heads[3].as_ref()[..16]);
+    let stored_custody = context
+        .banks_client
+        .get_account(custody)
+        .await
+        .unwrap()
+        .unwrap();
+    let state = CustodyState::decode_from(&stored_custody.data).unwrap();
+    assert_eq!(state.total_base, 0);
+    assert_eq!(state.total_quote, 0);
+    for (i, key) in heads.into_iter().enumerate() {
+        let page = context
+            .banks_client
+            .get_account(key)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(page.owner, ID);
+        let links = PageLinks::new(0, None, None);
+        if i == 0 {
+            let mut expected = AskPage::default();
+            expected.set_links(links);
+            let mut data = vec![0; ASK_PAGE_BYTES];
+            expected.encode_into(&mut data).unwrap();
+            assert_eq!(page.data, data);
+        } else if i == 2 {
+            let mut expected = hybrid_state::BidPage::default();
+            expected.set_links(links);
+            let mut data = vec![0; hybrid_state::BID_PAGE_BYTES];
+            expected.encode_into(&mut data).unwrap();
+            assert_eq!(page.data, data);
+        } else {
+            let mut expected = AskOwnerPage::default();
+            expected.set_links(links);
+            let mut data = vec![0; ASK_OWNER_PAGE_BYTES];
+            expected.encode_into(&mut data).unwrap();
+            assert_eq!(page.data, data);
+        }
+    }
+    let hash = context.get_new_latest_blockhash().await.unwrap();
+    let tx =
+        Transaction::new_signed_with_payer(&[init], Some(&payer), &[&context.payer, &market], hash);
+    assert!(context.banks_client.process_transaction(tx).await.is_err());
+    assert_eq!(
+        context
+            .banks_client
+            .get_account(market_key)
+            .await
+            .unwrap()
+            .unwrap()
+            .data,
+        stored.data
+    );
+}

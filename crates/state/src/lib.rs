@@ -1,6 +1,9 @@
 #![forbid(unsafe_code)]
 
+pub mod compact_book_resize;
+pub mod direct_ask_book;
 pub mod frozen_epoch;
+pub mod hot_market_probe;
 pub mod lazy_multilevel_ask;
 pub mod lazy_multilevel_bid;
 pub mod lazy_pro_rata;
@@ -11,6 +14,7 @@ pub mod passive;
 pub mod passive_execution;
 pub mod passive_lifecycle;
 pub mod passive_segments;
+pub mod withdrawal_fields;
 
 use hybrid_engine::{validate_limit_ask, LimitAsk, PassiveBoundary, QuoteError};
 
@@ -32,6 +36,43 @@ pub const BOUNDARY_PAGE_BYTES: usize =
     PAGE_HEADER_BYTES + BOUNDARIES_PER_PAGE * BOUNDARY_ENTRY_BYTES;
 pub const CUSTODY_STATE_BYTES: usize = 192;
 pub const MAKER_BALANCE_BYTES: usize = 112;
+
+// Candidate compact book storage uses canonical capacity buckets. These
+// helpers do not resize accounts or change logical order-book capacity.
+pub fn compact_page_capacity(live: usize) -> Result<usize, StateError> {
+    if live > ASKS_PER_PAGE {
+        return Err(StateError::Full);
+    }
+    Ok(if live == 0 {
+        0
+    } else {
+        live.next_power_of_two()
+    })
+}
+
+fn stored_page_capacity(bytes: usize, entry_bytes: usize) -> Result<usize, StateError> {
+    let payload = bytes
+        .checked_sub(PAGE_HEADER_BYTES)
+        .ok_or(StateError::BufferSize)?;
+    if !payload.is_multiple_of(entry_bytes) {
+        return Err(StateError::BufferSize);
+    }
+    let capacity = payload / entry_bytes;
+    if compact_page_capacity(capacity).ok() != Some(capacity) {
+        return Err(StateError::BufferSize);
+    }
+    Ok(capacity)
+}
+
+/// Order page and owner sidecar must have the same physical capacity.
+pub fn compact_book_capacity(order_bytes: usize, owner_bytes: usize) -> Result<usize, StateError> {
+    let orders = stored_page_capacity(order_bytes, ASK_ENTRY_BYTES)?;
+    let owners = stored_page_capacity(owner_bytes, ASK_OWNER_BYTES)?;
+    if orders != owners {
+        return Err(StateError::BufferSize);
+    }
+    Ok(orders)
+}
 
 pub const MARKET_MAGIC: [u8; 8] = *b"HYBRID01";
 pub const STATE_VERSION: u8 = 1;
@@ -722,10 +763,61 @@ impl AskPage {
         }
         page.len = len as u16;
         page.reserved.copy_from_slice(&input[2..16]);
-        for (index, entry) in page.entries.iter_mut().enumerate() {
+        let tail = PAGE_HEADER_BYTES + len * ASK_ENTRY_BYTES;
+        if !zero_page_tail(&input[tail..]) {
+            return Err(StateError::Corrupt);
+        }
+        for (index, entry) in page.entries[..len].iter_mut().enumerate() {
             let start = PAGE_HEADER_BYTES + index * ASK_ENTRY_BYTES;
             *entry = AskEntry::decode_from(&input[start..start + ASK_ENTRY_BYTES]);
         }
+        // Scratch may contain a previously larger page.
+        page.entries[len..].fill(AskEntry::EMPTY);
+        page.validate_order()
+    }
+
+    /// Encode a canonical capacity bucket without dropping any live entry.
+    pub fn encode_compact_into(&self, out: &mut [u8]) -> Result<(), StateError> {
+        let capacity = stored_page_capacity(out.len(), ASK_ENTRY_BYTES)?;
+        if self.len() > capacity {
+            return Err(StateError::BufferSize);
+        }
+        if self.entries[self.len()..]
+            .iter()
+            .any(|entry| *entry != AskEntry::EMPTY)
+        {
+            return Err(StateError::Corrupt);
+        }
+        out.fill(0);
+        put_u16(out, 0, self.len);
+        out[2..16].copy_from_slice(&self.reserved);
+        for (index, entry) in self.entries[..self.len()].iter().enumerate() {
+            let start = PAGE_HEADER_BYTES + index * ASK_ENTRY_BYTES;
+            entry.encode_into(&mut out[start..start + ASK_ENTRY_BYTES]);
+        }
+        Ok(())
+    }
+
+    /// Decode only an explicitly opted-in compact page. The ordinary
+    /// decoder retains its existing exact legacy account-size contract.
+    pub fn decode_compact_into(input: &[u8], page: &mut Self) -> Result<(), StateError> {
+        let capacity = stored_page_capacity(input.len(), ASK_ENTRY_BYTES)?;
+        let len = usize::from(get_u16(input, 0));
+        if len > capacity {
+            return Err(StateError::Corrupt);
+        }
+        page.len = len as u16;
+        page.reserved.copy_from_slice(&input[2..16]);
+        let tail = PAGE_HEADER_BYTES + len * ASK_ENTRY_BYTES;
+        if !zero_page_tail(&input[tail..]) {
+            return Err(StateError::Corrupt);
+        }
+        for (index, entry) in page.entries[..len].iter_mut().enumerate() {
+            let start = PAGE_HEADER_BYTES + index * ASK_ENTRY_BYTES;
+            *entry = AskEntry::decode_from(&input[start..start + ASK_ENTRY_BYTES]);
+        }
+        // Scratch may contain a previously larger page.
+        page.entries[len..].fill(AskEntry::EMPTY);
         page.validate_order()
     }
 
@@ -876,16 +968,59 @@ impl AskOwnerPage {
         }
         page.len = len as u16;
         page.reserved.copy_from_slice(&input[2..16]);
-        for (index, owner) in page.owners.iter_mut().enumerate() {
+        let tail = PAGE_HEADER_BYTES + len * ASK_OWNER_BYTES;
+        if !zero_page_tail(&input[tail..]) {
+            return Err(StateError::Corrupt);
+        }
+        for (index, owner) in page.owners[..len].iter_mut().enumerate() {
             let start = PAGE_HEADER_BYTES + index * ASK_OWNER_BYTES;
             owner.copy_from_slice(&input[start..start + ASK_OWNER_BYTES]);
         }
-        if page.owners[page.len()..]
+        page.owners[len..].fill([0; ASK_OWNER_BYTES]);
+        Ok(())
+    }
+
+    /// Encode a canonical capacity bucket without dropping any live entry.
+    pub fn encode_compact_into(&self, out: &mut [u8]) -> Result<(), StateError> {
+        let capacity = stored_page_capacity(out.len(), ASK_OWNER_BYTES)?;
+        if self.len() > capacity {
+            return Err(StateError::BufferSize);
+        }
+        if self.owners[self.len()..]
             .iter()
-            .any(|owner| *owner != [0; ASK_OWNER_BYTES])
+            .any(|entry| *entry != [0; ASK_OWNER_BYTES])
         {
             return Err(StateError::Corrupt);
         }
+        out.fill(0);
+        put_u16(out, 0, self.len);
+        out[2..16].copy_from_slice(&self.reserved);
+        for (index, owner) in self.owners[..self.len()].iter().enumerate() {
+            let start = PAGE_HEADER_BYTES + index * ASK_OWNER_BYTES;
+            out[start..start + ASK_OWNER_BYTES].copy_from_slice(owner);
+        }
+        Ok(())
+    }
+
+    /// Decode only an explicitly opted-in compact page. The ordinary
+    /// decoder retains its existing exact legacy account-size contract.
+    pub fn decode_compact_into(input: &[u8], page: &mut Self) -> Result<(), StateError> {
+        let capacity = stored_page_capacity(input.len(), ASK_OWNER_BYTES)?;
+        let len = usize::from(get_u16(input, 0));
+        if len > capacity {
+            return Err(StateError::Corrupt);
+        }
+        page.len = len as u16;
+        page.reserved.copy_from_slice(&input[2..16]);
+        let tail = PAGE_HEADER_BYTES + len * ASK_OWNER_BYTES;
+        if !zero_page_tail(&input[tail..]) {
+            return Err(StateError::Corrupt);
+        }
+        for (index, owner) in page.owners[..len].iter_mut().enumerate() {
+            let start = PAGE_HEADER_BYTES + index * ASK_OWNER_BYTES;
+            owner.copy_from_slice(&input[start..start + ASK_OWNER_BYTES]);
+        }
+        page.owners[len..].fill([0; ASK_OWNER_BYTES]);
         Ok(())
     }
 
@@ -1104,10 +1239,61 @@ impl BidPage {
         }
         page.len = len as u16;
         page.reserved.copy_from_slice(&input[2..16]);
-        for (index, entry) in page.entries.iter_mut().enumerate() {
+        let tail = PAGE_HEADER_BYTES + len * BID_ENTRY_BYTES;
+        if !zero_page_tail(&input[tail..]) {
+            return Err(StateError::Corrupt);
+        }
+        for (index, entry) in page.entries[..len].iter_mut().enumerate() {
             let start = PAGE_HEADER_BYTES + index * BID_ENTRY_BYTES;
             *entry = BidEntry::decode_from(&input[start..start + BID_ENTRY_BYTES]);
         }
+        // Scratch may contain a previously larger page.
+        page.entries[len..].fill(BidEntry::EMPTY);
+        page.validate_order()
+    }
+
+    /// Encode a canonical capacity bucket without dropping any live entry.
+    pub fn encode_compact_into(&self, out: &mut [u8]) -> Result<(), StateError> {
+        let capacity = stored_page_capacity(out.len(), BID_ENTRY_BYTES)?;
+        if self.len() > capacity {
+            return Err(StateError::BufferSize);
+        }
+        if self.entries[self.len()..]
+            .iter()
+            .any(|entry| *entry != BidEntry::EMPTY)
+        {
+            return Err(StateError::Corrupt);
+        }
+        out.fill(0);
+        put_u16(out, 0, self.len);
+        out[2..16].copy_from_slice(&self.reserved);
+        for (index, entry) in self.entries[..self.len()].iter().enumerate() {
+            let start = PAGE_HEADER_BYTES + index * BID_ENTRY_BYTES;
+            entry.encode_into(&mut out[start..start + BID_ENTRY_BYTES]);
+        }
+        Ok(())
+    }
+
+    /// Decode only an explicitly opted-in compact page. The ordinary
+    /// decoder retains its existing exact legacy account-size contract.
+    pub fn decode_compact_into(input: &[u8], page: &mut Self) -> Result<(), StateError> {
+        let capacity = stored_page_capacity(input.len(), BID_ENTRY_BYTES)?;
+        let len = usize::from(get_u16(input, 0));
+        if len > capacity {
+            return Err(StateError::Corrupt);
+        }
+        page.len = len as u16;
+        page.reserved.copy_from_slice(&input[2..16]);
+        let tail = PAGE_HEADER_BYTES + len * BID_ENTRY_BYTES;
+        if !zero_page_tail(&input[tail..]) {
+            return Err(StateError::Corrupt);
+        }
+        for (index, entry) in page.entries[..len].iter_mut().enumerate() {
+            let start = PAGE_HEADER_BYTES + index * BID_ENTRY_BYTES;
+            *entry = BidEntry::decode_from(&input[start..start + BID_ENTRY_BYTES]);
+        }
+        // Scratch may contain a previously larger page.
+        page.entries[len..].fill(BidEntry::EMPTY);
         page.validate_order()
     }
 
@@ -1549,6 +1735,15 @@ pub fn validate_boundary_chain(pages: &[BoundaryPage]) -> Result<(), StateError>
     Ok(())
 }
 
+// Unused serialized order/owner slots must be zero byte-for-byte.
+// Word reads use explicit little-endian conversion, with no alignment
+// assumption or unsafe cast. A remainder is checked even if future layouts
+// change slot widths.
+fn zero_page_tail(bytes: &[u8]) -> bool {
+    let (words, tail) = bytes.as_chunks::<8>();
+    words.iter().all(|word| u64::from_le_bytes(*word) == 0) && tail.iter().all(|byte| *byte == 0)
+}
+
 fn map_quote_error(_: QuoteError) -> StateError {
     StateError::InvalidAsk
 }
@@ -1625,6 +1820,154 @@ mod tests {
             base_qty,
             sequence,
         }
+    }
+
+    #[test]
+    fn sparse_page_decode_preserves_live_entries_and_clears_reused_scratch() {
+        let mut asks = AskPage::default();
+        let mut bids = BidPage::default();
+        let mut owners = AskOwnerPage::default();
+        for i in 0..ASKS_PER_PAGE {
+            let entry = ask(Q64, i as u64 + 1, i as u64 + 1);
+            asks.insert(entry).unwrap();
+            bids.insert(entry).unwrap();
+            owners.insert_at(i, [i as u8 + 1; ASK_OWNER_BYTES]).unwrap();
+        }
+        let full_asks = asks;
+        let full_bids = bids;
+        let full_owners = owners;
+        let mut ask_bytes = [0; ASK_PAGE_BYTES];
+        let mut bid_bytes = [0; BID_PAGE_BYTES];
+        let mut owner_bytes = [0; ASK_OWNER_PAGE_BYTES];
+        for count in (0..=ASKS_PER_PAGE).rev() {
+            let mut expected_asks = full_asks;
+            let mut expected_bids = full_bids;
+            let mut expected_owners = full_owners;
+            expected_asks.len = count as u16;
+            expected_bids.len = count as u16;
+            expected_owners.len = count as u16;
+            expected_asks.entries[count..].fill(AskEntry::EMPTY);
+            expected_bids.entries[count..].fill(BidEntry::EMPTY);
+            expected_owners.owners[count..].fill([0; ASK_OWNER_BYTES]);
+            expected_asks.encode_into(&mut ask_bytes).unwrap();
+            expected_bids.encode_into(&mut bid_bytes).unwrap();
+            expected_owners.encode_into(&mut owner_bytes).unwrap();
+            AskPage::decode_into(&ask_bytes, &mut asks).unwrap();
+            BidPage::decode_into(&bid_bytes, &mut bids).unwrap();
+            AskOwnerPage::decode_into(&owner_bytes, &mut owners).unwrap();
+            assert_eq!(asks, expected_asks);
+            assert_eq!(bids, expected_bids);
+            assert_eq!(owners, expected_owners);
+        }
+    }
+
+    #[test]
+    fn compact_book_codec_matches_legacy_for_every_live_count() {
+        let mut asks = AskPage::default();
+        let mut bids = BidPage::default();
+        let mut owners = AskOwnerPage::default();
+        asks.set_links(PageLinks::new(0, None, None));
+        bids.set_links(PageLinks::new(0, None, None));
+        owners.set_links(PageLinks::new(0, None, None));
+        let mut ask_scratch = AskPage::default();
+        let mut bid_scratch = BidPage::default();
+        let mut owner_scratch = AskOwnerPage::default();
+        for count in 0..=ASKS_PER_PAGE {
+            let capacity = compact_page_capacity(count).unwrap();
+            let mut a = [0; ASK_PAGE_BYTES];
+            let mut b = [0; BID_PAGE_BYTES];
+            let mut o = [0; ASK_OWNER_PAGE_BYTES];
+            let a_len = PAGE_HEADER_BYTES + capacity * ASK_ENTRY_BYTES;
+            let o_len = PAGE_HEADER_BYTES + capacity * ASK_OWNER_BYTES;
+            asks.encode_compact_into(&mut a[..a_len]).unwrap();
+            bids.encode_compact_into(&mut b[..a_len]).unwrap();
+            owners.encode_compact_into(&mut o[..o_len]).unwrap();
+            AskPage::decode_compact_into(&a[..a_len], &mut ask_scratch).unwrap();
+            BidPage::decode_compact_into(&b[..a_len], &mut bid_scratch).unwrap();
+            AskOwnerPage::decode_compact_into(&o[..o_len], &mut owner_scratch).unwrap();
+            assert_eq!(ask_scratch, asks);
+            assert_eq!(bid_scratch, bids);
+            assert_eq!(owner_scratch, owners);
+            assert_eq!(compact_book_capacity(a_len, o_len), Ok(capacity));
+            if capacity < ASKS_PER_PAGE {
+                assert!(AskPage::decode_from(&a[..a_len]).is_err());
+                assert!(BidPage::decode_from(&b[..a_len]).is_err());
+                assert!(AskOwnerPage::decode_from(&o[..o_len]).is_err());
+            }
+            let mut legacy = [0; ASK_PAGE_BYTES];
+            asks.encode_into(&mut legacy).unwrap();
+            assert_eq!(&a[..a_len], &legacy[..a_len]);
+            if count < ASKS_PER_PAGE {
+                let entry = ask(Q64, 1, count as u64 + 1);
+                asks.insert(entry).unwrap();
+                bids.insert(entry).unwrap();
+                owners
+                    .insert_at(count, [count as u8 + 1; ASK_OWNER_BYTES])
+                    .unwrap();
+            }
+        }
+        // Reusing a full scratch page must not leak omitted entries.
+        let empty = [0; PAGE_HEADER_BYTES];
+        AskPage::decode_compact_into(&empty, &mut ask_scratch).unwrap();
+        BidPage::decode_compact_into(&empty, &mut bid_scratch).unwrap();
+        AskOwnerPage::decode_compact_into(&empty, &mut owner_scratch).unwrap();
+        assert_eq!(ask_scratch, AskPage::default());
+        assert_eq!(bid_scratch, BidPage::default());
+        assert_eq!(owner_scratch, AskOwnerPage::default());
+    }
+
+    #[test]
+    fn compact_book_rejects_overfull_and_noncanonical_storage() {
+        let mut asks = AskPage::default();
+        asks.insert(ask(Q64, 1, 1)).unwrap();
+        let mut empty = [0; PAGE_HEADER_BYTES];
+        assert!(asks.encode_compact_into(&mut empty).is_err());
+        empty[0] = 1;
+        assert!(AskPage::decode_compact_into(&empty, &mut asks).is_err());
+        assert!(compact_book_capacity(16 + 3 * ASK_ENTRY_BYTES, 16 + 3 * ASK_OWNER_BYTES).is_err());
+        assert!(compact_book_capacity(16 + ASK_ENTRY_BYTES, 16 + 2 * ASK_OWNER_BYTES).is_err());
+        assert!(compact_book_capacity(15, 16).is_err());
+        assert!(compact_page_capacity(33).is_err());
+        let mut two = [0; PAGE_HEADER_BYTES + 2 * ASK_ENTRY_BYTES];
+        asks.encode_compact_into(&mut two).unwrap();
+        two[PAGE_HEADER_BYTES + ASK_ENTRY_BYTES] = 1;
+        assert!(AskPage::decode_compact_into(&two, &mut asks).is_err());
+    }
+
+    #[test]
+    fn sparse_page_decode_rejects_each_nonzero_unused_byte() {
+        let mut ask_bytes = [0; ASK_PAGE_BYTES];
+        let mut bid_bytes = [0; BID_PAGE_BYTES];
+        let mut owner_bytes = [0; ASK_OWNER_PAGE_BYTES];
+        let mut asks = AskPage::default();
+        let mut bids = BidPage::default();
+        let mut owners = AskOwnerPage::default();
+        for i in PAGE_HEADER_BYTES..ASK_PAGE_BYTES {
+            ask_bytes[i] = 1;
+            assert_eq!(
+                AskPage::decode_into(&ask_bytes, &mut asks),
+                Err(StateError::Corrupt)
+            );
+            ask_bytes[i] = 0;
+        }
+        for i in PAGE_HEADER_BYTES..BID_PAGE_BYTES {
+            bid_bytes[i] = 1;
+            assert_eq!(
+                BidPage::decode_into(&bid_bytes, &mut bids),
+                Err(StateError::Corrupt)
+            );
+            bid_bytes[i] = 0;
+        }
+        for i in PAGE_HEADER_BYTES..ASK_OWNER_PAGE_BYTES {
+            owner_bytes[i] = 1;
+            assert_eq!(
+                AskOwnerPage::decode_into(&owner_bytes, &mut owners),
+                Err(StateError::Corrupt)
+            );
+            owner_bytes[i] = 0;
+        }
+        assert!(!zero_page_tail(&[0, 0, 1]));
+        assert!(zero_page_tail(&[0; 9]));
     }
 
     #[test]

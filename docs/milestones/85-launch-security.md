@@ -1,12 +1,12 @@
 # Milestone 85: Production security and launch preparation
 
-Status: implementation started on merged M84 `1f42870d40cac197052ff5b5b890584f7f6d7fef`. M86 optimization (PR #86) is a separate pre-launch requirement; final audit must cover the optimized release candidate. This PR does not authorize any deployment or upgrade.
+Status: implementation resumed on main after M86 research closeout (merge `58da984f7fc3795b3ae3c0684c4e032bbc9173c4`, PR #86). Final security audit must cover the exact optimized release candidate and all reachable instruction paths; the operator-approved research closeout does not certify production readiness or full original competitive acceptance. Deferred competitive evidence is tracked in [#87](https://github.com/en0ma/hybrid/issues/87). This PR does not authorize any deployment or upgrade.
 
 ## Scope and acceptance
 
 - Independent review/audit, finding triage and remediation with negative tests.
 - Authority and upgrade governance, reproducible build/deployment binding, monitoring, incident response, controlled rollout and explicit launch approval.
-- Final release candidate must pass M86 competitive gates and M85 security/operations gates. Sandbox evidence alone is insufficient.
+- Final release candidate must pass M85 security/operations gates and receive explicit operator disposition on outstanding production-relevant competitive/evidence requirements tracked in #87. M86 research closeout alone does not clear those requirements. Sandbox evidence alone is insufficient.
 
 ## P0: executable and upgrade authority observation
 
@@ -28,7 +28,7 @@ Required policy fields: schemaVersion (1), programId, genesisHash, sourceCommit 
 - [ ] P2 independent security audit of final code, threat-model coverage, finding remediation and regression tests. Include M84 outstanding dedicated review and M86 changes.
 - [ ] P3 monitoring and fail-closed incident handling: custody floors, maker balances, claims, stale receipts, unexpected upgrades; independent alert delivery and drills.
 - [ ] P4 controlled rollout/recovery plan, public devnet lifecycle evidence or explicit operator decision, deployment/rollback rehearsal with no real assets, exact candidate hash and approvals.
-- [ ] P5 release gate: M86 competitive acceptance, independent audit, governance and incident rehearsal evidence, explicit operator authorization. No automatic activation.
+- [ ] P5 release gate: disposition of #87 production-relevant requirements, independent audit, governance and incident rehearsal evidence, explicit operator authorization. No automatic activation.
 
 ## Exit gates
 
@@ -36,3 +36,7 @@ Required policy fields: schemaVersion (1), programId, genesisHash, sourceCommit 
 - [ ] Exact-head CI green; preserve all existing SBF, CU and ELF limits.
 - [ ] Evidence and limitations documented; independent review of security-sensitive code.
 - [ ] Sequential merge with expected head SHA. No production activation without explicit approval.
+
+## M86 integration checkpoint — 2026-12-01 (operator local date)
+
+M86 merged into main at 58da984f after all nine exact-head CI workflows passed and clean automated code review. The research-only signed batch path remains opt-in, not production routing. M85 prior head 3ca1bf5 passed eight workflows and automated code review on M84; no dedicated security-review completion receipt found. Merge current main into the M85 branch without rewriting history: the four implementation/test/package blobs from 3ca1bf5 are unchanged, with no overlapping main edits; only this document is updated for the new scope. Require fresh exact-head CI, automated code/security review and ultimately independent production audit. No launch, deployment, upgrade or governance attestation performed. Next implementation phase is funded local upgradeable-loader observation with pinned independent policy and adversarial cases, then governance and release evidence. Do not mistake synthetic/mock evidence for actual production multisig or deployment proof.

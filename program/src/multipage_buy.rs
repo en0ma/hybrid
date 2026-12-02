@@ -216,13 +216,10 @@ pub(super) fn process_multipage_buy_bounded(
     )?;
     let fills = &plan.fills[..usize::from(plan.fill_count)];
     for account in maker_accounts {
-        let state = hybrid_state::MakerBalance::decode_from(&account.try_borrow_data()?)
-            .map_err(|_| ProgramError::InvalidAccountData)?;
-        makers.push(load_maker_balance_for_owner(
+        makers.push(load_maker_balance_checked(
             program_id,
             market_account,
             account,
-            state.owner,
         )?);
     }
     for fill in fills {
@@ -320,10 +317,13 @@ pub(super) fn store_ask_data_page(
     index: usize,
     next: Option<&hybrid_state::AskPage>,
 ) -> ProgramResult {
-    let mut page = next.copied().unwrap_or_default();
-    if next.is_none() {
-        page.set_links(hybrid_state::PageLinks::new(index as u32, None, None));
+    if let Some(page) = next {
+        return page
+            .encode_into(&mut account.try_borrow_mut_data()?)
+            .map_err(|_| ProgramError::InvalidAccountData);
     }
+    let mut page = hybrid_state::AskPage::default();
+    page.set_links(hybrid_state::PageLinks::new(index as u32, None, None));
     page.encode_into(&mut account.try_borrow_mut_data()?)
         .map_err(|_| ProgramError::InvalidAccountData)
 }
@@ -334,10 +334,13 @@ pub(super) fn store_ask_owner_page(
     index: usize,
     next: Option<&hybrid_state::AskOwnerPage>,
 ) -> ProgramResult {
-    let mut owner = next.copied().unwrap_or_default();
-    if next.is_none() {
-        owner.set_links(hybrid_state::PageLinks::new(index as u32, None, None));
+    if let Some(owner) = next {
+        return owner
+            .encode_into(&mut account.try_borrow_mut_data()?)
+            .map_err(|_| ProgramError::InvalidAccountData);
     }
+    let mut owner = hybrid_state::AskOwnerPage::default();
+    owner.set_links(hybrid_state::PageLinks::new(index as u32, None, None));
     owner
         .encode_into(&mut account.try_borrow_mut_data()?)
         .map_err(|_| ProgramError::InvalidAccountData)

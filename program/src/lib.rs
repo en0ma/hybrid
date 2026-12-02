@@ -14,8 +14,27 @@ use solana_program::{
 
 declare_id!("US517G5965aydkZ46HS38QLi7UQiSojurfbQfKCELFx");
 
-#[cfg(not(feature = "no-entrypoint"))]
+#[cfg(all(not(feature = "no-entrypoint"), not(feature = "cu-pinocchio-probe")))]
 solana_program::entrypoint!(process_instruction);
+
+// Research-only ELF: never used for full lifecycle or production.
+// Default binary and all existing features keep their original dispatch.
+#[cfg(all(not(feature = "no-entrypoint"), feature = "cu-hot-market-probe"))]
+use research_hot_market::execute as process_pinocchio_probe;
+#[cfg(all(
+    not(feature = "no-entrypoint"),
+    feature = "cu-pinocchio-probe",
+    not(feature = "cu-hot-market-probe")
+))]
+use research_pinocchio_withdraw::execute as process_pinocchio_probe;
+#[cfg(feature = "cu-hot-market-probe")]
+mod research_hot_market;
+#[cfg(all(not(feature = "no-entrypoint"), feature = "cu-pinocchio-probe"))]
+pinocchio::program_entrypoint!(process_pinocchio_probe, 32);
+#[cfg(all(not(feature = "no-entrypoint"), feature = "cu-pinocchio-probe"))]
+pinocchio::default_allocator!();
+#[cfg(feature = "cu-pinocchio-probe")]
+mod research_pinocchio_withdraw;
 
 #[cfg(not(target_os = "solana"))]
 pub mod client;
@@ -39,6 +58,21 @@ pub mod client_submission;
 pub mod client_trader;
 #[cfg(not(target_os = "solana"))]
 pub mod client_transport;
+// Staged maintenance helper; no public instruction dispatch until every
+// book consumer supports compact capacity and SBF rollback is verified.
+#[allow(dead_code)]
+mod compact_book_resize;
+// Compile-time only instrumentation: never enable on a release ELF.
+#[inline(always)]
+fn cu_marker(_label: &str) {
+    #[cfg(all(feature = "cu-profile", target_os = "solana"))]
+    {
+        solana_program::msg!(_label);
+        solana_program::log::sol_log_compute_units();
+    }
+}
+
+mod direct_ask_settlement;
 mod frozen_claim_payout;
 mod frozen_claim_preflight;
 mod lazy_ask_execute;
@@ -47,10 +81,15 @@ mod lazy_multilevel_bid;
 mod lazy_multipage_bid_execute;
 mod lazy_reserve;
 mod linked_maker;
+mod market_init;
 mod multipage_buy;
 mod multipage_sell;
 mod page_lifecycle;
 mod passive_multi;
+#[cfg(feature = "cu-classic-cpi")]
+mod research_classic_transfer;
+#[cfg(feature = "cu-cached-pda")]
+mod withdraw_cached_pda;
 
 /// Fixed passive trading fee until authenticated per-market configuration exists.
 const PASSIVE_FEE_BPS: u16 = 100;
@@ -67,7 +106,7 @@ pub fn process_instruction(
 ) -> ProgramResult {
     if matches!(
         data.first(),
-        Some(13..=18 | 20 | 21 | 23..=26 | 33..=37 | 40..=42 | 44 | 45)
+        Some(13..=18 | 20 | 21 | 23..=26 | 33..=37 | 40..=42 | 44 | 45 | 48)
     ) {
         let market = accounts.first().ok_or(ProgramError::NotEnoughAccountKeys)?;
         if market.owner != program_id {
@@ -261,6 +300,8 @@ fn dispatch_instruction(
             lazy_multipage_bid_execute::execute_and_seal_multipage(_program_id, _accounts, data)
         }
         Some(46) => passive_multi::process_hybrid(_program_id, _accounts, data),
+        Some(47) => market_init::initialize_active_market(_program_id, _accounts, data),
+        Some(48) => direct_ask_settlement::execute(_program_id, _accounts, data),
         _ => Err(ProgramError::InvalidInstructionData),
     }
 }
@@ -630,6 +671,34 @@ fn load_maker_balance_for_owner(
     Ok(state)
 }
 
+// Discover an owner only from decoded program-owned state. The canonical
+// market/owner PDA is still independently derived and checked; this does
+// not trust the stored bump or accept arbitrary program-owned accounts.
+fn load_maker_balance_checked(
+    program_id: &Pubkey,
+    market: &AccountInfo,
+    balance: &AccountInfo,
+) -> Result<hybrid_state::MakerBalance, ProgramError> {
+    if balance.owner != program_id {
+        return Err(ProgramError::IncorrectProgramId);
+    }
+    let data = balance.try_borrow_data()?;
+    let state = hybrid_state::MakerBalance::decode_from(&data)
+        .map_err(|_| ProgramError::InvalidAccountData)?;
+    if state.market != market.key.to_bytes() {
+        return Err(ProgramError::InvalidAccountData);
+    }
+    let owner_key = Pubkey::new_from_array(state.owner);
+    let (expected, _) = Pubkey::find_program_address(
+        &[b"maker-balance", market.key.as_ref(), owner_key.as_ref()],
+        program_id,
+    );
+    if *balance.key != expected {
+        return Err(ProgramError::InvalidSeeds);
+    }
+    Ok(state)
+}
+
 fn store_maker_balance(
     account: &AccountInfo,
     balance: &hybrid_state::MakerBalance,
@@ -910,6 +979,35 @@ fn process_active_order(
     accounts: &[AccountInfo],
     data: &[u8],
 ) -> ProgramResult {
+    process_active_order_impl(program_id, accounts, data, false)
+}
+
+// Internal compact placement/cancellation candidate, deliberately not dispatched.
+#[allow(dead_code)]
+fn process_active_order_compact(
+    program_id: &Pubkey,
+    accounts: &[AccountInfo],
+    data: &[u8],
+) -> ProgramResult {
+    process_active_order_impl(program_id, accounts, data, true)
+}
+
+#[inline(never)]
+fn process_active_order_impl(
+    program_id: &Pubkey,
+    all_accounts: &[AccountInfo],
+    data: &[u8],
+    compact: bool,
+) -> ProgramResult {
+    let accounts = if compact {
+        match data.first() {
+            Some(6) if all_accounts.len() == 7 => &all_accounts[..5],
+            Some(7) if all_accounts.len() == 5 => all_accounts,
+            _ => return Err(ProgramError::InvalidInstructionData),
+        }
+    } else {
+        all_accounts
+    };
     if accounts.len() != 4 && accounts.len() != 5 {
         return Err(ProgramError::NotEnoughAccountKeys);
     }
@@ -944,7 +1042,14 @@ fn process_active_order(
         .map_err(|_| ProgramError::InvalidAccountData)?;
     drop(market_data);
 
-    let page = load_active_ask_page(&accounts[1])?;
+    let page = if compact {
+        let mut page = Box::new(hybrid_state::AskPage::default());
+        hybrid_state::AskPage::decode_compact_into(&accounts[1].try_borrow_data()?, &mut page)
+            .map_err(|_| ProgramError::InvalidAccountData)?;
+        page
+    } else {
+        load_active_ask_page(&accounts[1])?
+    };
     let links = page.links();
     if links.page_index != 0 || links.prev_page.is_some() || links.next_page.is_some() {
         return Err(ProgramError::InvalidAccountData);
@@ -954,10 +1059,30 @@ fn process_active_order(
     let owner_page_uninitialized = market.reserved2 == [0; 32]
         && market.ask_count == 0
         && owner_data.iter().all(|byte| *byte == 0);
-    if !owner_page_uninitialized {
+    if compact {
+        hybrid_state::compact_book_capacity(accounts[1].data_len(), owner_data.len())
+            .map_err(|_| ProgramError::InvalidAccountData)?;
+    } else if !owner_page_uninitialized {
         validate_owner_page_bytes(&owner_data, &page)?;
     }
     drop(owner_data);
+    if compact {
+        for (i, account) in accounts.iter().enumerate() {
+            if accounts[i + 1..]
+                .iter()
+                .any(|other| account.key == other.key)
+            {
+                return Err(ProgramError::InvalidAccountData);
+            }
+        }
+        compact_book_resize::authenticate_head(
+            program_id,
+            &accounts[0],
+            &accounts[1],
+            &accounts[2],
+            0,
+        )?;
+    }
 
     if market.ask_count as usize != page.len() {
         return Err(ProgramError::InvalidAccountData);
@@ -1049,6 +1174,9 @@ fn process_active_order(
                 .lock_base(base_qty)
                 .map_err(|_| ProgramError::InsufficientFunds)?;
             let old_len = page.len();
+            if compact {
+                compact_book_resize::grow_for_insert(program_id, all_accounts, 0)?;
+            }
 
             {
                 let mut ask_data = accounts[1].try_borrow_mut_data()?;
@@ -1154,6 +1282,35 @@ fn process_active_bid_order(
     accounts: &[AccountInfo],
     data: &[u8],
 ) -> ProgramResult {
+    process_active_bid_order_impl(program_id, accounts, data, false)
+}
+
+// Internal compact placement/cancellation candidate, deliberately not dispatched.
+#[allow(dead_code)]
+fn process_active_bid_order_compact(
+    program_id: &Pubkey,
+    accounts: &[AccountInfo],
+    data: &[u8],
+) -> ProgramResult {
+    process_active_bid_order_impl(program_id, accounts, data, true)
+}
+
+#[inline(never)]
+fn process_active_bid_order_impl(
+    program_id: &Pubkey,
+    all_accounts: &[AccountInfo],
+    data: &[u8],
+    compact: bool,
+) -> ProgramResult {
+    let accounts = if compact {
+        match data.first() {
+            Some(8) if all_accounts.len() == 7 => &all_accounts[..5],
+            Some(9) if all_accounts.len() == 5 => all_accounts,
+            _ => return Err(ProgramError::InvalidInstructionData),
+        }
+    } else {
+        all_accounts
+    };
     if accounts.len() != 4 && accounts.len() != 5 {
         return Err(ProgramError::NotEnoughAccountKeys);
     }
@@ -1188,7 +1345,14 @@ fn process_active_bid_order(
         .map_err(|_| ProgramError::InvalidAccountData)?;
     drop(market_data);
 
-    let page = load_active_bid_page(&accounts[1])?;
+    let page = if compact {
+        let mut page = Box::new(hybrid_state::BidPage::default());
+        hybrid_state::BidPage::decode_compact_into(&accounts[1].try_borrow_data()?, &mut page)
+            .map_err(|_| ProgramError::InvalidAccountData)?;
+        page
+    } else {
+        load_active_bid_page(&accounts[1])?
+    };
     let links = page.links();
     if links.page_index != 0 || links.prev_page.is_some() || links.next_page.is_some() {
         return Err(ProgramError::InvalidAccountData);
@@ -1202,10 +1366,30 @@ fn process_active_bid_order(
         && bid_count == 0
         && owner_data.len() == hybrid_state::BID_OWNER_PAGE_BYTES
         && owner_data.iter().all(|byte| *byte == 0);
-    if !owner_page_uninitialized {
+    if compact {
+        hybrid_state::compact_book_capacity(accounts[1].data_len(), owner_data.len())
+            .map_err(|_| ProgramError::InvalidAccountData)?;
+    } else if !owner_page_uninitialized {
         validate_bid_owner_page_bytes(&owner_data, &page)?;
     }
     drop(owner_data);
+    if compact {
+        for (i, account) in accounts.iter().enumerate() {
+            if accounts[i + 1..]
+                .iter()
+                .any(|other| account.key == other.key)
+            {
+                return Err(ProgramError::InvalidAccountData);
+            }
+        }
+        compact_book_resize::authenticate_head(
+            program_id,
+            &accounts[0],
+            &accounts[1],
+            &accounts[2],
+            1,
+        )?;
+    }
 
     if bid_count as usize != page.len() {
         return Err(ProgramError::InvalidAccountData);
@@ -1296,6 +1480,9 @@ fn process_active_bid_order(
                 .lock_quote(quote_lock)
                 .map_err(|_| ProgramError::InsufficientFunds)?;
             let old_len = page.len();
+            if compact {
+                compact_book_resize::grow_for_insert(program_id, all_accounts, 1)?;
+            }
 
             {
                 let mut bid_data = accounts[1].try_borrow_mut_data()?;
@@ -1662,6 +1849,8 @@ fn process_deposit(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -
 
 #[inline(never)]
 fn process_withdraw(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> ProgramResult {
+    cu_marker("M86CU withdraw entry");
+    cu_marker("M86CU withdraw calibration");
     if accounts.len() != 9 {
         return Err(ProgramError::NotEnoughAccountKeys);
     }
@@ -1679,18 +1868,29 @@ fn process_withdraw(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) 
         return Err(ProgramError::MissingRequiredSignature);
     }
 
+    cu_marker("M86CU withdraw input");
+    #[cfg(not(feature = "cu-cached-pda"))]
     let mut custody = load_custody(program_id, market, custody_account)?;
+    #[cfg(feature = "cu-cached-pda")]
+    let mut custody = withdraw_cached_pda::load_custody(program_id, market, custody_account)?;
+    cu_marker("M86CU withdraw custody");
+    #[cfg(not(feature = "cu-cached-pda"))]
     let mut balance = load_maker_balance(program_id, market, balance_account, maker)?;
+    #[cfg(feature = "cu-cached-pda")]
+    let mut balance = withdraw_cached_pda::load_maker(program_id, market, balance_account, maker)?;
+    cu_marker("M86CU withdraw maker");
     let (destination_mint, destination_owner) = token_account_fields(destination)?;
     if destination_owner != maker.key.to_bytes() {
         return Err(ProgramError::InvalidAccountData);
     }
+    cu_marker("M86CU withdraw destination");
     let (expected_authority, authority_bump) =
         Pubkey::find_program_address(&[b"vault-authority", market.key.as_ref()], program_id);
     if *vault_authority.key != expected_authority {
         return Err(ProgramError::InvalidSeeds);
     }
 
+    cu_marker("M86CU withdraw authority");
     let (expected_mint, expected_vault, decimals) = if asset == 0 {
         (custody.base_mint, custody.base_vault, custody.base_decimals)
     } else {
@@ -1707,6 +1907,7 @@ fn process_withdraw(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) 
         return Err(ProgramError::InvalidAccountData);
     }
 
+    cu_marker("M86CU withdraw asset");
     if asset == 0 {
         balance.free_base = balance
             .free_base
@@ -1727,9 +1928,14 @@ fn process_withdraw(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) 
             .ok_or(ProgramError::InvalidAccountData)?;
     }
 
+    cu_marker("M86CU withdraw arithmetic");
     let bump = [authority_bump];
     let seeds: &[&[u8]] = &[b"vault-authority", market.key.as_ref(), &bump];
-    transfer_checked(
+    #[cfg(feature = "cu-classic-cpi")]
+    use research_classic_transfer::transfer as withdrawal_transfer;
+    #[cfg(not(feature = "cu-classic-cpi"))]
+    use transfer_checked as withdrawal_transfer;
+    withdrawal_transfer(
         vault,
         mint,
         destination,
@@ -1738,8 +1944,34 @@ fn process_withdraw(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) 
         (amount, decimals),
         Some(seeds),
     )?;
-    store_maker_balance(balance_account, &balance)?;
-    store_custody(custody_account, &custody)
+    cu_marker("M86CU withdraw spl");
+    #[cfg(not(feature = "cu-inplace-withdraw"))]
+    {
+        store_maker_balance(balance_account, &balance)?;
+        cu_marker("M86CU withdraw maker_store");
+        store_custody(custody_account, &custody)?;
+    }
+    #[cfg(feature = "cu-inplace-withdraw")]
+    {
+        let (free, total) = if asset == 0 {
+            (balance.free_base, custody.total_base)
+        } else {
+            (balance.free_quote, custody.total_quote)
+        };
+        let mut maker_data = balance_account.try_borrow_mut_data()?;
+        let mut custody_data = custody_account.try_borrow_mut_data()?;
+        hybrid_state::withdrawal_fields::store_withdrawal_fields(
+            &mut maker_data,
+            &mut custody_data,
+            asset,
+            free,
+            total,
+        )
+        .map_err(|_| ProgramError::InvalidAccountData)?;
+        cu_marker("M86CU withdraw maker_store");
+    }
+    cu_marker("M86CU withdraw custody_store");
+    Ok(())
 }
 
 const MAX_SWAP_MAKER_ACCOUNTS: usize = 8;

@@ -518,6 +518,8 @@ pub(super) fn execute_and_seal_multipage(
     for (index, header) in headers.iter().enumerate() {
         let epoch_account = if index == 0 { epoch_0 } else { epoch_1 };
         let id = header.epoch_id.to_le_bytes();
+        let epoch_bytes = hybrid_state::frozen_epoch::compact_epoch_bytes(header.maker_count)
+            .map_err(|_| ProgramError::InvalidAccountData)?;
         create_program_pda(
             program_id,
             payer,
@@ -525,10 +527,10 @@ pub(super) fn execute_and_seal_multipage(
             system_program,
             &[b"frozen-epoch", market_account.key.as_ref(), &id],
             header.bump,
-            hybrid_state::frozen_epoch::FROZEN_EPOCH_BYTES,
+            epoch_bytes,
         )?;
         header
-            .initialize(&mut epoch_account.try_borrow_mut_data()?)
+            .initialize_compact(&mut epoch_account.try_borrow_mut_data()?)
             .map_err(|_| ProgramError::InvalidAccountData)?;
     }
     if is_bid {
