@@ -120,7 +120,9 @@ pub fn process_instruction(
         not(feature = "cu-pinocchio-probe")
     ))]
     if integrated_dispatch::is_integrated(program_id, accounts, data)? {
-        if data.first() == Some(&47) && (data.len() != 19 || data[1] != 6) {
+        if !matches!(data.first(), Some(6..=9 | 12..=14 | 47 | 50..=59))
+            || (data.first() == Some(&47) && (data.len() != 19 || data[1] != 6))
+        {
             return Err(ProgramError::InvalidInstructionData);
         }
         return research_hot_market::execute(program_id, accounts, data);

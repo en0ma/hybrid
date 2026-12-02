@@ -116,7 +116,10 @@ fn initialize(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
         }
         decimals[i] = m[44];
     }
+    #[cfg(feature = "cu-pinocchio-probe")]
     let rent = Rent::get().map_err(|e| ProgramError::from(u64::from(e)))?;
+    #[cfg(not(feature = "cu-pinocchio-probe"))]
+    let rent = Rent::get()?;
     if !rent.is_exempt(market.lamports(), market.data_len()) {
         return Err(ProgramError::InvalidAccountData);
     }
@@ -309,8 +312,8 @@ fn order(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Program
 }
 
 fn trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> ProgramResult {
-    // The shorter ABI is explicitly opt-in and available only in the
-    // research build. All market initialization and deposits retain
+    // The compact ABI is available in the default integrated candidate
+    // and explicit compact research builds. Initialization and deposits retain
     // TransferChecked and the exact classic mint validation.
     let (market, taker, base, quote, taker_base, taker_quote, mints, authority, token) =
         match accounts {
@@ -824,8 +827,8 @@ impl VaultBindings {
 
 #[cfg(any(feature = "cu-hot-passive", not(feature = "cu-pinocchio-probe")))]
 fn passive_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> ProgramResult {
-    // The shorter ABI is explicitly opt-in and available only in the
-    // research build. All market initialization and deposits retain
+    // The compact ABI is available in the default integrated candidate
+    // and explicit compact research builds. Initialization and deposits retain
     // TransferChecked and the exact classic mint validation.
     let (market, taker, base, quote, taker_base, taker_quote, mints, authority, token) =
         match accounts {
@@ -896,7 +899,7 @@ fn passive_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) ->
         let (input, output, f) = if mixed {
             use hybrid_state::hot_market_probe::HotMixedLeg;
             let mut legs = [HotMixedLeg::Active { base: 0 }; 4];
-            for (i, leg) in data[18..].chunks_exact(9).enumerate() {
+            for (i, leg) in data[18..].as_chunks::<9>().0.iter().enumerate() {
                 let n = u64::from_le_bytes(leg[1..9].try_into().unwrap());
                 legs[i] = match leg[0] {
                     0 => HotMixedLeg::Active { base: n },
@@ -1118,8 +1121,8 @@ fn passive_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) ->
 
 #[cfg(any(feature = "cu-hot-lazy", not(feature = "cu-pinocchio-probe")))]
 fn lazy_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> ProgramResult {
-    // The shorter ABI is explicitly opt-in and available only in the
-    // research build. All market initialization and deposits retain
+    // The compact ABI is available in the default integrated candidate
+    // and explicit compact research builds. Initialization and deposits retain
     // TransferChecked and the exact classic mint validation.
     let (market, taker, base, quote, taker_base, taker_quote, mints, authority, token) =
         match accounts {
@@ -1493,7 +1496,7 @@ fn lazy_collateral(program_id: &Address, accounts: &[AccountView], data: &[u8]) 
         ];
         let bump = state.authority_bump();
         let decimals = state.decimals(asset);
-        // Stored binding is trusted only for this seeded research fixture.
+        // Stored binding comes from signed authenticated initialization.
         // CPI verifies signer seeds; no caller-provided bump is accepted.
         let (floors, payout) = if claim {
             let (actual, payout, floors) = state

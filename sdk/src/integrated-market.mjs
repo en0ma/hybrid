@@ -2,8 +2,6 @@
 // legacy account builders remain available for already funded markets.
 export const INTEGRATED_LAYOUT = 6;
 export const INTEGRATED_MAX_SEATS = 8;
-const U64 = (1n << 64n) - 1n;
-const U128 = (1n << 128n) - 1n;
 
 function integer(v, max, name, min = 0n) {
   if (typeof v !== "bigint" && !Number.isSafeInteger(v)) throw new TypeError(name);
@@ -101,4 +99,33 @@ export function planIntegratedPayouts(programId, accounts, claims) {
       ? claimIntegratedEpoch(programId, {...accounts, maker: group[0].maker, wallet: group[0].wallet}, group[0])
       : claimIntegratedBatch(programId, accounts, group);
   });
+}
+
+export function openIntegratedRange(programId, accounts, { index, generation, lowerSqrtPriceX64, upperSqrtPriceX64, liquidity }) {
+  const lower = integer(lowerSqrtPriceX64, (1n << 128n) - 1n, "lower", 1n);
+  const upper = integer(upperSqrtPriceX64, (1n << 128n) - 1n, "upper", 1n);
+  if (lower >= upper) throw new RangeError("range");
+  return ix(programId, accounts, [M, S, ["baseVault", ""], ["quoteVault", ""], A],
+    [b(53), seat(index), gen(generation), q64(lower), q64(upper), q64(liquidity)]);
+}
+export function redeemIntegratedRange(programId, accounts, { index, generation }) {
+  return ix(programId, accounts, [M, S, ["baseVault", ""], ["quoteVault", ""], A], [b(54), seat(index), gen(generation)]);
+}
+const swapRoles = [M, ["taker", "s"], B, Q, ["takerBase", "w"], ["takerQuote", "w"], A, T];
+function direction(value) {
+  if (value !== "buy" && value !== "sell") throw new RangeError("direction");
+  return value === "sell" ? 1 : 0;
+}
+export function swapIntegratedPassive(programId, accounts, { direction: d, grossInput, minOutput }) {
+  return ix(programId, accounts, swapRoles, [b(55 + direction(d)), amt(grossInput), le(minOutput, 8, "minOutput")]);
+}
+export function swapIntegratedMixed(programId, accounts, { direction: d, grossInput, minOutput, legs }) {
+  if (!Array.isArray(legs) || legs.length < 2 || legs.length > 4) throw new RangeError("legs");
+  if (!legs.some(l=>l.kind==="active") || !legs.some(l=>l.kind==="passive")) throw new RangeError("mixed legs");
+  const rows=legs.map(l=>{
+    if (l.kind==="active") return [b(0), amt(l.base)];
+    if (l.kind==="passive") return [b(1), amt(l.gross)];
+    throw new RangeError("leg kind");
+  });
+  return ix(programId, accounts, swapRoles, [b(57 + direction(d), legs.length), amt(grossInput), le(minOutput,8,"minOutput"), ...rows.flat()]);
 }

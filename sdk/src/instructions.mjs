@@ -285,4 +285,5 @@ export function preflightMultilevelBid(programId, {market, pages}, {
 export { initIntegratedMarket as initMarket, integratedMarketBytes,
   claimIntegratedSeat, placeIntegratedOrder, cancelIntegratedOrder,
   transferIntegratedCollateral, executeIntegratedTrade, claimIntegratedEpoch,
-  claimIntegratedBatch, planIntegratedPayouts } from "./integrated-market.mjs";
+  claimIntegratedBatch, planIntegratedPayouts, openIntegratedRange, redeemIntegratedRange,
+  swapIntegratedPassive, swapIntegratedMixed } from "./integrated-market.mjs";
