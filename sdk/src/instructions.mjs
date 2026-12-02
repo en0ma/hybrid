@@ -165,6 +165,30 @@ export function transferMakerCollateral(programId, accounts, { direction, asset,
   ]), accounts);
 }
 
+/**
+ * Opcode 47: initialize a signed, rent-exempt zero market, custody and four
+ * canonical head PDAs. The caller must allocate the market with the System
+ * Program and initialize empty non-native classic SPL vaults first. This
+ * descriptor does not derive PDAs, allocate accounts, or submit a transaction.
+ */
+export function initActiveMarket(programId, accounts, {baseDecimals, quoteDecimals}) {
+  for (const [name, value] of [["baseDecimals", baseDecimals], ["quoteDecimals", quoteDecimals]]) {
+    if (!Number.isInteger(value) || value < 0 || value > 255) {
+      throw new RangeError(name + " must be a u8 integer");
+    }
+  }
+  const ix = instruction(programId, accounts, [
+    ["market", "ws"], ["custody", "w"], ["payer", "ws"],
+    ["baseMint", ""], ["quoteMint", ""], ["baseVault", ""], ["quoteVault", ""],
+    ["systemProgram", ""], ["tokenProgram", ""],
+    ["askPage", "w"], ["askOwnerPage", "w"], ["bidPage", "w"], ["bidOwnerPage", "w"],
+  ], [Buffer.from([47, baseDecimals, quoteDecimals])]);
+  if (new Set(ix.keys.map(k => accountId(k.pubkey))).size !== ix.keys.length) {
+    throw new Error("Aliased market initialization account");
+  }
+  return ix;
+}
+
 export function initMakerBalance(programId, accounts) {
   return instruction(programId, accounts, [
     ["market", ""], ["custody", ""], ["makerBalance", "w"],

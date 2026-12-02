@@ -53,32 +53,37 @@ pub enum QuoteError {
 }
 
 /// floor(a * b / 2^64) without requiring a 256-bit intermediate.
-fn mul_q64_floor(a: u128, b: u128) -> Result<u128, QuoteError> {
-    let a_hi = a >> 64;
-    let a_lo = a & Q64_MASK;
-    let b_hi = b >> 64;
-    let b_lo = b & Q64_MASK;
+// Each limb is exactly 64 bits, so every individual product fits u128.
+// Only the shifted high product and the sum of terms can overflow.
+// Retain the low-product remainder for ceil without multiplying it twice.
+#[inline]
+fn mul_q64_parts(a: u128, b: u128) -> Result<(u128, u64), QuoteError> {
+    let a_hi = (a >> 64) as u64;
+    let a_lo = a as u64;
+    let b_hi = (b >> 64) as u64;
+    let b_lo = b as u64;
 
-    let high = a_hi
-        .checked_mul(b_hi)
-        .and_then(|v| v.checked_mul(Q64))
-        .ok_or(QuoteError::Overflow)?;
-    let cross_a = a_hi.checked_mul(b_lo).ok_or(QuoteError::Overflow)?;
-    let cross_b = b_hi.checked_mul(a_lo).ok_or(QuoteError::Overflow)?;
-    let low = a_lo.checked_mul(b_lo).ok_or(QuoteError::Overflow)? >> 64;
-
-    high.checked_add(cross_a)
+    let high = u128::from(a_hi) * u128::from(b_hi);
+    if high > Q64_MASK {
+        return Err(QuoteError::Overflow);
+    }
+    let cross_a = u128::from(a_hi) * u128::from(b_lo);
+    let cross_b = u128::from(b_hi) * u128::from(a_lo);
+    let low = u128::from(a_lo) * u128::from(b_lo);
+    let floor = (high << 64)
+        .checked_add(cross_a)
         .and_then(|v| v.checked_add(cross_b))
-        .and_then(|v| v.checked_add(low))
-        .ok_or(QuoteError::Overflow)
+        .and_then(|v| v.checked_add(low >> 64))
+        .ok_or(QuoteError::Overflow)?;
+    Ok((floor, low as u64))
+}
+
+fn mul_q64_floor(a: u128, b: u128) -> Result<u128, QuoteError> {
+    mul_q64_parts(a, b).map(|(floor, _)| floor)
 }
 
 fn mul_q64_ceil(a: u128, b: u128) -> Result<u128, QuoteError> {
-    let floor = mul_q64_floor(a, b)?;
-    let remainder = (a & Q64_MASK)
-        .checked_mul(b & Q64_MASK)
-        .ok_or(QuoteError::Overflow)?
-        & Q64_MASK;
+    let (floor, remainder) = mul_q64_parts(a, b)?;
     if remainder == 0 {
         Ok(floor)
     } else {
@@ -1121,6 +1126,102 @@ pub fn plan_buy_exact_in_levels(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Keep the former checked-limb implementation as a differential oracle.
+    fn reference_mul_q64_floor(a: u128, b: u128) -> Result<u128, QuoteError> {
+        let a_hi = a >> 64;
+        let a_lo = a & Q64_MASK;
+        let b_hi = b >> 64;
+        let b_lo = b & Q64_MASK;
+
+        let high = a_hi
+            .checked_mul(b_hi)
+            .and_then(|v| v.checked_mul(Q64))
+            .ok_or(QuoteError::Overflow)?;
+        let cross_a = a_hi.checked_mul(b_lo).ok_or(QuoteError::Overflow)?;
+        let cross_b = b_hi.checked_mul(a_lo).ok_or(QuoteError::Overflow)?;
+        let low = a_lo.checked_mul(b_lo).ok_or(QuoteError::Overflow)? >> 64;
+
+        high.checked_add(cross_a)
+            .and_then(|v| v.checked_add(cross_b))
+            .and_then(|v| v.checked_add(low))
+            .ok_or(QuoteError::Overflow)
+    }
+
+    fn reference_mul_q64_ceil(a: u128, b: u128) -> Result<u128, QuoteError> {
+        let floor = reference_mul_q64_floor(a, b)?;
+        let remainder = (a & Q64_MASK)
+            .checked_mul(b & Q64_MASK)
+            .ok_or(QuoteError::Overflow)?
+            & Q64_MASK;
+        if remainder == 0 {
+            Ok(floor)
+        } else {
+            floor.checked_add(1).ok_or(QuoteError::Overflow)
+        }
+    }
+
+    fn assert_q64_equivalent(a: u128, b: u128) {
+        assert_eq!(
+            mul_q64_floor(a, b),
+            reference_mul_q64_floor(a, b),
+            "floor for {a:#x} * {b:#x}"
+        );
+        assert_eq!(
+            mul_q64_ceil(a, b),
+            reference_mul_q64_ceil(a, b),
+            "ceil for {a:#x} * {b:#x}"
+        );
+    }
+
+    #[test]
+    fn q64_limb_products_match_reference_on_boundaries_and_random_inputs() {
+        let values = [
+            0,
+            1,
+            2,
+            Q64 / 2,
+            Q64 - 1,
+            Q64,
+            Q64 + 1,
+            2 * Q64 - 1,
+            2 * Q64,
+            (1u128 << 96) - 1,
+            1u128 << 96,
+            (1u128 << 96) + 1,
+            u128::MAX - Q64,
+            u128::MAX - 1,
+            u128::MAX,
+        ];
+        for a in values {
+            for b in values {
+                assert_q64_equivalent(a, b);
+            }
+        }
+        // Exercise overflowing high terms, overflowing sums, exact products,
+        // nonzero fractional remainders, and the full representable range.
+        let mut seed = 0x6a09_e667_f3bc_c909u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for _ in 0..10_000 {
+            let a = (u128::from(next()) << 64) | u128::from(next());
+            let b = (u128::from(next()) << 64) | u128::from(next());
+            assert_q64_equivalent(a, b);
+            assert_q64_equivalent(a, b & Q64_MASK);
+            assert_q64_equivalent(a & Q64_MASK, b);
+            assert_q64_equivalent(a & ((1u128 << 96) - 1), b & ((1u128 << 96) - 1));
+        }
+        // Known exact and ceil-only overflow boundaries.
+        assert_eq!(mul_q64_floor(u128::MAX, Q64), Ok(u128::MAX));
+        assert_eq!(mul_q64_ceil(u128::MAX, Q64), Ok(u128::MAX));
+        assert_eq!(mul_q64_floor(Q64 - 1, Q64 - 1), Ok(Q64 - 2));
+        assert_eq!(mul_q64_ceil(Q64 - 1, Q64 - 1), Ok(Q64 - 1));
+        assert_eq!(mul_q64_floor(u128::MAX, Q64 + 1), Err(QuoteError::Overflow));
+    }
 
     #[test]
     fn fast_sell_price_matches_reference_search() {

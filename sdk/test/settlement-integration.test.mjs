@@ -66,14 +66,14 @@ test("canonical RPC collateral snapshot and quote/build parity; rejects vault an
   f.b.writeBigUInt64LE(99n,88);
   await assert.rejects(authenticateSettlementCollateral(f.connection,f.request),/Maker collateral deficit/);
 });
-test("durable claim journal, exact signed wire, unknown signature and finalized bitmap recovery",async()=>{
+for(const version of [1,2])test("durable claim journal and finalized bitmap recovery storage V"+version,async()=>{
   const f=fixture();
   const makers=[{makerHex:hex(f.maker.publicKey),weight:"100",amounts:["100","0","0","100","0","1"]}];
   const totals=makers[0].amounts;
   const spec={marketHex:hex(f.market),programHex:hex(f.programId),genesisHex:hex(f.genesis),
     epochId:"0",tickSqrtPriceX64:String(Q),makers,totals};
   const commitment=hashPubkeyFrozenEpochV1(spec),root=hashPubkeyMakerClaim(commitment,{...makers[0],seat:0});
-  const e=Buffer.alloc(912);e.write("HYBEPOCH");e[8]=1;e[9]=f.epochBump;e[10]=1;
+  const e=Buffer.alloc(version===1?912:408);e.write("HYBEPOCH");e[8]=version;e[9]=f.epochBump;e[10]=1;
   for(const [i,v] of [[16,spec.marketHex],[48,spec.marketHex],[80,spec.programHex],[112,spec.genesisHex],
     [168,commitment],[200,root],[284,hex(f.baseVault)],[316,hex(f.quoteVault)]])Buffer.from(v,"hex").copy(e,i);
   e.writeBigUInt64LE(1n,160);e.writeUInt32LE(1,232);

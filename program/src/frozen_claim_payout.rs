@@ -45,18 +45,15 @@ pub(super) fn process_atomic_frozen_claim(
         return Err(ProgramError::InvalidAccountData);
     }
 
-    // The same exact bounded proof/seat/owner checks as read-only opcode 38.
-    // Decode the claim payload with its *preflight* discriminator; the
-    // external claim opcode can never be silently accepted as preflight.
-    let mut preflight_data = data.to_vec();
-    preflight_data[0] = 38;
-    let (seat, amounts) =
-        frozen_claim_preflight::verify_claim(program_id, &accounts[..4], &preflight_data, true)?;
-
-    let epoch_data = epoch_account.try_borrow_data()?;
-    let epoch = hybrid_state::frozen_epoch::FrozenEpochView::decode(&epoch_data)
-        .map_err(|_| ProgramError::InvalidAccountData)?;
-    drop(epoch_data);
+    // Verify the original opcode 40 bytes and authenticate the epoch and
+    // maker balance once. No writes or CPI occur between verification and
+    // consumption. record_claim still revalidates the epoch before writing.
+    let frozen_claim_preflight::VerifiedClaim {
+        seat,
+        amounts,
+        epoch,
+        mut balance,
+    } = frozen_claim_preflight::verify_claim(program_id, &accounts[..4], data, true)?;
     let custody = load_custody(program_id, market, custody_account)?;
     let mut reserve = lazy_reserve::load_lazy_reserve(program_id, market, reserve_account)?;
     if reserve.genesis != epoch.header.genesis
@@ -69,7 +66,6 @@ pub(super) fn process_atomic_frozen_claim(
 
     // Existing maker collateral is debited exactly once, after the fill has
     // moved collateral to the taker during authenticated epoch execution.
-    let mut balance = load_maker_balance(program_id, market, balance_account, maker)?;
     let (spent, payout, expected_vault, expected_mint, decimals) = if epoch.header.side == 0 {
         balance.locked_base = balance
             .locked_base
