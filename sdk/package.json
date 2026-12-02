@@ -33,7 +33,8 @@
     "./settlement-rpc": "./src/settlement-rpc.mjs",
     "./settlement-plan": "./src/settlement-plan.mjs",
     "./settlement-lifecycle": "./src/settlement-lifecycle.mjs",
-    "./settlement-solana": "./src/settlement-solana.mjs"
+    "./settlement-solana": "./src/settlement-solana.mjs",
+    "./upgrade-authority": "./src/upgrade-authority.mjs"
   },
   "scripts": {
     "test": "node --test test/*.test.mjs"
