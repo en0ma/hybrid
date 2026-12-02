@@ -19,10 +19,14 @@ solana_program::entrypoint!(process_instruction);
 
 // Research-only ELF: never used for full lifecycle or production.
 // Default binary and all existing features keep their original dispatch.
-#[cfg(all(not(feature = "no-entrypoint"), feature = "cu-pinocchio-probe", not(feature = "cu-hot-market-probe")))]
-use research_pinocchio_withdraw::execute as process_pinocchio_probe;
 #[cfg(all(not(feature = "no-entrypoint"), feature = "cu-hot-market-probe"))]
 use research_hot_market::execute as process_pinocchio_probe;
+#[cfg(all(
+    not(feature = "no-entrypoint"),
+    feature = "cu-pinocchio-probe",
+    not(feature = "cu-hot-market-probe")
+))]
+use research_pinocchio_withdraw::execute as process_pinocchio_probe;
 #[cfg(feature = "cu-hot-market-probe")]
 mod research_hot_market;
 #[cfg(all(not(feature = "no-entrypoint"), feature = "cu-pinocchio-probe"))]
@@ -69,10 +73,6 @@ fn cu_marker(_label: &str) {
 }
 
 mod direct_ask_settlement;
-#[cfg(feature = "cu-classic-cpi")]
-mod research_classic_transfer;
-#[cfg(feature = "cu-cached-pda")]
-mod withdraw_cached_pda;
 mod frozen_claim_payout;
 mod frozen_claim_preflight;
 mod lazy_ask_execute;
@@ -86,6 +86,10 @@ mod multipage_buy;
 mod multipage_sell;
 mod page_lifecycle;
 mod passive_multi;
+#[cfg(feature = "cu-classic-cpi")]
+mod research_classic_transfer;
+#[cfg(feature = "cu-cached-pda")]
+mod withdraw_cached_pda;
 
 /// Fixed passive trading fee until authenticated per-market configuration exists.
 const PASSIVE_FEE_BPS: u16 = 100;

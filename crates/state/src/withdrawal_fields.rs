@@ -72,8 +72,7 @@ mod tests {
                     c.total_quote -= amount;
                     (m.free_quote, c.total_quote)
                 };
-                store_withdrawal_fields(&mut maker, &mut custody_data, asset, free, total)
-                    .unwrap();
+                store_withdrawal_fields(&mut maker, &mut custody_data, asset, free, total).unwrap();
                 let mut expected_maker = [0; MAKER_BALANCE_BYTES];
                 let mut expected_custody = [0; CUSTODY_STATE_BYTES];
                 m.encode_into(&mut expected_maker).unwrap();

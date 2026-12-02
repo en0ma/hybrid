@@ -6,11 +6,7 @@
 //! and adversarial SBF tests have been independently reviewed.
 use super::*;
 
-fn verify_address(
-    program_id: &Pubkey,
-    address: &Pubkey,
-    seeds: &[&[u8]],
-) -> ProgramResult {
+fn verify_address(program_id: &Pubkey, address: &Pubkey, seeds: &[&[u8]]) -> ProgramResult {
     let derived = Pubkey::create_program_address(seeds, program_id)
         .map_err(|_| ProgramError::InvalidSeeds)?;
     if derived != *address {
@@ -78,12 +74,7 @@ mod tests {
             let maker = Pubkey::new_unique();
             let seeds = [b"maker-balance".as_slice(), market.as_ref(), maker.as_ref()];
             let (key, bump) = Pubkey::find_program_address(&seeds, &ID);
-            assert!(verify_address(
-                &ID,
-                &key,
-                &[seeds[0], seeds[1], seeds[2], &[bump]],
-            )
-            .is_ok());
+            assert!(verify_address(&ID, &key, &[seeds[0], seeds[1], seeds[2], &[bump]],).is_ok());
             assert!(verify_address(
                 &ID,
                 &Pubkey::new_unique(),

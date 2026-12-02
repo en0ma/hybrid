@@ -1,13 +1,12 @@
 #![forbid(unsafe_code)]
 
 pub mod compact_book_resize;
+pub mod direct_ask_book;
 pub mod frozen_epoch;
+pub mod hot_market_probe;
 pub mod lazy_multilevel_ask;
 pub mod lazy_multilevel_bid;
 pub mod lazy_pro_rata;
-pub mod direct_ask_book;
-pub mod withdrawal_fields;
-pub mod hot_market_probe;
 pub mod lazy_reserve;
 pub mod multipage_ask;
 pub mod multipage_bid;
@@ -15,6 +14,7 @@ pub mod passive;
 pub mod passive_execution;
 pub mod passive_lifecycle;
 pub mod passive_segments;
+pub mod withdrawal_fields;
 
 use hybrid_engine::{validate_limit_ask, LimitAsk, PassiveBoundary, QuoteError};
 

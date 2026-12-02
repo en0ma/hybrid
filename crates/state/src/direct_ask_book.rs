@@ -95,8 +95,10 @@ impl<'a> DirectAskBook<'a> {
             let owner_start = PAGE_HEADER_BYTES + index * ASK_OWNER_BYTES;
             let owner_dest = PAGE_HEADER_BYTES + live * ASK_OWNER_BYTES;
             if index != live {
-                self.orders.copy_within(order_start..order_start + ASK_ENTRY_BYTES, order_dest);
-                self.owners.copy_within(owner_start..owner_start + ASK_OWNER_BYTES, owner_dest);
+                self.orders
+                    .copy_within(order_start..order_start + ASK_ENTRY_BYTES, order_dest);
+                self.owners
+                    .copy_within(owner_start..owner_start + ASK_OWNER_BYTES, owner_dest);
             }
             if *fill != 0 {
                 put_u64(self.orders, order_dest + 32, remaining);
@@ -105,11 +107,11 @@ impl<'a> DirectAskBook<'a> {
         }
         // Only newly vacated slots require clearing. Previously unused
         // slots were proven zero under the same exclusive borrow.
-        self.orders[PAGE_HEADER_BYTES + live * ASK_ENTRY_BYTES
-            ..PAGE_HEADER_BYTES + len * ASK_ENTRY_BYTES]
+        self.orders
+            [PAGE_HEADER_BYTES + live * ASK_ENTRY_BYTES..PAGE_HEADER_BYTES + len * ASK_ENTRY_BYTES]
             .fill(0);
-        self.owners[PAGE_HEADER_BYTES + live * ASK_OWNER_BYTES
-            ..PAGE_HEADER_BYTES + len * ASK_OWNER_BYTES]
+        self.owners
+            [PAGE_HEADER_BYTES + live * ASK_OWNER_BYTES..PAGE_HEADER_BYTES + len * ASK_OWNER_BYTES]
             .fill(0);
         put_u16(self.orders, 0, live as u16);
         put_u16(self.owners, 0, live as u16);
@@ -165,7 +167,10 @@ mod tests {
                     fills[0] = 1;
                 }
                 let removed = apply_lazy_ask_fills(&mut reference, &mut owners, &fills).unwrap();
-                assert_eq!(DirectAskBook::new(&mut a, &mut b).unwrap().apply(&fills), Ok(removed));
+                assert_eq!(
+                    DirectAskBook::new(&mut a, &mut b).unwrap().apply(&fills),
+                    Ok(removed)
+                );
                 let (mut expected_a, mut expected_b) = pages(len);
                 reference.encode_into(&mut expected_a).unwrap();
                 owners.encode_into(&mut expected_b).unwrap();
@@ -174,7 +179,10 @@ mod tests {
             }
             let (mut a, mut b) = pages(len);
             let fills: Vec<u64> = (0..len).map(|i| (i + 2) as u64).collect();
-            assert_eq!(DirectAskBook::new(&mut a, &mut b).unwrap().apply(&fills), Ok(len));
+            assert_eq!(
+                DirectAskBook::new(&mut a, &mut b).unwrap().apply(&fills),
+                Ok(len)
+            );
             assert!(a[PAGE_HEADER_BYTES..].iter().all(|x| *x == 0));
             assert!(b[PAGE_HEADER_BYTES..].iter().all(|x| *x == 0));
         }
@@ -184,7 +192,10 @@ mod tests {
     fn rejects_corrupt_tails_and_overfill_without_mutation() {
         let (mut a, mut b) = pages(2);
         let original = (a.clone(), b.clone());
-        assert!(DirectAskBook::new(&mut a, &mut b).unwrap().apply(&[3, 1]).is_err());
+        assert!(DirectAskBook::new(&mut a, &mut b)
+            .unwrap()
+            .apply(&[3, 1])
+            .is_err());
         assert_eq!((a.clone(), b.clone()), original);
         a[PAGE_HEADER_BYTES + 2 * ASK_ENTRY_BYTES] = 1;
         assert!(DirectAskBook::new(&mut a, &mut b).is_err());

@@ -3,11 +3,11 @@
 //! rather than sealing an epoch and later verifying Merkle claims. The
 //! ordinary signed withdrawal path still pays the maker's external wallet.
 //! Existing pending epochs, reserve balances and fee policy remain intact.
-use super::*;
 #[cfg(feature = "cu-classic-cpi")]
 use super::research_classic_transfer::transfer as settlement_transfer;
 #[cfg(not(feature = "cu-classic-cpi"))]
 use super::transfer_checked as settlement_transfer;
+use super::*;
 
 const FIXED: usize = 13;
 const MAX_MAKERS: usize = 16;
@@ -148,12 +148,8 @@ pub(super) fn execute(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]
         if allocation.base_fill > 0 && allocation.quote_proceeds == 0 {
             return Err(ProgramError::InvalidInstructionData);
         }
-        let mut balance = load_maker_balance_for_owner(
-            program_id,
-            market_account,
-            &balances[i],
-            roster[i],
-        )?;
+        let mut balance =
+            load_maker_balance_for_owner(program_id, market_account, &balances[i], roster[i])?;
         if balance.locked_base < weights[i] {
             return Err(ProgramError::InsufficientFunds);
         }
@@ -223,7 +219,9 @@ pub(super) fn execute(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]
     let removed = hybrid_state::apply_lazy_ask_fills(&mut asks, &mut owners, &fills)
         .map_err(|_| ProgramError::InvalidAccountData)?;
     #[cfg(feature = "cu-inplace-book")]
-    let removed = book.apply(&fills).map_err(|_| ProgramError::InvalidAccountData)?;
+    let removed = book
+        .apply(&fills)
+        .map_err(|_| ProgramError::InvalidAccountData)?;
     #[cfg(feature = "cu-inplace-book")]
     {
         drop(order_data);
