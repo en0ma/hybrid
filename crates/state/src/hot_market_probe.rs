@@ -144,9 +144,9 @@ pub fn initialize(
     decimals: [u8; 2],
 ) -> Result<(), StateError> {
     if data.len() < HEADER
-        || (data.len() - HEADER) % SEAT != 0
+        || !(data.len() - HEADER).is_multiple_of(SEAT)
         || !hot_all_zero(data)
-        || keys.iter().any(|k| *k == [0; 32])
+        || keys.contains(&[0; 32])
         || keys
             .iter()
             .enumerate()
@@ -178,7 +178,7 @@ pub fn initialize_trading(
     decimals: [u8; 2],
 ) -> Result<(), StateError> {
     if data.len() < HEADER
-        || (data.len() - HEADER) % (SEAT + ORDER) != 0
+        || !(data.len() - HEADER).is_multiple_of(SEAT + ORDER)
         || data.iter().any(|b| *b != 0)
     {
         return Err(StateError::Corrupt);
@@ -202,7 +202,7 @@ pub fn initialize_two_sided(
     decimals: [u8; 2],
 ) -> Result<(), StateError> {
     if data.len() < HEADER
-        || (data.len() - HEADER) % (SEAT + 2 * ORDER) != 0
+        || !(data.len() - HEADER).is_multiple_of(SEAT + 2 * ORDER)
         || data.iter().any(|b| *b != 0)
     {
         return Err(StateError::Corrupt);
@@ -239,7 +239,7 @@ pub fn initialize_multi_order(
     decimals: [u8; 2],
 ) -> Result<(), StateError> {
     let stride = SEAT + 2 * MULTI_ORDER_SLOTS * ORDER;
-    if data.len() < HEADER || (data.len() - HEADER) % stride != 0 {
+    if data.len() < HEADER || !(data.len() - HEADER).is_multiple_of(stride) {
         return Err(StateError::Corrupt);
     }
     let count = (data.len() - HEADER) / stride;
@@ -273,6 +273,8 @@ impl<'a> HotMarket<'a> {
             self.order(row)
         }
     }
+    // Keep the explicit side, seat identity, quantity and price fields together.
+    #[allow(clippy::too_many_arguments)]
     fn place_multi_order(
         &mut self,
         bid: bool,
@@ -1497,7 +1499,9 @@ impl<'a> HotMarket<'a> {
         let offset = HEADER + i * SEAT;
         if self.data[offset..offset + SEAT].iter().any(|b| *b != 0)
             || self.data[HEADER..HEADER + self.count * SEAT]
-                .chunks_exact(SEAT)
+                .as_chunks::<SEAT>()
+                .0
+                .iter()
                 .any(|seat| seat[..32] == *owner)
         {
             return Err(StateError::InvalidOwner);
@@ -2023,7 +2027,10 @@ impl<'a> HotLazyMarket<'a> {
             return Err(StateError::Corrupt);
         }
         let pending_bytes = &self.data[prefix..prefix + count * 16];
-        for (expected, row) in pending[..count].iter().zip(pending_bytes.chunks_exact(16)) {
+        for (expected, row) in pending[..count]
+            .iter()
+            .zip(pending_bytes.as_chunks::<16>().0.iter())
+        {
             if *expected != [get_u64(row, 0), get_u64(row, 8)] {
                 return Err(StateError::Corrupt);
             }
@@ -2079,9 +2086,9 @@ impl<'a> HotLazyMarket<'a> {
         let mut price_checked = false;
         // Advance each exact row slice once; avoid multiplying the
         // index into three separate variable-offset slices per seat.
-        let rows = epoch[HOT_LAZY_EPOCH_HEADER..].chunks_exact(HOT_LAZY_ROW);
-        let seats = seats.chunks_exact(SEAT);
-        let pending = pending.chunks_exact(16);
+        let rows = epoch[HOT_LAZY_EPOCH_HEADER..].as_chunks::<HOT_LAZY_ROW>().0.iter();
+        let seats = seats.as_chunks::<SEAT>().0.iter();
+        let pending = pending.as_chunks::<16>().0.iter();
         for (i, ((row, seat), pending_row)) in rows.zip(seats).zip(pending).enumerate() {
             let spent = get_u64(row, 56);
             let mut expected_spent = 0u64;
@@ -2217,6 +2224,8 @@ impl<'a> HotLazyMarket<'a> {
     ) -> Result<WithdrawalPlan, StateError> {
         self.ordinary(|m| m.debit(asset, index, generation, owner, amount, vaults))
     }
+    // Preserve the existing research API and explicit authenticated seat fields.
+    #[allow(clippy::too_many_arguments)]
     pub fn place(
         &mut self,
         bid: bool,
@@ -2889,6 +2898,8 @@ impl<'a> HotPassiveMarket<'a> {
         }
         Ok(result)
     }
+    // Preserve the existing research API and explicit authenticated seat fields.
+    #[allow(clippy::too_many_arguments)]
     pub fn place(
         &mut self,
         bid: bool,

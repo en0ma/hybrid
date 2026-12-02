@@ -1,7 +1,7 @@
 name: M86 combined initialization and signed batch trial distribution
 on:
   push:
-    branches: [research/m86-hot-bid-funded-batch-init]
+    branches: [research/m86-hot-bid-funded-batch-init, feat/m86-manifest-performance]
   workflow_dispatch:
     inputs:
       sample:
