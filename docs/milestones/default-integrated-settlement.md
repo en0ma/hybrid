@@ -17,3 +17,7 @@ Previous merged isolated Pinocchio research ELF: eight-maker six-signer median 3
 - [ ] Compare measured default CU against pinned Manifest, retain losses and complete #87 production-relevant disposition.
 - [ ] Exact-head code/security review, independent production audit and M85 approval. No deployment or launch.
 
+
+## Mixed-route heap remediation candidate
+
+Review of c52272d8 found repeated full-ledger allocations can exceed the 32 KiB SBF bump allocator for eight-seat four-leg routes. Reuse the full transition buffer and eager prefix allocation across all legs; outer staged atomic commit and original checked row, price, balance, journal, pool and limit validation remain. Added native eight-seat/four-leg tests with all eight live ranges, both directions, byte equality to sequential transitions and failed-limit rollback. Added default-ELF funded regression exercising active plus three passive legs in both directions with eight funded LP seats and exact byte/wallet oracle, frozen outgoing CPI rollback, and no heap-frame request. Remaining smaller planner allocations and total heap high-water must still be verified by SBF evidence; no claim that every valid route shape fits until that evidence exists. No security finding resolved prematurely. Corrected prior CI formatting and inverse dependency-feature evidence query. Original bytecode/compute limits unchanged.

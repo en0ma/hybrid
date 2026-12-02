@@ -24,6 +24,9 @@ failMode();
 function failMode(){if(!["speed-fast","speed-compact"].includes(mode))throw Error("Invalid hot trade mode");}
 const compact=mode==="speed-compact";
 const SYS=SystemProgram.programId,Q=1n<<64n,ORDER=100n,FUND=1000000000n,NIL=0xffffffff;
+const fourLeg=process.env.M86_DEFAULT_FOUR_LEG==="1",seats=fourLeg?8:2;
+const indices=Array.from({length:seats},(_,i)=>i),passiveLegs=fourLeg?3:1;
+const buyMax=101n+101n*BigInt(passiveLegs),sellMax=100n+101n*BigInt(passiveLegs),mintSupply=BigInt(seats+1)*FUND;
 import {fixtureKeyFactory,FIXTURE_SCHEME} from "./m86-fixture.mjs";
 import {runFundedSignedSetup} from "./m86-funded-signed-setup.mjs";
 import {summarizeSignedFullFill} from "./m86-signed-lifecycle.mjs";
@@ -135,17 +138,17 @@ async function main(){
  const head=execFileSync("git",["-C","..","rev-parse","HEAD"],{encoding:"utf8"}).trim();
  fail(head===process.env.HYBRID_BENCHMARK_COMMIT,"Wrong source head");
  const dir=resolve(".m84-evidence");await mkdir(dir,{recursive:true,mode:0o700});
- const report={kind:"m86-integrated-mixed-feature-regression",head,mode,run:process.env.GITHUB_RUN_ID,genesis:await rpc.getGenesisHash(),
+ const report={kind:"m86-integrated-mixed-feature-regression",head,mode,...(fourLeg?{defaultFourLeg:true,seats,passiveLegs}:{}),run:process.env.GITHUB_RUN_ID,genesis:await rpc.getGenesisHash(),
  toolchain:{node:process.version,solana:execFileSync("solana",["--version"],{encoding:"utf8"}).trim(),rust:execFileSync("rustc",["--version"],{encoding:"utf8"}).trim(),surfpool:execFileSync("surfpool",["--version"],{encoding:"utf8"}).trim(),surfpoolSha256:process.env.M84_SURFPOOL_SHA256},receipts:[],rejections:[],complete:false};
  checkpoint=async()=>{const path=join(dir,"m86-hot-mixed.json");await writeFile(path+".next",json(report),{mode:0o600});await rename(path+".next",path);};
  try{
  report.build=await deploy(H,process.env.HYBRID_SBF_PATH);
- key=fixtureKeyFactory(Keypair,{selection:5,trial:0,offline:true});
- const f={makers:[key(),key()],taker:key(),payer:key(),baseMint:key().publicKey,quoteMint:key().publicKey};
+ key=fixtureKeyFactory(Keypair,{selection:fourLeg?8:5,trial:0,offline:true});
+ const f={makers:indices.map(()=>key()),taker:key(),payer:key(),baseMint:key().publicKey,quoteMint:key().publicKey};
  for(const actor of [f.payer,f.taker,...f.makers]){
   const sig=await rpc.requestAirdrop(actor.publicKey,2000000000);await waitForFinalized(rpc,sig,{receiptRequired:false});
  }
- for(const mint of [f.baseMint,f.quoteMint]){const data=classicMintBytes(f.payer.publicKey);data.writeBigUInt64LE(3n*FUND,36);await seed(mint,T,data);}
+ for(const mint of [f.baseMint,f.quoteMint]){const data=classicMintBytes(f.payer.publicKey);data.writeBigUInt64LE(mintSupply,36);await seed(mint,T,data);}
  const accounts=await externalAccounts(f),market=key(),mk=market.publicKey,baseSigner=key(),quoteSigner=key(),baseVault=baseSigner.publicKey,quoteVault=quoteSigner.publicKey;
  const [authority,bump]=PublicKey.findProgramAddressSync([Buffer.from("vault-authority"),bytes(mk)],H);
  const frozenBase=key().publicKey,frozenQuote=key().publicKey,frozenMaker=key().publicKey;
@@ -154,7 +157,7 @@ async function main(){
  const wrongBase=key().publicKey,wrongQuote=key().publicKey;
  await seed(wrongBase,T,classicTokenBytes(f.quoteMint,f.taker.publicKey,0n));
  await seed(wrongQuote,T,classicTokenBytes(f.baseMint,f.taker.publicKey,0n));
- const prefix=320+2*(72+4*48),lazyEnd=prefix+2*16+4*(64+2*80),space=lazyEnd+16+2*80,rent=await rpc.getMinimumBalanceForRentExemption(space);
+ const prefix=320+seats*(72+4*48),lazyEnd=prefix+seats*16+4*(64+seats*80),space=lazyEnd+16+seats*80,rent=await rpc.getMinimumBalanceForRentExemption(space);
  report.market=pk(mk);report.actors=[...f.makers,f.taker].map(a=>pk(a.publicKey));
  report.walletKeys=accounts.map(a=>({owner:pk(a.owner.publicKey),base:pk(a.base),quote:pk(a.quote)}));
  report.mints=[pk(f.baseMint),pk(f.quoteMint)];report.vaults=[pk(baseVault),pk(quoteVault)];
@@ -164,11 +167,11 @@ async function main(){
    ix(T,[meta(v.publicKey,true),meta(mint)],Buffer.concat([Buffer.from([18]),bytes(authority)]))],f.payer,[v]);
  }
  await send(report,"initialize",mk,H,[SystemProgram.createAccount({fromPubkey:f.payer.publicKey,newAccountPubkey:mk,lamports:rent,space,programId:H}),
-  ix(H,[meta(mk,true,true),meta(f.baseMint),meta(f.quoteMint),meta(baseVault),meta(quoteVault),meta(authority),meta(T)],Buffer.concat([Buffer.from([47,6,2]),u128(Q)]))],f.payer,[market]);
- const expected=Buffer.alloc(space);expected.write("HYBHOTP2");expected[8]=2;expected[9]=bump;expected[10]=6;expected[11]=6;expected.writeUInt16LE(2,12);
+  ix(H,[meta(mk,true,true),meta(f.baseMint),meta(f.quoteMint),meta(baseVault),meta(quoteVault),meta(authority),meta(T)],Buffer.concat([Buffer.from([47,6,seats]),u128(Q)]))],f.payer,[market]);
+ const expected=Buffer.alloc(space);expected.write("HYBHOTP2");expected[8]=2;expected[9]=bump;expected[10]=6;expected[11]=6;expected.writeUInt16LE(seats,12);
  [mk,f.baseMint,f.quoteMint,baseVault,quoteVault].forEach((k,i)=>bytes(k).copy(expected,16+i*32));bytes(authority).copy(expected,224);
  expected.writeBigUInt64LE(1n,288);expected[296]=6;expected.writeBigUInt64LE(1n,304);u128(Q).copy(expected,lazyEnd);
- const seat=i=>320+i*72,ask=(i,j=0)=>464+(2*i+j)*48,bid=(i,j=0)=>656+(2*i+j)*48;
+ const seat=i=>320+i*72,ask=(i,j=0)=>320+seats*72+(2*i+j)*48,bid=(i,j=0)=>320+seats*(72+2*48)+(2*i+j)*48;
  const set=(offset,n)=>expected.writeBigUInt64LE(BigInt(n),offset);
  const check=async(label,b,q)=>{
   const a=await rpc.getAccountInfo(mk,"finalized");
@@ -182,7 +185,7 @@ async function main(){
   if(placing){data.writeBigUInt64LE(price,27);data.writeBigUInt64LE(sqrt,43);}
   return ix(H,[meta(mk,true),meta(f.makers[i].publicKey,false,true)],data);};
  const writeOrder=(o,qty,seq,price=1,sqrt=1)=>{set(o+8,price);set(o+24,sqrt);set(o+32,qty);set(o+40,seq);set(288,seq+1);};
- const taker=accounts[2];
+ const taker=accounts[seats];
  const trade=(op,fill,limit,dest=(op===50||op===55)?taker.base:taker.quote,swapped=false)=>ix(H,[meta(mk,true),meta(f.taker.publicKey,false,true),
   meta(swapped?quoteVault:baseVault,true),meta(swapped?baseVault:quoteVault,true),meta((op===50||op===55)?dest:taker.base,true),meta((op===51||op===56)?dest:taker.quote,true),
   ...(compact?[]:[meta(f.baseMint),meta(f.quoteMint)]),meta(authority),meta(T)],Buffer.concat([Buffer.from([op]),u64(fill),u64(limit)]));
@@ -226,7 +229,7 @@ async function main(){
  await reject("range-swapped",rangeIx(53,0,0,Q/2n,2n*Q,1000n,true),f.makers[0],invalid);
  await reject("range-invalid",rangeIx(53,0,0,Q,Q,1000n),f.makers[0],invalid);
  await reject("range-unfunded",rangeIx(53,0,0,Q/2n,2n*Q,1000000n),f.makers[0],funds);
- for(const i of [0,1]){
+ for(const i of indices){
   await send(report,"place",mk,H,[rangeIx(53,i)],f.makers[i]);
   const o=rangeRow(i);u128(Q/2n).copy(expected,o);u128(2n*Q).copy(expected,o+16);u128(1000n).copy(expected,o+32);
   for(const asset of [0,1]){sub(seat(i)+40+asset*16,500n);sub(176+asset*8,500n);add(256+asset*8,500n);set(o+48+asset*8,500);}
@@ -236,18 +239,18 @@ async function main(){
  const mixed=(buy,max,min,legs,dest=buy?taker.base:taker.quote,swapped=false)=>ix(H,[meta(mk,true),meta(f.taker.publicKey,false,true),
   meta(swapped?quoteVault:baseVault,true),meta(swapped?baseVault:quoteVault,true),meta(buy?dest:taker.base,true),meta(buy?taker.quote:dest,true),
   ...(compact?[]:[meta(f.baseMint),meta(f.quoteMint)]),meta(authority),meta(T)],Buffer.concat([Buffer.from([buy?57:58,legs.length]),u64(max),u64(min),...legs.map(([kind,n])=>Buffer.concat([Buffer.from([kind]),u64(n)]))]));
- const legs=[[0,100n],[1,101n]];
+ const legs=[[0,100n],...Array.from({length:passiveLegs},()=>[1,101n])];
  await send(report,"place",mk,H,[orderIx(6,0,100n,1n,1n)],f.makers[0]);
  sub(seat(0)+40,100n);set(seat(0)+48,100);writeOrder(ask(0),100,1,1,1);await check("active ASK",baseAtoms,quoteAtoms);
- await reject("buy-bypass",mixed(true,202n,1n,[legs[1],legs[0]]),f.taker,invalid);
- await reject("buy-depth",mixed(true,202n,1n,[[0,101n],legs[1]]),f.taker,invalid);
- await reject("buy-max-input",mixed(true,201n,1n,legs),f.taker,funds);
- await reject("buy-min-output",mixed(true,202n,195n,legs),f.taker,funds);
- await reject("buy-swapped",mixed(true,202n,194n,legs,taker.base,true),f.taker,invalid);
- await reject("buy-wrong-mint",mixed(true,202n,194n,legs,wrongBase),f.taker,invalid);
- await reject("buy-frozen",mixed(true,202n,194n,legs,frozenBase),f.taker,frozenError,true);
- const e=prefix+32,r=e+64;
- let sqrt=Q;const L=2000n;
+ await reject("buy-bypass",mixed(true,buyMax,1n,[legs[1],legs[0]]),f.taker,invalid);
+ await reject("buy-depth",mixed(true,buyMax,1n,[[0,101n],legs[1]]),f.taker,invalid);
+ await reject("buy-max-input",mixed(true,buyMax-1n,1n,legs),f.taker,funds);
+ await reject("buy-min-output",mixed(true,buyMax,fourLeg?0xffffffffffffffffn:195n,legs),f.taker,funds);
+ await reject("buy-swapped",mixed(true,buyMax,fourLeg?1n:194n,legs,taker.base,true),f.taker,invalid);
+ await reject("buy-wrong-mint",mixed(true,buyMax,fourLeg?1n:194n,legs,wrongBase),f.taker,invalid);
+ await reject("buy-frozen",mixed(true,buyMax,fourLeg?1n:194n,legs,frozenBase),f.taker,frozenError,true);
+ const e=prefix+seats*16,r=e+64;
+ let sqrt=Q;const L=BigInt(seats)*1000n;
  function passiveExpected(buy){
   const gross=101n,fee=2n,net=gross-fee,old=sqrt;
   sqrt=buy?old+net*Q/L:old*L*Q/(L*Q+net*old)+1n;
@@ -255,39 +258,39 @@ async function main(){
   u128(sqrt).copy(expected,lazyEnd);
   const input=buy?1:0,output=1-input;
   add(256+input*8,gross);sub(256+output*8,out);
-  for(const i of [0,1]){
-   const o=rangeRow(i),portion=n=>i===0?n/2n:n-n/2n;
+  for(const i of indices){
+   const o=rangeRow(i),portion=n=>{let left=n;for(let j=0;j<i;j++)left-=left/BigInt(seats-j);return left/BigInt(seats-i);};
    sub(o+48+output*8,portion(out));add(o+48+input*8,portion(net));add(o+64+input*8,portion(fee));
   }
   if(buy){baseAtoms-=out;quoteAtoms+=gross;}else{baseAtoms+=gross;quoteAtoms-=out;}
   return out;
  }
- await send(report,"execute",mk,H,[mixed(true,202n,194n,legs)],f.taker);
+ await send(report,"execute",mk,H,[mixed(true,buyMax,fourLeg?1n:194n,legs)],f.taker);
  baseAtoms-=100n;quoteAtoms+=101n;sub(176,100n);set(216,1);set(seat(0)+48,0);expected.fill(0,ask(0),ask(0)+48);
  set(e,1);set(e+24,1);set(e+40,1);set(304,2);
  bytes(f.makers[0].publicKey).copy(expected,r);[1,1,100,100,100,1].forEach((v,j)=>set(r+32+j*8,v));
  set(prefix,100);set(272,100);set(200,100);
- const buyOut=passiveExpected(true);fail(buyOut===94n,"BUY quote mismatch");
+ let buyOut=0n;for(let j=0;j<passiveLegs;j++)buyOut+=passiveExpected(true);if(!fourLeg)fail(buyOut===94n,"BUY quote mismatch");
  await check("mixed BUY",baseAtoms,quoteAtoms);
  await send(report,"place",mk,H,[orderIx(8,1,100n,4n,2n)],f.makers[1]);
  sub(seat(1)+56,400n);set(seat(1)+64,400);writeOrder(bid(1),100,2,4,2);await check("active BID",baseAtoms,quoteAtoms);
- await reject("sell-bypass",mixed(false,201n,1n,[legs[1],legs[0]]),f.taker,invalid);
- await reject("sell-depth",mixed(false,201n,1n,[[0,101n],legs[1]]),f.taker,invalid);
- await reject("sell-max-input",mixed(false,200n,1n,legs),f.taker,funds);
- await reject("sell-min-output",mixed(false,201n,504n,legs),f.taker,funds);
- await reject("sell-swapped",mixed(false,201n,503n,legs,taker.quote,true),f.taker,invalid);
- await reject("sell-wrong-mint",mixed(false,201n,503n,legs,wrongQuote),f.taker,invalid);
- await reject("sell-frozen",mixed(false,201n,503n,legs,frozenQuote),f.taker,frozenError,true);
- await send(report,"execute",mk,H,[mixed(false,201n,503n,legs)],f.taker);
+ await reject("sell-bypass",mixed(false,sellMax,1n,[legs[1],legs[0]]),f.taker,invalid);
+ await reject("sell-depth",mixed(false,sellMax,1n,[[0,101n],legs[1]]),f.taker,invalid);
+ await reject("sell-max-input",mixed(false,sellMax-1n,1n,legs),f.taker,funds);
+ await reject("sell-min-output",mixed(false,sellMax,fourLeg?0xffffffffffffffffn:504n,legs),f.taker,funds);
+ await reject("sell-swapped",mixed(false,sellMax,fourLeg?1n:503n,legs,taker.quote,true),f.taker,invalid);
+ await reject("sell-wrong-mint",mixed(false,sellMax,fourLeg?1n:503n,legs,wrongQuote),f.taker,invalid);
+ await reject("sell-frozen",mixed(false,sellMax,fourLeg?1n:503n,legs,frozenQuote),f.taker,frozenError,true);
+ await send(report,"execute",mk,H,[mixed(false,sellMax,fourLeg?1n:503n,legs)],f.taker);
  baseAtoms+=100n;quoteAtoms-=400n;sub(184,400n);set(208,1);set(seat(1)+64,0);expected.fill(0,bid(1),bid(1)+48);
- const e2=e+224,r2=e2+64+80;
+ const e2=e+64+seats*80,r2=e2+64+80;
  set(e2,2);expected[e2+8]=1;set(e2+24,4);set(e2+40,2);set(304,3);
  bytes(f.makers[1].publicKey).copy(expected,r2);[1,2,100,400,99,1].forEach((v,j)=>set(r2+32+j*8,v));
  set(prefix+24,400);set(280,400);set(192,99);
- const sellOut=passiveExpected(false);fail(sellOut===103n,"SELL quote mismatch");
+ let sellOut=0n;for(let j=0;j<passiveLegs;j++)sellOut+=passiveExpected(false);if(!fourLeg)fail(sellOut===103n,"SELL quote mismatch");
  await check("mixed SELL",baseAtoms,quoteAtoms);
  await reject("redeem-wrong-owner",rangeIx(54,0,1),f.makers[1],seeds);
- for(const i of [0,1]){
+ for(const i of indices){
   await send(report,"cancel",mk,H,[rangeIx(54,i)],f.makers[i]);
   const o=rangeRow(i);
   for(const asset of [0,1]){
@@ -303,7 +306,7 @@ async function main(){
  await send(report,"payout",mk,H,[claimIx(1,0,2)],f.makers[1]);
  set(prefix+24,0);set(280,0);set(192,0);set(e2+48,2);baseAtoms-=99n;await check("BID claim",baseAtoms,quoteAtoms);
  const want=[];
- for(const i of [0,1]){
+ for(const i of indices){
   const paid=[0n,0n];
   for(const asset of [0,1]){
    const n=expected.readBigUInt64LE(seat(i)+40+asset*16);paid[asset]=n;
@@ -314,10 +317,10 @@ async function main(){
   }
   want.push({base:FUND-2000n+paid[0]+(i===1?99n:0n),quote:FUND-2000n+paid[1]+(i===0?100n:0n)});
  }
- want.push({base:FUND+buyOut-101n,quote:FUND-202n+400n+sellOut});
+ want.push({base:FUND+100n+buyOut-sellMax,quote:FUND-buyMax+400n+sellOut});
  const wallets=await walletState(accounts,f);
  fail(json(wallets)===json(want)&&baseAtoms===1n&&quoteAtoms===1n,"External wallet conservation");
- fail(wallets.reduce((n,w)=>n+w.base,baseAtoms)===3n*FUND&&wallets.reduce((n,w)=>n+w.quote,quoteAtoms)===3n*FUND,"Mint conservation");
+ fail(wallets.reduce((n,w)=>n+w.base,baseAtoms)===mintSupply&&wallets.reduce((n,w)=>n+w.quote,quoteAtoms)===mintSupply,"Mint conservation");
  report.finalWallets=wallets;report.finalVaults={base:"1",quote:"1"};report.passiveOut=[String(buyOut),String(sellOut)];report.footprint=await footprint([mk,baseVault,quoteVault]);
  report.complete=true;await checkpoint();
  console.log(json({mode,receipts:report.receipts,rejections:report.rejections,finalWallets:wallets,finalVaults:report.finalVaults}));
