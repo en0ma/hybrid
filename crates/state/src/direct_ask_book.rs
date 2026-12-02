@@ -129,7 +129,7 @@ mod tests {
         let links = PageLinks::new(0, None, None);
         orders.set_links(links);
         owners.set_links(links);
-        for i in 0..len {
+        for (i, owner) in owners.owners[..len].iter_mut().enumerate() {
             orders
                 .insert(AskEntry {
                     price_x64: hybrid_engine::Q64,
@@ -138,7 +138,7 @@ mod tests {
                     sequence: (i + 1) as u64,
                 })
                 .unwrap();
-            owners.owners[i] = [i as u8 + 1; ASK_OWNER_BYTES];
+            *owner = [i as u8 + 1; ASK_OWNER_BYTES];
         }
         owners.len = len as u16;
         let mut a = vec![0; ASK_PAGE_BYTES];

@@ -4268,7 +4268,7 @@ mod tests {
             let result = m.execute_mixed(buy, &[active, passive], 202, 1, v).unwrap();
             assert_eq!(result.epochs, vec![1]);
             assert_eq!(result.input, if buy { 202 } else { 201 });
-            assert_eq!(result.output, if buy { 194 } else { 194 });
+            assert_eq!(result.output, 194);
             let input = usize::from(buy);
             let output = 1 - input;
             v[input] += result.input;
