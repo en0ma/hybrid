@@ -2285,7 +2285,7 @@ impl<'a> HotLazyMarket<'a> {
     }
     // Private: caller has reconciled this exact, exclusively borrowed
     // journal, with no intervening changes since the mask was computed.
-fn execute_reconciled(
+    fn execute_reconciled(
         &mut self,
         bid: bool,
         fill: u64,
@@ -2293,8 +2293,8 @@ fn execute_reconciled(
         vaults: [u64; 2],
         reusable: u8,
     ) -> Result<(u64, [u64; 2], Vec<u64>), StateError> {
-        let mut scratch = self.scratch();
-        let mut next = self.data.to_vec();
+        let mut scratch = vec![0; self.prefix];
+        let mut next = vec![0; self.data.len()];
         self.execute_with_buffers(bid, fill, limit, vaults, reusable, &mut scratch, &mut next)
     }
 
@@ -2460,11 +2460,7 @@ fn execute_reconciled(
             .ok_or(StateError::Corrupt)?;
             put_u64(next, o, n);
         }
-        if [
-            Self::checked_floor(next, 0)?,
-            Self::checked_floor(next, 1)?,
-        ] != plan.floors
-        {
+        if [Self::checked_floor(next, 0)?, Self::checked_floor(next, 1)?] != plan.floors {
             return Err(StateError::Corrupt);
         }
         // All header fields apart from the validated eager state and
@@ -2810,8 +2806,8 @@ impl<'a> HotPassiveMarket<'a> {
         &self,
     ) -> Result<(crate::passive_segments::SegmentedPool, Vec<usize>), StateError> {
         use crate::passive_segments::SegmentedPool;
-        let mut positions = Vec::new();
-        let mut indices = Vec::new();
+        let mut positions = Vec::with_capacity(self.count);
+        let mut indices = Vec::with_capacity(self.count);
         let pool = self.scan_pool(|i, p| {
             positions.push(p);
             indices.push(i);
@@ -4418,8 +4414,13 @@ mod tests {
                 spent += 101;
                 received += priced.output;
             }
-            let result = market.execute_mixed(buy, &legs, spent, received, vaults).unwrap();
-            assert_eq!((result.input, result.output, result.epochs), (spent, received, ids));
+            let result = market
+                .execute_mixed(buy, &legs, spent, received, vaults)
+                .unwrap();
+            assert_eq!(
+                (result.input, result.output, result.epochs),
+                (spent, received, ids)
+            );
             assert_eq!(market.data, &serial_bytes[..]);
             assert_eq!(result.floors, projected);
             HotPassiveMarket::load(market.data, &[1; 32]).unwrap();
