@@ -84,7 +84,8 @@ jobs:
           # No research flag, profile rewrite or alternate entrypoint.
           cargo build-sbf --manifest-path program/Cargo.toml --sbf-out-dir "$RUNNER_TEMP/m84-deploy"
           test -z "$(git diff -- Cargo.toml program/Cargo.toml)"
-          cargo tree --manifest-path program/Cargo.toml -e features | grep 'hybrid-state feature "hot-ask-prefix-fast"'
+          cargo tree --manifest-path program/Cargo.toml -e features -i hybrid-state | tee "$RUNNER_TEMP/hybrid-state-features.txt"
+          grep -F 'hot-ask-prefix-fast' "$RUNNER_TEMP/hybrid-state-features.txt"
           cargo build-sbf --manifest-path "$MANIFEST_REPO/programs/manifest/Cargo.toml" --sbf-out-dir "$RUNNER_TEMP/m84-deploy"
           sha256sum "$HYBRID_SBF_PATH" "$MANIFEST_SBF_PATH" Cargo.toml Cargo.lock
           wc -c "$HYBRID_SBF_PATH"

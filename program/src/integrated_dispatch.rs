@@ -1,9 +1,7 @@
 //! Select the additive integrated ABI before the legacy aggregate guard.
 //! No raw-pointer deserialization, unsafe casts, fallback after execution,
 //! or interpretation of a legacy market as an integrated ledger.
-use solana_program::{
-    account_info::AccountInfo, program_error::ProgramError, pubkey::Pubkey,
-};
+use solana_program::{account_info::AccountInfo, program_error::ProgramError, pubkey::Pubkey};
 use std::cell::{Ref, RefMut};
 
 const MAGIC: [u8; 8] = hybrid_state::hot_market_probe::MAGIC;

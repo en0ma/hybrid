@@ -1,5 +1,9 @@
 //! Shared integrated-market processor. Isolated Pinocchio builds remain research-only.
 //! The default candidate uses the standard Solana AccountInfo/CPI backend.
+#[cfg(not(feature = "cu-pinocchio-probe"))]
+use super::integrated_dispatch::AccountAccess;
+#[cfg(not(feature = "cu-pinocchio-probe"))]
+use super::TOKEN_PROGRAM_ID as TOKEN_ID;
 #[cfg(any(feature = "cu-hot-lazy", not(feature = "cu-pinocchio-probe")))]
 use hybrid_state::hot_market_probe::HotLazyMarket;
 #[cfg(any(feature = "cu-hot-passive", not(feature = "cu-pinocchio-probe")))]
@@ -13,21 +17,17 @@ use pinocchio::{
     error::ProgramError,
     ProgramResult,
 };
+#[cfg(all(feature = "cu-pinocchio-probe", feature = "cu-hot-compact-cpi"))]
+use pinocchio_token::instructions::Transfer;
+#[cfg(feature = "cu-pinocchio-probe")]
+use pinocchio_token::instructions::TransferChecked;
+#[cfg(feature = "cu-pinocchio-probe")]
+use pinocchio_token::ID as TOKEN_ID;
 #[cfg(not(feature = "cu-pinocchio-probe"))]
 use solana_program::{
     account_info::AccountInfo as AccountView, entrypoint::ProgramResult,
     program_error::ProgramError, pubkey::Pubkey as Address,
 };
-#[cfg(not(feature = "cu-pinocchio-probe"))]
-use super::integrated_dispatch::AccountAccess;
-#[cfg(feature = "cu-pinocchio-probe")]
-use pinocchio_token::ID as TOKEN_ID;
-#[cfg(not(feature = "cu-pinocchio-probe"))]
-use super::TOKEN_PROGRAM_ID as TOKEN_ID;
-#[cfg(all(feature = "cu-pinocchio-probe", feature = "cu-hot-compact-cpi"))]
-use pinocchio_token::instructions::Transfer;
-#[cfg(feature = "cu-pinocchio-probe")]
-use pinocchio_token::instructions::TransferChecked;
 use solana_program::{pubkey::Pubkey, rent::Rent, sysvar::Sysvar};
 
 fn map_state(e: StateError) -> ProgramError {
@@ -42,7 +42,10 @@ fn map_state(e: StateError) -> ProgramError {
 // explicitly enables the eight-seat layout-6 experiment. Layout 5
 // remains capped at two in every build.
 fn passive_seat_cap() -> u8 {
-    if cfg!(any(feature = "cu-hot-passive-eight", not(feature = "cu-pinocchio-probe"))) {
+    if cfg!(any(
+        feature = "cu-hot-passive-eight",
+        not(feature = "cu-pinocchio-probe")
+    )) {
         8
     } else {
         2
@@ -54,9 +57,14 @@ fn initialize(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
     };
     // A two-seat diagnostic cap bounds scratch allocations in the SBF
     // bump allocator. Wider native layouts are not on-chain enabled.
-    let lazy = cfg!(any(feature = "cu-hot-lazy", not(feature = "cu-pinocchio-probe"))) && matches!(data, [47, 5, 1 | 2]);
-    let passive = cfg!(any(feature = "cu-hot-passive", not(feature = "cu-pinocchio-probe")))
-        && data.len() == 19
+    let lazy = cfg!(any(
+        feature = "cu-hot-lazy",
+        not(feature = "cu-pinocchio-probe")
+    )) && matches!(data, [47, 5, 1 | 2]);
+    let passive = cfg!(any(
+        feature = "cu-hot-passive",
+        not(feature = "cu-pinocchio-probe")
+    )) && data.len() == 19
         && data[..2] == [47, 6]
         && (1..=passive_seat_cap()).contains(&data[2]);
     if data != [47]
@@ -493,14 +501,7 @@ fn trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Program
                 }
                 .invoke()?;
                 #[cfg(not(feature = "cu-pinocchio-probe"))]
-                super::transfer_tokens(
-                    taker_base,
-                    base,
-                    taker,
-                    token,
-                    fill,
-                    None,
-                )?;
+                super::transfer_tokens(taker_base, base, taker, token, fill, None)?;
                 #[cfg(feature = "cu-pinocchio-probe")]
                 Transfer {
                     from: quote,
@@ -528,14 +529,7 @@ fn trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Program
                 }
                 .invoke()?;
                 #[cfg(not(feature = "cu-pinocchio-probe"))]
-                super::transfer_tokens(
-                    taker_quote,
-                    quote,
-                    taker,
-                    token,
-                    quote_in,
-                    None,
-                )?;
+                super::transfer_tokens(taker_quote, quote, taker, token, quote_in, None)?;
                 #[cfg(feature = "cu-pinocchio-probe")]
                 Transfer {
                     from: base,
@@ -545,14 +539,7 @@ fn trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Program
                 }
                 .invoke_signed(&[Signer::from(&seeds)])?;
                 #[cfg(not(feature = "cu-pinocchio-probe"))]
-                super::transfer_tokens(
-                    base,
-                    taker_base,
-                    authority,
-                    token,
-                    fill,
-                    Some(&seeds),
-                )?;
+                super::transfer_tokens(base, taker_base, authority, token, fill, Some(&seeds))?;
             }
         }
         #[cfg(all(not(feature = "cu-hot-compact-cpi"), feature = "cu-pinocchio-probe"))]
@@ -570,7 +557,11 @@ fn trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Program
 
 #[cfg(any(feature = "cu-hot-lazy", not(feature = "cu-pinocchio-probe")))]
 fn is_lazy_layout(layout: Option<&u8>) -> bool {
-    layout == Some(&5) || (cfg!(any(feature = "cu-hot-passive", not(feature = "cu-pinocchio-probe"))) && layout == Some(&6))
+    layout == Some(&5)
+        || (cfg!(any(
+            feature = "cu-hot-passive",
+            not(feature = "cu-pinocchio-probe")
+        )) && layout == Some(&6))
 }
 
 #[cfg(all(feature = "cu-hot-lazy", not(feature = "cu-hot-passive")))]
@@ -837,7 +828,10 @@ fn passive_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) ->
             [m, t, b, q, tb, tq, a, p] => (m, t, b, q, tb, tq, None, a, p),
             _ => return Err(ProgramError::NotEnoughAccountKeys),
         };
-    let mixed = cfg!(any(feature = "cu-hot-mixed", not(feature = "cu-pinocchio-probe"))) && matches!(data.first(), Some(57 | 58));
+    let mixed = cfg!(any(
+        feature = "cu-hot-mixed",
+        not(feature = "cu-pinocchio-probe")
+    )) && matches!(data.first(), Some(57 | 58));
     if mixed {
         if data.len() < 18
             || !(2..=4).contains(&data[1])
@@ -1051,14 +1045,7 @@ fn passive_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) ->
                 }
                 .invoke()?;
                 #[cfg(not(feature = "cu-pinocchio-probe"))]
-                super::transfer_tokens(
-                    taker_base,
-                    base,
-                    taker,
-                    token,
-                    fill,
-                    None,
-                )?;
+                super::transfer_tokens(taker_base, base, taker, token, fill, None)?;
                 #[cfg(feature = "cu-pinocchio-probe")]
                 Transfer {
                     from: quote,
@@ -1086,14 +1073,7 @@ fn passive_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) ->
                 }
                 .invoke()?;
                 #[cfg(not(feature = "cu-pinocchio-probe"))]
-                super::transfer_tokens(
-                    taker_quote,
-                    quote,
-                    taker,
-                    token,
-                    quote_in,
-                    None,
-                )?;
+                super::transfer_tokens(taker_quote, quote, taker, token, quote_in, None)?;
                 #[cfg(feature = "cu-pinocchio-probe")]
                 Transfer {
                     from: base,
@@ -1103,14 +1083,7 @@ fn passive_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) ->
                 }
                 .invoke_signed(&[Signer::from(&seeds)])?;
                 #[cfg(not(feature = "cu-pinocchio-probe"))]
-                super::transfer_tokens(
-                    base,
-                    taker_base,
-                    authority,
-                    token,
-                    fill,
-                    Some(&seeds),
-                )?;
+                super::transfer_tokens(base, taker_base, authority, token, fill, Some(&seeds))?;
             }
         }
         #[cfg(all(not(feature = "cu-hot-compact-cpi"), feature = "cu-pinocchio-probe"))]
@@ -1302,14 +1275,7 @@ fn lazy_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
                 }
                 .invoke()?;
                 #[cfg(not(feature = "cu-pinocchio-probe"))]
-                super::transfer_tokens(
-                    taker_base,
-                    base,
-                    taker,
-                    token,
-                    fill,
-                    None,
-                )?;
+                super::transfer_tokens(taker_base, base, taker, token, fill, None)?;
                 #[cfg(feature = "cu-pinocchio-probe")]
                 Transfer {
                     from: quote,
@@ -1337,14 +1303,7 @@ fn lazy_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
                 }
                 .invoke()?;
                 #[cfg(not(feature = "cu-pinocchio-probe"))]
-                super::transfer_tokens(
-                    taker_quote,
-                    quote,
-                    taker,
-                    token,
-                    quote_in,
-                    None,
-                )?;
+                super::transfer_tokens(taker_quote, quote, taker, token, quote_in, None)?;
                 #[cfg(feature = "cu-pinocchio-probe")]
                 Transfer {
                     from: base,
@@ -1354,14 +1313,7 @@ fn lazy_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
                 }
                 .invoke_signed(&[Signer::from(&seeds)])?;
                 #[cfg(not(feature = "cu-pinocchio-probe"))]
-                super::transfer_tokens(
-                    base,
-                    taker_base,
-                    authority,
-                    token,
-                    fill,
-                    Some(&seeds),
-                )?;
+                super::transfer_tokens(base, taker_base, authority, token, fill, Some(&seeds))?;
             }
         }
         #[cfg(all(not(feature = "cu-hot-compact-cpi"), feature = "cu-pinocchio-probe"))]
