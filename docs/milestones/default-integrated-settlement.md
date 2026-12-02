@@ -1,0 +1,19 @@
+# Default integrated settlement candidate
+
+Based on merged M86 `58da984f7fc3795b3ae3c0684c4e032bbc9173c4`. The operator requested that the optimized architecture become the default. This PR makes layout 6 available in the ordinary, no-research-flag program build; it is **not** approval to deploy or upgrade a public program.
+
+## Design
+
+- Retain the standard Solana entrypoint and every existing legacy opcode/ABI for legacy markets. Dispatch new signed 19-byte opcode-47 layout-6 initialization (legacy is 3 bytes), and subsequent calls for program-owned `HYBHOTP2` layout-6 accounts, before legacy aggregate coverage dispatch. Reject malformed/other integrated layouts; never fall back after integrated execution. Full existing integrated loaders continue checking canonical market, ownership, bounds, journal and passive pool. No raw-pointer adapter or account migration.
+- Compile the same integrated state machine in the default build using safe AccountInfo borrow guards and the existing checked classic SPL CPI helpers; preserve the isolated Pinocchio implementation for historical research. Layout 6 supports eight seats and six signed claims per batch. Individual claims, passive and mixed instructions remain available. No unsigned payouts. The SDK root exports `initMarket` (layout 6 default), account size, signed seat/order/deposit/withdraw/trade/claim builders and payout grouping; explicit legacy builders unchanged.
+- New markets require allocated/rent-exempt integrated state and empty authenticated classic SPL vaults before signed initialization. Existing legacy markets keep their existing state and instructions. No automatic in-place migration or claim redirection. Client workflows using legacy-specific builders need an explicit migration/integration plan, and passive/mixed SDK routing and broader client integration must be completed and tested before release.
+
+## Verification
+
+Previous merged isolated Pinocchio research ELF: eight-maker six-signer median 36,939 CU vs pinned Manifest 41,264.5; lifecycle 110,960 vs 141,097. These are **not** measurements of this combined default ELF. The new paired workflow builds unmodified release profile with no research flags, runs the same signed 1/8-maker two-trial serial/batch3/batch6 fixtures and exact receipt/rollback auditor; existing PR CI exercises the legacy path. Preserve the 458,752-byte budget and all CU/security limits; failure is a blocker, not grounds for increasing limits. Historical research-only build commands must explicitly use --no-default-features to preserve isolated configuration. No local Rust build executed here.
+
+- [ ] Default ELF, native tests, Clippy, SBF legacy lifecycle, CU/ELF budgets, SDK ABI tests, and default signed batch distribution green on exact head.
+- [ ] Signed mixed ASK/BID, passive range, multi-epoch and late rollback on the default binary, coexistence/hostile cross-layout and migration/recovery evidence.
+- [ ] Compare measured default CU against pinned Manifest, retain losses and complete #87 production-relevant disposition.
+- [ ] Exact-head code/security review, independent production audit and M85 approval. No deployment or launch.
+

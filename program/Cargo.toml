@@ -8,7 +8,9 @@ license.workspace = true
 crate-type = ["cdylib", "lib"]
 
 [features]
-default = []
+default = ["optimized-integrated"]
+# Default entrypoint retains legacy dispatch and adds the integrated layout-6 ABI.
+optimized-integrated = ["hybrid-state/hot-ask-prefix-fast"]
 no-entrypoint = []
 test-sbf = []
 cu-profile = []
@@ -29,7 +31,8 @@ cu-hot-passive = ["cu-hot-lazy"]
 cu-hot-mixed = ["cu-hot-passive"]
 # Explicit wider-capacity research probe; default cap remains two.
 cu-hot-passive-eight = ["cu-hot-mixed"]
-# Isolated signed batch experiment. Never deploy; no default routing.
+# Isolated Pinocchio comparison ELF. Default integration uses the same state machine
+# through the standard Solana account/CPI interface, not this isolated entrypoint.
 cu-hot-batch-claim = ["cu-hot-passive-eight", "cu-hot-compact-cpi"]
 
 [dependencies]

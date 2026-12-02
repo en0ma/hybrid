@@ -279,3 +279,10 @@ export function preflightMultilevelBid(programId, {market, pages}, {
     ]),
   };
 }
+
+// New markets default to the integrated architecture. Explicit legacy
+// initActiveMarket remains unchanged for existing account layouts.
+export { initIntegratedMarket as initMarket, integratedMarketBytes,
+  claimIntegratedSeat, placeIntegratedOrder, cancelIntegratedOrder,
+  transferIntegratedCollateral, executeIntegratedTrade, claimIntegratedEpoch,
+  claimIntegratedBatch, planIntegratedPayouts } from "./integrated-market.mjs";

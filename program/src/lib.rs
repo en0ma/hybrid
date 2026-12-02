@@ -27,8 +27,19 @@ use research_hot_market::execute as process_pinocchio_probe;
     not(feature = "cu-hot-market-probe")
 ))]
 use research_pinocchio_withdraw::execute as process_pinocchio_probe;
-#[cfg(feature = "cu-hot-market-probe")]
+#[cfg(any(
+    feature = "cu-hot-market-probe",
+    all(
+        feature = "optimized-integrated",
+        not(feature = "cu-pinocchio-probe")
+    )
+))]
 mod research_hot_market;
+#[cfg(all(
+    feature = "optimized-integrated",
+    not(feature = "cu-pinocchio-probe")
+))]
+mod integrated_dispatch;
 #[cfg(all(not(feature = "no-entrypoint"), feature = "cu-pinocchio-probe"))]
 pinocchio::program_entrypoint!(process_pinocchio_probe, 32);
 #[cfg(all(not(feature = "no-entrypoint"), feature = "cu-pinocchio-probe"))]
@@ -104,6 +115,16 @@ pub fn process_instruction(
     accounts: &[AccountInfo],
     data: &[u8],
 ) -> ProgramResult {
+    #[cfg(all(
+        feature = "optimized-integrated",
+        not(feature = "cu-pinocchio-probe")
+    ))]
+    if integrated_dispatch::is_integrated(program_id, accounts, data)? {
+        if data.first() == Some(&47) && (data.len() != 19 || data[1] != 6) {
+            return Err(ProgramError::InvalidInstructionData);
+        }
+        return research_hot_market::execute(program_id, accounts, data);
+    }
     if matches!(
         data.first(),
         Some(13..=18 | 20 | 21 | 23..=26 | 33..=37 | 40..=42 | 44 | 45 | 48)
