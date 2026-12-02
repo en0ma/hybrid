@@ -2086,7 +2086,10 @@ impl<'a> HotLazyMarket<'a> {
         let mut price_checked = false;
         // Advance each exact row slice once; avoid multiplying the
         // index into three separate variable-offset slices per seat.
-        let rows = epoch[HOT_LAZY_EPOCH_HEADER..].as_chunks::<HOT_LAZY_ROW>().0.iter();
+        let rows = epoch[HOT_LAZY_EPOCH_HEADER..]
+            .as_chunks::<HOT_LAZY_ROW>()
+            .0
+            .iter();
         let seats = seats.as_chunks::<SEAT>().0.iter();
         let pending = pending.as_chunks::<16>().0.iter();
         for (i, ((row, seat), pending_row)) in rows.zip(seats).zip(pending).enumerate() {
