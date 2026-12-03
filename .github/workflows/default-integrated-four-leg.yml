@@ -65,7 +65,7 @@ jobs:
           test -z "$(git diff -- Cargo.toml program/Cargo.toml)"
           sha256sum "$HYBRID_SBF_PATH" Cargo.toml Cargo.lock
           wc -c "$HYBRID_SBF_PATH"
-          test "$(wc -c < "$HYBRID_SBF_PATH")" -le 458752
+          SBF_OUT_DIR="$(dirname "$HYBRID_SBF_PATH")" bash ci/bytecode-check.sh
       - name: Test integrated codec and liability invariants
         run: cargo test -p hybrid-state --features hot-ask-prefix-fast hot_market_probe
       - name: Install fixture runtime
