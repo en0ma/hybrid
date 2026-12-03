@@ -3356,8 +3356,13 @@ impl<'a> HotPassiveMarket<'a> {
                         if gross == 0 || eligible != 0 {
                             return Err(StateError::InvalidAsk);
                         }
-                        let (priced, f) =
-                            m.passive_segment_with_buffer(buy, gross, 1, projected, &mut transition)?;
+                        let (priced, f) = m.passive_segment_with_buffer(
+                            buy,
+                            gross,
+                            1,
+                            projected,
+                            &mut transition,
+                        )?;
                         let end = hybrid_engine::spot_price_x64(m.sqrt_price())
                             .map_err(|_| StateError::InvalidAsk)?;
                         if best.is_some_and(|p| if buy { end > p } else { end < p }) {
