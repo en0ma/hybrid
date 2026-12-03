@@ -19,8 +19,42 @@ solana_program::entrypoint!(process_instruction);
 
 // Research-only ELF: never used for full lifecycle or production.
 // Default binary and all existing features keep their original dispatch.
-#[cfg(all(not(feature = "no-entrypoint"), feature = "cu-hot-market-probe"))]
+#[cfg(all(
+    not(feature = "no-entrypoint"),
+    feature = "cu-hot-market-probe",
+    not(feature = "integrated-pinocchio-candidate")
+))]
 use research_hot_market::execute as process_pinocchio_probe;
+
+#[cfg(all(not(feature = "no-entrypoint"), feature = "integrated-pinocchio-candidate"))]
+fn process_integrated_pinocchio_candidate(
+    program_id: &pinocchio::address::Address,
+    accounts: &[pinocchio::account::AccountView],
+    data: &[u8],
+) -> pinocchio::ProgramResult {
+    use pinocchio::error::ProgramError;
+    if !matches!(data.first(), Some(6..=9 | 12..=14 | 47 | 50..=59)) {
+        return Err(ProgramError::InvalidInstructionData);
+    }
+    if data.first() == Some(&47) {
+        if data.len() != 19 || data[1] != 6 {
+            return Err(ProgramError::InvalidInstructionData);
+        }
+    } else {
+        let market = accounts.first().ok_or(ProgramError::NotEnoughAccountKeys)?;
+        if !market.owned_by(program_id) {
+            return Err(ProgramError::IncorrectProgramId);
+        }
+        let bytes = market.try_borrow()?;
+        if bytes.len() < hybrid_state::hot_market_probe::HEADER
+            || !bytes.starts_with(&hybrid_state::hot_market_probe::MAGIC)
+            || bytes[296] != 6
+        {
+            return Err(ProgramError::InvalidAccountData);
+        }
+    }
+    research_hot_market::execute(program_id, accounts, data)
+}
 #[cfg(all(
     not(feature = "no-entrypoint"),
     feature = "cu-pinocchio-probe",
@@ -34,8 +68,14 @@ mod integrated_dispatch;
     all(feature = "optimized-integrated", not(feature = "cu-pinocchio-probe"))
 ))]
 mod research_hot_market;
-#[cfg(all(not(feature = "no-entrypoint"), feature = "cu-pinocchio-probe"))]
+#[cfg(all(
+    not(feature = "no-entrypoint"),
+    feature = "cu-pinocchio-probe",
+    not(feature = "integrated-pinocchio-candidate")
+))]
 pinocchio::program_entrypoint!(process_pinocchio_probe, 32);
+#[cfg(all(not(feature = "no-entrypoint"), feature = "integrated-pinocchio-candidate"))]
+pinocchio::program_entrypoint!(process_integrated_pinocchio_candidate, 32);
 #[cfg(all(not(feature = "no-entrypoint"), feature = "cu-pinocchio-probe"))]
 pinocchio::default_allocator!();
 #[cfg(feature = "cu-pinocchio-probe")]
