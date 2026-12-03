@@ -1347,7 +1347,7 @@ fn collateral_distinct(keys: [&[u8; 32]; 7], mint: Option<&[u8; 32]>) -> bool {
         && keys[4] != keys[5]
         && keys[4] != keys[6]
         && keys[5] != keys[6]
-        && mint.map_or(true, |m| {
+        && mint.is_none_or(|m| {
             m != keys[0]
                 && m != keys[1]
                 && m != keys[2]
@@ -1744,7 +1744,7 @@ pub(super) fn execute(
     match data.first() {
         Some(47) => return initialize(program_id, accounts, data),
         Some(12) => return claim(program_id, accounts, data),
-        Some(6 | 7 | 8 | 9) => return order(program_id, accounts, data),
+        Some(6..=9) => return order(program_id, accounts, data),
         Some(48 | 49) => return trade(program_id, accounts, data),
         #[cfg(any(feature = "cu-hot-lazy", not(feature = "cu-pinocchio-probe")))]
         Some(50 | 51) => return lazy_trade(program_id, accounts, data),
