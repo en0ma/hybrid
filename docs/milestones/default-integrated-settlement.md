@@ -38,3 +38,15 @@ Head `0725dd9d4f43b0a8f860568c9a052c0cf32f7135`: nine workflows green; PR Gate t
 | 8 | batch6 | 97524 | 41264.5 | 316396 | 141097 |
 
 All six settlement medians miss competitive targets. Eight-maker batch6 is 136.3% above Manifest, versus the prior isolated research 36,939 CU. Keep draft; do not promote on evidence-only green. Next isolate standard entrypoint/account adaptation, checked SPL CPI construction and state transition costs with matched signed receipts and per-opcode profiling; these are hypotheses, not measured attribution. Preserve legacy ABI, validation, atomicity and custody. No production authorization.
+
+## Operator-directed architecture pivot (2026-12-03)
+
+The operator approved making the winning Pinocchio execution architecture the default foundation, superseding the earlier standard AccountInfo entrypoint design. Preserve the isolated M86 implementation as a control; do not simply enable research flags in the default build because their entrypoint omits legacy instructions. The standard adapter remains a comparison/control until replacement is validated, not the intended release architecture.
+
+Implementation sequence:
+1. Establish a distinct production integrated Pinocchio backend configuration, preserving the exact winning account and CPI path, layout-6 ABI and heap remediation. Keep research-only variants isolated.
+2. Design a single dispatch boundary that selects layout-6 only after program ownership and header validation (or exact new initializer ABI), rejects malformed integrated requests and never retries a failed integrated instruction through legacy. Preserve runtime duplicate-account alias semantics, signer/writable privileges and borrow safety. Do not introduce unchecked account conversions to bridge the legacy processor. Port legacy handlers or use a separately reviewed safe compatibility boundary; demonstrate all existing opcodes and aggregate guards.
+3. Compare matched signed receipts against the isolated control and pinned Manifest, including per-opcode CU, full lifecycle, both directions, passive/mixed routes and late CPI rollback. Default eight-maker batch6 target <= 37,138.05 median CU (10% below 41,264.5), p95 no worse than Manifest. Preserve all original competitive criteria and issue #87 scope; two trials are screening only.
+4. Run exact-head native, SBF, SDK, legacy and hostile cross-layout tests; independently review entrypoint, account aliasing, CPI and heap bounds. Keep PR draft until competitive and correctness evidence is reviewed. No deployment or M85 waiver.
+
+This is an architecture decision, not an implemented entrypoint replacement. The prior standard adapter evidence remains historical.
