@@ -21,3 +21,20 @@ Previous merged isolated Pinocchio research ELF: eight-maker six-signer median 3
 ## Mixed-route heap remediation candidate
 
 Review of c52272d8 found repeated full-ledger allocations can exceed the 32 KiB SBF bump allocator for eight-seat four-leg routes. Reuse the full transition buffer and eager prefix allocation across all legs; outer staged atomic commit and original checked row, price, balance, journal, pool and limit validation remain. Added native eight-seat/four-leg tests with all eight live ranges, both directions, byte equality to sequential transitions and failed-limit rollback. Added default-ELF funded regression exercising active plus three passive legs in both directions with eight funded LP seats and exact byte/wallet oracle, frozen outgoing CPI rollback, and no heap-frame request. Remaining smaller planner allocations and total heap high-water must still be verified by SBF evidence; no claim that every valid route shape fits until that evidence exists. No security finding resolved prematurely. Corrected prior CI formatting and inverse dependency-feature evidence query. Original bytecode/compute limits were unchanged by the heap remediation; the subsequent operator-authorized ELF budget revision is recorded above.
+
+## Exact-head default runtime evidence (2026-12-03)
+
+Head `0725dd9d4f43b0a8f860568c9a052c0cf32f7135`: nine workflows green; PR Gate technical jobs green, draft gate failed. Default ELF 659,728 bytes within 786,432-byte budget. [Four-leg funded regression](https://github.com/en0ma/hybrid/actions/runs/47201899752) passed both directions with eight seats, three passive legs, two aggregate CPIs and two late rejection receipts. This demonstrates the reported route, not every possible heap high-water bound. Review remains open pending independent confirmation.
+
+[Paired distribution](https://github.com/en0ma/hybrid/actions/runs/47201899936) passed evidence validation, not competitive acceptance. Two trials per row:
+
+| Makers | Variant | Hybrid settlement median CU | Manifest median CU | Hybrid lifecycle median CU | Manifest lifecycle median CU |
+|---|---|---:|---:|---:|---:|
+| 1 | serial | 29975 | 11850 | 62841 | 43866 |
+| 1 | batch3 | 30847 | 11850 | 63713 | 43866 |
+| 1 | batch6 | 30847 | 11850 | 63713 | 43866 |
+| 8 | serial | 134060 | 41264.5 | 352932 | 138097 |
+| 8 | batch3 | 103954 | 41264.5 | 322826 | 141097 |
+| 8 | batch6 | 97524 | 41264.5 | 316396 | 141097 |
+
+All six settlement medians miss competitive targets. Eight-maker batch6 is 136.3% above Manifest, versus the prior isolated research 36,939 CU. Keep draft; do not promote on evidence-only green. Next isolate standard entrypoint/account adaptation, checked SPL CPI construction and state transition costs with matched signed receipts and per-opcode profiling; these are hypotheses, not measured attribution. Preserve legacy ABI, validation, atomicity and custody. No production authorization.
