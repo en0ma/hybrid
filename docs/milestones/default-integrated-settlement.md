@@ -50,3 +50,7 @@ Implementation sequence:
 4. Run exact-head native, SBF, SDK, legacy and hostile cross-layout tests; independently review entrypoint, account aliasing, CPI and heap bounds. Keep PR draft until competitive and correctness evidence is reviewed. No deployment or M85 waiver.
 
 This is an architecture decision, not an implemented entrypoint replacement. The prior standard adapter evidence remains historical.
+
+## Native candidate speed-profile recovery (2026-12-04)
+
+Exact head 6227c9a5667303c0bca8716de83a53a676bb4261: paired audit 47341834164 and funded four-leg 47341834186 passed. Two-trial eight-maker batch6 median 36,809 CU vs Manifest 41,264.5 (10.80% lower); lifecycle 111,867 vs 141,097 (20.71% lower). Other settlement medians: one-maker serial 11,263, batch3/6 11,752 vs 11,850; eight-maker serial 46,910 and batch3 39,033 vs 41,264.5. Candidate still lacks legacy dispatch. The release speed profile is now committed rather than rewritten by candidate CI; this affects the standard default too and requires fresh exact-head size, correctness and CU evidence. No default entrypoint switch, merge or deployment authorization.

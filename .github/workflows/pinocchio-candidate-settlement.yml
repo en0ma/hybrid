@@ -82,12 +82,9 @@ jobs:
           git -C "$MANIFEST_REPO" checkout --detach d04b7aa90b098ba64ebcdf398e9a24d89a9114d8
           test "$(git -C "$MANIFEST_REPO" rev-parse HEAD)" = d04b7aa90b098ba64ebcdf398e9a24d89a9114d8
           # Explicit non-release candidate; never evidence for the default ELF.
-          # The historical workflow used a manifest rewrite; reproduce it exactly
-          # in this explicitly non-release lane and retain the diff and hash.
-          sed -i 's/opt-level = "z"/opt-level = 3/g' Cargo.toml
-          git diff -- Cargo.toml
+          # Use the committed execution-speed profile; no manifest rewrite.
           cargo build-sbf --manifest-path program/Cargo.toml --sbf-out-dir "$RUNNER_TEMP/m84-deploy" --no-default-features --features integrated-pinocchio-candidate
-          test -z "$(git diff -- program/Cargo.toml)"
+          test -z "$(git diff -- Cargo.toml program/Cargo.toml)"
           cargo tree --manifest-path program/Cargo.toml --no-default-features --features integrated-pinocchio-candidate -e features -i hybrid-state | tee "$RUNNER_TEMP/hybrid-state-features.txt"
           grep -F 'hot-ask-prefix-fast' "$RUNNER_TEMP/hybrid-state-features.txt"
           cargo build-sbf --manifest-path "$MANIFEST_REPO/programs/manifest/Cargo.toml" --sbf-out-dir "$RUNNER_TEMP/m84-deploy"

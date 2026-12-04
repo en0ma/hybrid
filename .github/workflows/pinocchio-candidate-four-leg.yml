@@ -61,12 +61,9 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$HYBRID_BENCHMARK_COMMIT"
           mkdir -p "$RUNNER_TEMP/m84-deploy"
-          # The historical workflow used a manifest rewrite; reproduce it exactly
-          # in this explicitly non-release lane and retain the diff and hash.
-          sed -i 's/opt-level = "z"/opt-level = 3/g' Cargo.toml
-          git diff -- Cargo.toml
+          # Use the committed execution-speed profile; no manifest rewrite.
           cargo build-sbf --manifest-path program/Cargo.toml --sbf-out-dir "$RUNNER_TEMP/m84-deploy" --no-default-features --features integrated-pinocchio-candidate
-          test -z "$(git diff -- program/Cargo.toml)"
+          test -z "$(git diff -- Cargo.toml program/Cargo.toml)"
           sha256sum "$HYBRID_SBF_PATH" Cargo.toml Cargo.lock
           wc -c "$HYBRID_SBF_PATH"
           SBF_OUT_DIR="$(dirname "$HYBRID_SBF_PATH")" bash ci/bytecode-check.sh
