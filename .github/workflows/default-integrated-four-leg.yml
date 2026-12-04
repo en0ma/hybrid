@@ -70,7 +70,7 @@ jobs:
         run: cargo test -p hybrid-state --features hot-ask-prefix-fast hot_market_probe
       - name: Install fixture runtime
         working-directory: devnet-demo
-        run: npm install --no-save --no-audit --no-fund
+        run: npm install --omit=dev --no-save --no-audit --no-fund
       - name: Start disposable offline Surfpool
         working-directory: devnet-demo
         run: |
