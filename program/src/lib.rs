@@ -38,7 +38,7 @@ fn process_integrated_pinocchio_candidate(
     use pinocchio::error::ProgramError;
     // Preserve integrated-market rejection before dispatching legacy
     // diagnostics and read-only quote/plan instructions.
-    if matches!(data.first(), Some(0..=4 | 10)) {
+    if matches!(data.first(), Some(0..=5 | 10)) {
         if let Some(market) = accounts.first() {
             if market.owned_by(program_id) && market.data_len() >= integrated_abi::MAGIC.len() {
                 let bytes = market.try_borrow()?;
@@ -49,8 +49,8 @@ fn process_integrated_pinocchio_candidate(
                 }
             }
         }
-        if matches!(data.first(), Some(4 | 10)) {
-            return legacy_native_readonly::execute(accounts, data);
+        if matches!(data.first(), Some(4 | 5 | 10)) {
+            return legacy_native_readonly::execute(program_id, accounts, data);
         }
         return legacy_diagnostics::execute(data).map_err(|_| ProgramError::InvalidInstructionData);
     }
