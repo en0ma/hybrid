@@ -35,14 +35,12 @@ pub(super) fn execute(data: &[u8]) -> Result<(), ()> {
             let ask_2_sqrt = hybrid_engine::Q64 + step * 2;
             let asks = [
                 hybrid_engine::LimitAsk {
-                    price_x64: hybrid_engine::spot_price_x64(ask_1_sqrt)
-                        .map_err(|_| ())?,
+                    price_x64: hybrid_engine::spot_price_x64(ask_1_sqrt).map_err(|_| ())?,
                     sqrt_price_x64: ask_1_sqrt,
                     base_qty: 1_000,
                 },
                 hybrid_engine::LimitAsk {
-                    price_x64: hybrid_engine::spot_price_x64(ask_2_sqrt)
-                        .map_err(|_| ())?,
+                    price_x64: hybrid_engine::spot_price_x64(ask_2_sqrt).map_err(|_| ())?,
                     sqrt_price_x64: ask_2_sqrt,
                     base_qty: 2_000,
                 },

@@ -11,6 +11,7 @@ pub(super) fn execute(
         Some(4) => process_state_backed_match(accounts),
         Some(5) => process_multipage_state_backed_match(program_id, accounts, data),
         Some(10) => process_state_backed_plan(accounts),
+        Some(22) => process_validate_linked_book(program_id, accounts, data),
         _ => Err(ProgramError::InvalidInstructionData),
     }
 }
@@ -253,4 +254,127 @@ fn process_multipage_state_backed_match(
     )
     .map(|_| ())
     .map_err(|_| ProgramError::InvalidInstructionData)
+}
+
+fn process_validate_linked_book(
+    program_id: &Address,
+    accounts: &[AccountView],
+    data: &[u8],
+) -> ProgramResult {
+    if data.len() != 3 || (data[1] != 0 && data[1] != 1) {
+        return Err(ProgramError::InvalidInstructionData);
+    }
+    let count = usize::from(data[2]);
+    if count == 0 || count > 8 || accounts.len() != 1 + 2 * count {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    }
+    if accounts.iter().any(|account| !account.owned_by(program_id)) {
+        return Err(ProgramError::IncorrectProgramId);
+    }
+    let market = hybrid_state::MarketHeader::decode_from(&accounts[0].try_borrow()?)
+        .map_err(|_| ProgramError::InvalidAccountData)?;
+    if !market.collateralized_active() {
+        return Err(ProgramError::InvalidAccountData);
+    }
+    let program_key = Pubkey::new_from_array(*program_id.as_array());
+    let mut total = 0usize;
+    if data[1] == 0 {
+        let mut pages = Vec::with_capacity(count);
+        for index in 0..count {
+            let page_account = &accounts[1 + 2 * index];
+            let sidecar_account = &accounts[2 + 2 * index];
+            let index_bytes = (index as u32).to_le_bytes();
+            let (expected, _) = Pubkey::find_program_address(
+                &[b"ask-page", accounts[0].address().as_array(), &index_bytes],
+                &program_key,
+            );
+            if page_account.address().as_array() != &expected.to_bytes()
+                || page_account.address() == sidecar_account.address() {
+                return Err(ProgramError::InvalidSeeds);
+            }
+            if index == 0 && market.reserved2 != *sidecar_account.address().as_array() {
+                return Err(ProgramError::InvalidSeeds);
+            }
+            let page = load_active_ask_page(page_account)?;
+            let owners = load_owner_page_box(sidecar_account)?;
+            owners
+                .validate_parallel(&page)
+                .map_err(|_| ProgramError::InvalidAccountData)?;
+            total = total
+                .checked_add(page.len())
+                .ok_or(ProgramError::InvalidAccountData)?;
+            pages.push(*page);
+        }
+        hybrid_state::validate_ask_chain(&pages).map_err(|_| ProgramError::InvalidAccountData)?;
+        if total != market.ask_count as usize {
+            return Err(ProgramError::InvalidAccountData);
+        }
+    } else {
+        let mut pages = Vec::with_capacity(count);
+        for index in 0..count {
+            let page_account = &accounts[1 + 2 * index];
+            let sidecar_account = &accounts[2 + 2 * index];
+            let index_bytes = (index as u32).to_le_bytes();
+            let (expected, _) = Pubkey::find_program_address(
+                &[b"bid-page", accounts[0].address().as_array(), &index_bytes],
+                &program_key,
+            );
+            if page_account.address().as_array() != &expected.to_bytes()
+                || page_account.address() == sidecar_account.address() {
+                return Err(ProgramError::InvalidSeeds);
+            }
+            if index == 0 && market.bid_owner_tag() != owner_tag(sidecar_account.address()) {
+                return Err(ProgramError::InvalidSeeds);
+            }
+            let page = load_active_bid_page(page_account)?;
+            let owners = load_owner_page_box(sidecar_account)?;
+            if owners.len() != page.len()
+                || owners.links() != page.links()
+                || owners.as_slice().contains(&[0; 32])
+            {
+                return Err(ProgramError::InvalidAccountData);
+            }
+            total = total
+                .checked_add(page.len())
+                .ok_or(ProgramError::InvalidAccountData)?;
+            pages.push(*page);
+        }
+        hybrid_state::validate_bid_chain(&pages).map_err(|_| ProgramError::InvalidAccountData)?;
+        if total != market.bid_count() as usize {
+            return Err(ProgramError::InvalidAccountData);
+        }
+    }
+    Ok(())
+}
+
+fn load_active_ask_page(account: &AccountView) -> Result<Box<hybrid_state::AskPage>, ProgramError> {
+    let data = account.try_borrow()?;
+    let mut page = Box::new(hybrid_state::AskPage::default());
+    hybrid_state::AskPage::decode_into(&data, &mut page)
+        .map_err(|_| ProgramError::InvalidAccountData)?;
+    Ok(page)
+}
+
+fn load_active_bid_page(account: &AccountView) -> Result<Box<hybrid_state::BidPage>, ProgramError> {
+    let data = account.try_borrow()?;
+    let mut page = Box::new(hybrid_state::BidPage::default());
+    hybrid_state::BidPage::decode_into(&data, &mut page)
+        .map_err(|_| ProgramError::InvalidAccountData)?;
+    Ok(page)
+}
+
+fn load_owner_page_box(
+    account: &AccountView,
+) -> Result<Box<hybrid_state::AskOwnerPage>, ProgramError> {
+    let data = account.try_borrow()?;
+    let mut page = Box::new(hybrid_state::AskOwnerPage::default());
+    hybrid_state::AskOwnerPage::decode_into(&data, &mut page)
+        .map_err(|_| ProgramError::InvalidAccountData)?;
+    Ok(page)
+}
+
+fn owner_tag(key: &Address) -> [u8; 16] {
+    let mut tag = [0u8; 16];
+    tag.copy_from_slice(&key.as_array()[..16]);
+    tag
 }
