@@ -17,6 +17,7 @@ jobs:
       M86_HOT_TRADE_MODE: ${{ matrix.mode }}
       M86_FIXTURE_TRIAL: "0"
       M86_DEFAULT_FOUR_LEG: "1"
+      M86_NATIVE_LEGACY_SMOKE: "1"
       M84_OFFLINE_FIXTURE: "1"
       SOLANA_RPC_URL: http://127.0.0.1:8899
       HYBRID_BENCHMARK_COMMIT: ${{ github.sha }}
@@ -90,7 +91,7 @@ jobs:
       - name: Require finalized four-leg evidence
         working-directory: devnet-demo
         run: |
-          node --input-type=module -e 'import {readFileSync} from "node:fs"; const r=JSON.parse(readFileSync(".m84-evidence/m86-hot-mixed.json")); if(r.complete!==true||r.error||r.head!==process.env.HYBRID_BENCHMARK_COMMIT||r.defaultFourLeg!==true||r.seats!==8||r.passiveLegs!==3||r.receipts.filter(x=>[57,58].includes(x.opcode)&&x.aggregateCpis===2).length!==2||r.rejections.filter(x=>x.late).length!==2) throw Error("Missing exact four-leg signed evidence");'
+          node --input-type=module -e 'import {readFileSync} from "node:fs"; const r=JSON.parse(readFileSync(".m84-evidence/m86-hot-mixed.json")); if(r.legacySmoke?.length!==8||r.legacySmoke.filter(x=>x.signature).length!==4||r.legacySmoke.filter(x=>x.rejection).length!==4||r.complete!==true||r.error||r.head!==process.env.HYBRID_BENCHMARK_COMMIT||r.defaultFourLeg!==true||r.seats!==8||r.passiveLegs!==3||r.receipts.filter(x=>[57,58].includes(x.opcode)&&x.aggregateCpis===2).length!==2||r.rejections.filter(x=>x.late).length!==2) throw Error("Missing exact four-leg signed evidence");'
       - uses: actions/upload-artifact@v4
         if: always()
         with:

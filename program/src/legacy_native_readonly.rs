@@ -289,7 +289,8 @@ fn process_validate_linked_book(
                 &program_key,
             );
             if page_account.address().as_array() != &expected.to_bytes()
-                || page_account.address() == sidecar_account.address() {
+                || page_account.address() == sidecar_account.address()
+            {
                 return Err(ProgramError::InvalidSeeds);
             }
             if index == 0 && market.reserved2 != *sidecar_account.address().as_array() {
@@ -320,7 +321,8 @@ fn process_validate_linked_book(
                 &program_key,
             );
             if page_account.address().as_array() != &expected.to_bytes()
-                || page_account.address() == sidecar_account.address() {
+                || page_account.address() == sidecar_account.address()
+            {
                 return Err(ProgramError::InvalidSeeds);
             }
             if index == 0 && market.bid_owner_tag() != owner_tag(sidecar_account.address()) {

@@ -149,6 +149,28 @@ async function main(){
   const sig=await rpc.requestAirdrop(actor.publicKey,2000000000);await waitForFinalized(rpc,sig,{receiptRequired:false});
  }
  for(const mint of [f.baseMint,f.quoteMint]){const data=classicMintBytes(f.payer.publicKey);data.writeBigUInt64LE(mintSupply,36);await seed(mint,T,data);}
+ if(process.env.M86_NATIVE_LEGACY_SMOKE==="1"){
+  report.legacySmoke=[];
+  for(const opcode of [0,1,2,3,4,5,10,22]){
+   const {blockhash}=await rpc.getLatestBlockhash("confirmed");
+   const data=Buffer.from(opcode===5?[5,1,1]:opcode===22?[22,0,1]:[opcode]);
+   const tx=new VersionedTransaction(new TransactionMessage({payerKey:f.payer.publicKey,recentBlockhash:blockhash,
+    instructions:[ix(H,[],data)]}).compileToV0Message());
+   tx.sign([f.payer]);
+   const sim=await rpc.simulateTransaction(tx,{sigVerify:true,replaceRecentBlockhash:false,commitment:"confirmed"});
+   if(opcode<=3){
+    fail(sim.value.err===null,"Legacy diagnostic rejected "+opcode+" "+JSON.stringify(sim.value.err));
+    const signature=await rpc.sendRawTransaction(tx.serialize(),{maxRetries:0,skipPreflight:false});
+    const receipt=await waitForFinalized(rpc,signature);
+    fail(receipt?.meta?.err===null,"Legacy diagnostic failed "+opcode);
+    report.legacySmoke.push({opcode,signature,computeUnits:receipt.meta.computeUnitsConsumed});
+   }else{
+    fail(JSON.stringify(sim.value.err)===JSON.stringify({InstructionError:[0,"NotEnoughAccountKeys"]}),"Legacy missing-account error mismatch "+opcode+" "+JSON.stringify(sim.value.err));
+    report.legacySmoke.push({opcode,rejection:sim.value.err});
+   }
+  }
+  await checkpoint();
+ }
  const accounts=await externalAccounts(f),market=key(),mk=market.publicKey,baseSigner=key(),quoteSigner=key(),baseVault=baseSigner.publicKey,quoteVault=quoteSigner.publicKey;
  const [authority,bump]=PublicKey.findProgramAddressSync([Buffer.from("vault-authority"),bytes(mk)],H);
  const frozenBase=key().publicKey,frozenQuote=key().publicKey,frozenMaker=key().publicKey;
