@@ -36,9 +36,9 @@ fn process_integrated_pinocchio_candidate(
     data: &[u8],
 ) -> pinocchio::ProgramResult {
     use pinocchio::error::ProgramError;
-    // Legacy diagnostics do not access accounts. Preserve integrated-market
-    // rejection before dispatching these account-independent instructions.
-    if matches!(data.first(), Some(0..=3)) {
+    // Preserve integrated-market rejection before dispatching legacy
+    // diagnostics and read-only quote/plan instructions.
+    if matches!(data.first(), Some(0..=4 | 10)) {
         if let Some(market) = accounts.first() {
             if market.owned_by(program_id) && market.data_len() >= integrated_abi::MAGIC.len() {
                 let bytes = market.try_borrow()?;
@@ -48,6 +48,9 @@ fn process_integrated_pinocchio_candidate(
                     Err(()) => return Err(ProgramError::InvalidAccountData),
                 }
             }
+        }
+        if matches!(data.first(), Some(4 | 10)) {
+            return legacy_native_readonly::execute(accounts, data);
         }
         return legacy_diagnostics::execute(data).map_err(|_| ProgramError::InvalidInstructionData);
     }
@@ -148,6 +151,11 @@ mod lazy_multilevel_bid;
 mod lazy_multipage_bid_execute;
 mod lazy_reserve;
 mod legacy_diagnostics;
+#[cfg(all(
+    feature = "integrated-pinocchio-candidate",
+    not(feature = "no-entrypoint")
+))]
+mod legacy_native_readonly;
 mod linked_maker;
 mod market_init;
 mod multipage_buy;
