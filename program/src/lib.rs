@@ -36,23 +36,16 @@ fn process_integrated_pinocchio_candidate(
     data: &[u8],
 ) -> pinocchio::ProgramResult {
     use pinocchio::error::ProgramError;
-    if !matches!(data.first(), Some(6..=9 | 12..=14 | 47 | 50..=59)) {
+    if !integrated_abi::allowed_instruction(data) {
         return Err(ProgramError::InvalidInstructionData);
     }
-    if data.first() == Some(&47) {
-        if data.len() != 19 || data[1] != 6 {
-            return Err(ProgramError::InvalidInstructionData);
-        }
-    } else {
+    if !integrated_abi::new_market_request(data) {
         let market = accounts.first().ok_or(ProgramError::NotEnoughAccountKeys)?;
         if !market.owned_by(program_id) {
             return Err(ProgramError::IncorrectProgramId);
         }
         let bytes = market.try_borrow()?;
-        if bytes.len() < hybrid_state::hot_market_probe::HEADER
-            || !bytes.starts_with(&hybrid_state::hot_market_probe::MAGIC)
-            || bytes[296] != 6
-        {
+        if integrated_abi::integrated_header(&bytes) != Ok(true) {
             return Err(ProgramError::InvalidAccountData);
         }
     }
@@ -64,6 +57,11 @@ fn process_integrated_pinocchio_candidate(
     not(feature = "cu-hot-market-probe")
 ))]
 use research_pinocchio_withdraw::execute as process_pinocchio_probe;
+#[cfg(any(
+    all(feature = "optimized-integrated", not(feature = "cu-pinocchio-probe")),
+    all(feature = "integrated-pinocchio-candidate", not(feature = "no-entrypoint"))
+))]
+mod integrated_abi;
 #[cfg(all(feature = "optimized-integrated", not(feature = "cu-pinocchio-probe")))]
 mod integrated_dispatch;
 #[cfg(any(
@@ -157,9 +155,7 @@ pub fn process_instruction(
 ) -> ProgramResult {
     #[cfg(all(feature = "optimized-integrated", not(feature = "cu-pinocchio-probe")))]
     if integrated_dispatch::is_integrated(program_id, accounts, data)? {
-        if !matches!(data.first(), Some(6..=9 | 12..=14 | 47 | 50..=59))
-            || (data.first() == Some(&47) && (data.len() != 19 || data[1] != 6))
-        {
+        if !integrated_abi::allowed_instruction(data) {
             return Err(ProgramError::InvalidInstructionData);
         }
         return research_hot_market::execute(program_id, accounts, data);
