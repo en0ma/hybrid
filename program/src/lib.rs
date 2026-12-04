@@ -36,6 +36,21 @@ fn process_integrated_pinocchio_candidate(
     data: &[u8],
 ) -> pinocchio::ProgramResult {
     use pinocchio::error::ProgramError;
+    // Legacy diagnostics do not access accounts. Preserve integrated-market
+    // rejection before dispatching these account-independent instructions.
+    if matches!(data.first(), Some(0..=3)) {
+        if let Some(market) = accounts.first() {
+            if market.owned_by(program_id) && market.data_len() >= integrated_abi::MAGIC.len() {
+                let bytes = market.try_borrow()?;
+                match integrated_abi::integrated_header(&bytes) {
+                    Ok(false) => (),
+                    Ok(true) => return Err(ProgramError::InvalidInstructionData),
+                    Err(()) => return Err(ProgramError::InvalidAccountData),
+                }
+            }
+        }
+        return legacy_diagnostics::execute(data).map_err(|_| ProgramError::InvalidInstructionData);
+    }
     if !integrated_abi::allowed_instruction(data) {
         return Err(ProgramError::InvalidInstructionData);
     }
@@ -59,7 +74,10 @@ fn process_integrated_pinocchio_candidate(
 use research_pinocchio_withdraw::execute as process_pinocchio_probe;
 #[cfg(any(
     all(feature = "optimized-integrated", not(feature = "cu-pinocchio-probe")),
-    all(feature = "integrated-pinocchio-candidate", not(feature = "no-entrypoint"))
+    all(
+        feature = "integrated-pinocchio-candidate",
+        not(feature = "no-entrypoint")
+    )
 ))]
 mod integrated_abi;
 #[cfg(all(feature = "optimized-integrated", not(feature = "cu-pinocchio-probe")))]
@@ -129,6 +147,7 @@ mod lazy_bid_execute;
 mod lazy_multilevel_bid;
 mod lazy_multipage_bid_execute;
 mod lazy_reserve;
+mod legacy_diagnostics;
 mod linked_maker;
 mod market_init;
 mod multipage_buy;
@@ -253,73 +272,8 @@ fn dispatch_instruction(
     data: &[u8],
 ) -> ProgramResult {
     match data.first().copied() {
-        Some(0) => Ok(()),
-        Some(1) => {
-            let state = hybrid_engine::PassiveState {
-                sqrt_price_x64: hybrid_engine::Q64,
-                liquidity: 1_000_000,
-            };
-            hybrid_engine::quote_quote_in_for_base_out(state, 10_000)
-                .map(|_| ())
-                .map_err(|_| ProgramError::InvalidInstructionData)
-        }
-        Some(2) => {
-            let market = hybrid_engine::HybridMarket {
-                passive: hybrid_engine::PassiveState {
-                    sqrt_price_x64: hybrid_engine::Q64,
-                    liquidity: 1_000_000,
-                },
-                best_ask: Some(hybrid_engine::LimitAsk {
-                    price_x64: hybrid_engine::Q64,
-                    sqrt_price_x64: hybrid_engine::Q64,
-                    base_qty: 5_000,
-                }),
-            };
-            hybrid_engine::quote_buy_exact_in(market, 10_000)
-                .map(|_| ())
-                .map_err(|_| ProgramError::InvalidInstructionData)
-        }
-        Some(3) => {
-            let step = hybrid_engine::Q64 / 200;
-            let ask_1_sqrt = hybrid_engine::Q64;
-            let ask_2_sqrt = hybrid_engine::Q64 + step * 2;
-            let asks = [
-                hybrid_engine::LimitAsk {
-                    price_x64: hybrid_engine::spot_price_x64(ask_1_sqrt)
-                        .map_err(|_| ProgramError::InvalidInstructionData)?,
-                    sqrt_price_x64: ask_1_sqrt,
-                    base_qty: 1_000,
-                },
-                hybrid_engine::LimitAsk {
-                    price_x64: hybrid_engine::spot_price_x64(ask_2_sqrt)
-                        .map_err(|_| ProgramError::InvalidInstructionData)?,
-                    sqrt_price_x64: ask_2_sqrt,
-                    base_qty: 2_000,
-                },
-            ];
-            let boundaries = [
-                hybrid_engine::PassiveBoundary {
-                    sqrt_price_x64: hybrid_engine::Q64 + step,
-                    liquidity_after: 1_500_000,
-                },
-                hybrid_engine::PassiveBoundary {
-                    sqrt_price_x64: hybrid_engine::Q64 + step * 3,
-                    liquidity_after: 2_000_000,
-                },
-            ];
-            hybrid_engine::quote_buy_exact_in_levels(
-                hybrid_engine::PassiveState {
-                    sqrt_price_x64: hybrid_engine::Q64,
-                    liquidity: 1_000_000,
-                },
-                &asks,
-                &boundaries,
-                20_000,
-            )
-            .map(|_| ())
-            .map_err(|_| ProgramError::InvalidInstructionData)
-        }
-
+        Some(0..=3) => legacy_diagnostics::execute(data)
+            .map_err(|_| ProgramError::InvalidInstructionData),
         Some(4) => process_state_backed_match(_accounts),
         Some(5) => process_multipage_state_backed_match(_program_id, _accounts, data),
         Some(6) | Some(7) => process_active_order(_program_id, _accounts, data),
