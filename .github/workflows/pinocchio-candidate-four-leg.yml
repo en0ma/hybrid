@@ -1,0 +1,100 @@
+name: Pinocchio candidate eight-seat four-leg regression (non-release)
+on:
+  push:
+    branches: [feat/default-integrated-settlement]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [speed-compact]
+    env:
+      M86_HOT_TRADE_MODE: ${{ matrix.mode }}
+      M86_FIXTURE_TRIAL: "0"
+      M86_DEFAULT_FOUR_LEG: "1"
+      M84_OFFLINE_FIXTURE: "1"
+      SOLANA_RPC_URL: http://127.0.0.1:8899
+      HYBRID_BENCHMARK_COMMIT: ${{ github.sha }}
+      SOLANA_VERSION: v4.3.0
+      SURFPOOL_VERSION: "1.8.0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.5'
+      - name: Configure runner-local paths
+        run: |
+          set -euo pipefail
+          {
+            echo "MANIFEST_REPO=$RUNNER_TEMP/manifest-m84"
+            echo "MANIFEST_SBF_PATH=$RUNNER_TEMP/m84-deploy/manifest.so"
+            echo "HYBRID_SBF_PATH=$RUNNER_TEMP/m84-deploy/hybrid_program.so"
+          } >> "$GITHUB_ENV"
+      - name: Cache Solana CLI and SBF tools
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/share/solana/install
+          key: ${{ runner.os }}-solana-v4.3.0-v1
+      - name: Install pinned Solana toolchain
+        run: source ci/install-solana.sh
+      - name: Install exact funded-lifecycle Surfpool release
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 "https://github.com/solana-foundation/surfpool/releases/download/v$SURFPOOL_VERSION/surfpool-linux-x64.tar.gz" -o "$RUNNER_TEMP/surfpool.tar.gz"
+          mkdir -p "$RUNNER_TEMP/m84-surfpool"
+          tar -xzf "$RUNNER_TEMP/surfpool.tar.gz" -C "$RUNNER_TEMP/m84-surfpool"
+          bin="$(find "$RUNNER_TEMP/m84-surfpool" -type f -name surfpool -print -quit)"
+          test -n "$bin"
+          chmod +x "$bin"
+          test "$("$bin" --version)" = "surfpool $SURFPOOL_VERSION"
+          echo "$(dirname "$bin")" >> "$GITHUB_PATH"
+          echo "M84_SURFPOOL_SHA256=$(sha256sum "$bin" | cut -d' ' -f1)" >> "$GITHUB_ENV"
+      - name: Build exact Pinocchio candidate ELF
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$HYBRID_BENCHMARK_COMMIT"
+          mkdir -p "$RUNNER_TEMP/m84-deploy"
+          cargo build-sbf --manifest-path program/Cargo.toml --sbf-out-dir "$RUNNER_TEMP/m84-deploy" --no-default-features --features integrated-pinocchio-candidate
+          test -z "$(git diff -- Cargo.toml program/Cargo.toml)"
+          sha256sum "$HYBRID_SBF_PATH" Cargo.toml Cargo.lock
+          wc -c "$HYBRID_SBF_PATH"
+          SBF_OUT_DIR="$(dirname "$HYBRID_SBF_PATH")" bash ci/bytecode-check.sh
+      - name: Test integrated codec and liability invariants
+        run: cargo test -p hybrid-state --features hot-ask-prefix-fast hot_market_probe
+      - name: Install fixture runtime
+        working-directory: devnet-demo
+        run: npm install --no-save --no-audit --no-fund
+      - name: Start disposable offline Surfpool
+        working-directory: devnet-demo
+        run: |
+          set -euo pipefail
+          NO_DNA=1 surfpool start --offline --ci --no-deploy > m84-surfpool.log 2>&1 &
+          echo $! > m84-surfpool.pid
+          for i in $(seq 1 40); do
+            if curl -fsS -X POST -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"getGenesisHash"}' "$SOLANA_RPC_URL" | grep -q '"result"'; then exit 0; fi
+            sleep 2
+          done
+          cat m84-surfpool.log
+          exit 1
+      - name: Execute signed trade and external payouts
+        working-directory: devnet-demo
+        run: node src/m86-hot-mixed.mjs
+      - name: Require finalized four-leg evidence
+        working-directory: devnet-demo
+        run: |
+          node --input-type=module -e 'import {readFileSync} from "node:fs"; const r=JSON.parse(readFileSync(".m84-evidence/m86-hot-mixed.json")); if(r.complete!==true||r.error||r.head!==process.env.HYBRID_BENCHMARK_COMMIT||r.defaultFourLeg!==true||r.seats!==8||r.passiveLegs!==3||r.receipts.filter(x=>[57,58].includes(x.opcode)&&x.aggregateCpis===2).length!==2||r.rejections.filter(x=>x.late).length!==2) throw Error("Missing exact four-leg signed evidence");'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          include-hidden-files: true
+          name: m86-hot-mixed-${{ matrix.mode }}-${{ github.run_id }}
+          path: |
+            devnet-demo/.m84-evidence/m86-hot-mixed.json
+            devnet-demo/m84-surfpool.log

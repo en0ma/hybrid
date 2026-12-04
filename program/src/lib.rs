@@ -26,7 +26,10 @@ solana_program::entrypoint!(process_instruction);
 ))]
 use research_hot_market::execute as process_pinocchio_probe;
 
-#[cfg(all(not(feature = "no-entrypoint"), feature = "integrated-pinocchio-candidate"))]
+#[cfg(all(
+    not(feature = "no-entrypoint"),
+    feature = "integrated-pinocchio-candidate"
+))]
 fn process_integrated_pinocchio_candidate(
     program_id: &pinocchio::address::Address,
     accounts: &[pinocchio::account::AccountView],
@@ -74,7 +77,10 @@ mod research_hot_market;
     not(feature = "integrated-pinocchio-candidate")
 ))]
 pinocchio::program_entrypoint!(process_pinocchio_probe, 32);
-#[cfg(all(not(feature = "no-entrypoint"), feature = "integrated-pinocchio-candidate"))]
+#[cfg(all(
+    not(feature = "no-entrypoint"),
+    feature = "integrated-pinocchio-candidate"
+))]
 pinocchio::program_entrypoint!(process_integrated_pinocchio_candidate, 32);
 #[cfg(all(not(feature = "no-entrypoint"), feature = "cu-pinocchio-probe"))]
 pinocchio::default_allocator!();
