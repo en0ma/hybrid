@@ -237,15 +237,18 @@ async function main(){
   await run("legacy-lp-close",closeKeys,Buffer.concat([Buffer.from([21]),nonce,u64(2n),u128(500n)]),[maker]);
   fail(await amount(bv,baseMint,authority)===0n&&await amount(qv,quoteMint,authority)===0n&&await amount(bs,baseMint,owner)===1000n&&await amount(qs,quoteMint,owner)===1000n,"Legacy LP redemption conservation failed");
   evidence.lpRejections=[];
-  const lpSnapshot=async()=>Promise.all([mk,custody,pool,position,bv,qv,bs,qs].map(async address=>{const a=await rpc.getAccountInfo(address,"finalized");return {owner:pk(a.owner),lamports:a.lamports,data:hash(a.data)};}));
-  const rejectLP=async(name,keys,data,signer)=>{
-   const before=await lpSnapshot(),{blockhash}=await rpc.getLatestBlockhash("confirmed");
+  const lpSnapshot=async(extra=[])=>Promise.all([mk,custody,pool,position,bv,qv,bs,qs,balance,ask,askOwner,bid,bidOwner,tb,tq,...extra].map(async address=>{const a=await rpc.getAccountInfo(address,"finalized");return a?{owner:pk(a.owner),lamports:a.lamports,data:hash(a.data)}:null;}));
+  const rejectLP=async(name,keys,data,signer,extra=[],results=evidence.lpRejections)=>{
+   const before=await lpSnapshot(extra),{blockhash}=await rpc.getLatestBlockhash("confirmed");
    const tx=new VersionedTransaction(new TransactionMessage({payerKey:f.payer.publicKey,recentBlockhash:blockhash,instructions:[ix(H,keys,data)]}).compileToV0Message());
    tx.sign([f.payer,signer]);
    const sim=await rpc.simulateTransaction(tx,{sigVerify:true,replaceRecentBlockhash:false,commitment:"confirmed"});
    fail(sim.value.err!==null,"Legacy LP rejection unexpectedly succeeded "+name);
-   fail(JSON.stringify(before)===JSON.stringify(await lpSnapshot()),"Legacy LP rejection changed state "+name);
-   evidence.lpRejections.push({name,error:sim.value.err});
+   const wire=Buffer.from(tx.serialize()),signature=bs58.encode(tx.signatures[0]);
+   const {receipt}=await submitAndReconcileOnce({signature,sendOnce:()=>rpc.sendRawTransaction(wire,{maxRetries:0,skipPreflight:true}),reconcile:sig=>waitForFinalized(rpc,sig,{expectedError:sim.value.err})});
+   const proof=auditExecutedReceipt(receipt,{signature,wire,programId:H,market:mk,bs58,expectedError:sim.value.err});
+   fail(JSON.stringify(before)===JSON.stringify(await lpSnapshot(extra)),"Legacy rejection changed state "+name);
+   results.push({name,error:sim.value.err,...proof,rollbackSha256:hash(Buffer.from(JSON.stringify(before)))});
   };
   await rejectLP("closed-position-replay",closeKeys,Buffer.concat([Buffer.from([21]),nonce,u64(2n),u128(500n)]),maker);
   const wrongOwnerKeys=closeKeys.slice();wrongOwnerKeys[4]=meta(taker,true,true);
@@ -272,6 +275,10 @@ async function main(){
   await run("legacy-bid-claim-preflight",[meta(mk),meta(bidEpoch),meta(balance),meta(owner,false,true)],Buffer.concat([Buffer.from([38]),bidClaim]),[maker]);
   await run("legacy-bid-claim-payout",[meta(mk),meta(bidEpoch,true),meta(balance,true),meta(owner,false,true),meta(custody),meta(reserve,true),meta(bv,true),meta(bs,true),meta(baseMint),meta(authority),meta(T),...guard],Buffer.concat([Buffer.from([40]),bidClaim]),[maker]);
   fail(await amount(bv,baseMint,authority)===0n&&await amount(qv,quoteMint,authority)===0n&&await amount(bs,baseMint,owner)===1000n&&await amount(qs,quoteMint,owner)===1000n&&await amount(tb,baseMint,taker)===1000n&&await amount(tq,quoteMint,taker)===1000n,"Legacy BID epoch payout conservation failed");
+  evidence.claimRejections=[];
+  for(const [ep,payload,vault,wallet,mint] of [[epoch,claim,qv,qs,quoteMint],[bidEpoch,bidClaim,bv,bs,baseMint]]){
+   await rejectLP("duplicate-claim-"+pk(ep),[meta(mk),meta(ep,true),meta(balance,true),meta(owner,false,true),meta(custody),meta(reserve,true),meta(vault,true),meta(wallet,true),meta(mint),meta(authority),meta(T),...guard],Buffer.concat([Buffer.from([40]),payload]),maker,[reserve,epoch,bidEpoch],evidence.claimRejections);
+  }
   evidence.complete=true;
   await checkpoint();
  }
