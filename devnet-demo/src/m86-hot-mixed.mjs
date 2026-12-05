@@ -250,6 +250,16 @@ async function main(){
   await rejectLP("closed-position-replay",closeKeys,Buffer.concat([Buffer.from([21]),nonce,u64(2n),u128(500n)]),maker);
   const wrongOwnerKeys=closeKeys.slice();wrongOwnerKeys[4]=meta(taker,true,true);
   await rejectLP("wrong-position-owner",wrongOwnerKeys,Buffer.concat([Buffer.from([21]),nonce]),f.taker);
+  const genesis=Buffer.alloc(32,7);
+  await run("legacy-reserve-init",[meta(mk,false,true),meta(custody),meta(reserve,true),meta(f.payer.publicKey,true,true),meta(SYS)],Buffer.concat([Buffer.from([39]),genesis]),[legacy]);
+  const epoch=pda("frozen-epoch",u64(1n));
+  await run("legacy-epoch-deposit",[meta(mk),meta(custody,true),meta(balance,true),meta(owner,false,true),meta(bs,true),meta(bv,true),meta(baseMint),meta(T),...guard],Buffer.concat([Buffer.from([13,0]),u64(10n)]),[maker]);
+  await run("legacy-epoch-place",orderKeys(0),Buffer.concat([Buffer.from([6]),u128(Q),u128(Q),u64(10n)]),[maker]);
+  await run("legacy-epoch-seal",[meta(mk,true),meta(custody,true),meta(reserve,true),meta(epoch,true),meta(ask,true),meta(askOwner,true),meta(taker,false,true),meta(tq,true),meta(tb,true),meta(qv,true),meta(bv,true),meta(quoteMint),meta(baseMint),meta(authority),meta(T),meta(f.payer.publicKey,true,true),meta(SYS),...guard],Buffer.concat([Buffer.from([41]),u64(10n),u64(10n)]),[f.taker]);
+  const claim=Buffer.concat([genesis,u32(0),u64(10n),...[10n,0n,0n,10n,0n,0n].map(u64),Buffer.from([0])]);
+  await run("legacy-claim-preflight",[meta(mk),meta(epoch),meta(balance),meta(owner,false,true)],Buffer.concat([Buffer.from([38]),claim]),[maker]);
+  await run("legacy-claim-payout",[meta(mk),meta(epoch,true),meta(balance,true),meta(owner,false,true),meta(custody),meta(reserve,true),meta(qv,true),meta(qs,true),meta(quoteMint),meta(authority),meta(T),...guard],Buffer.concat([Buffer.from([40]),claim]),[maker]);
+  fail(await amount(bv,baseMint,authority)===0n&&await amount(qv,quoteMint,authority)===0n&&await amount(bs,baseMint,owner)===990n&&await amount(qs,quoteMint,owner)===1010n&&await amount(tb,baseMint,taker)===1010n&&await amount(tq,quoteMint,taker)===990n,"Legacy epoch payout conservation failed");
   evidence.complete=true;
   await checkpoint();
  }
