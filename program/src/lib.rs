@@ -14,7 +14,7 @@ use solana_program::{
 
 declare_id!("US517G5965aydkZ46HS38QLi7UQiSojurfbQfKCELFx");
 
-#[cfg(all(not(feature = "no-entrypoint"), not(feature = "cu-pinocchio-probe")))]
+#[cfg(all(not(feature = "no-entrypoint"), not(any(feature = "cu-pinocchio-probe", feature = "native-integrated"))))]
 solana_program::entrypoint!(process_instruction);
 
 // Research-only ELF: never used for full lifecycle or production.
@@ -22,13 +22,13 @@ solana_program::entrypoint!(process_instruction);
 #[cfg(all(
     not(feature = "no-entrypoint"),
     feature = "cu-hot-market-probe",
-    not(feature = "integrated-pinocchio-candidate")
+    not(feature = "native-integrated")
 ))]
 use research_hot_market::execute as process_pinocchio_probe;
 
 #[cfg(all(
     not(feature = "no-entrypoint"),
-    feature = "integrated-pinocchio-candidate"
+    feature = "native-integrated"
 ))]
 fn process_integrated_pinocchio_candidate(
     program_id: &pinocchio::address::Address,
@@ -93,32 +93,33 @@ fn process_integrated_pinocchio_candidate(
 ))]
 use research_pinocchio_withdraw::execute as process_pinocchio_probe;
 #[cfg(any(
-    all(feature = "optimized-integrated", not(feature = "cu-pinocchio-probe")),
+    all(feature = "optimized-integrated", not(any(feature = "cu-pinocchio-probe", feature = "native-integrated"))),
     all(
-        feature = "integrated-pinocchio-candidate",
+        feature = "native-integrated",
         not(feature = "no-entrypoint")
     )
 ))]
 mod integrated_abi;
-#[cfg(all(feature = "optimized-integrated", not(feature = "cu-pinocchio-probe")))]
+#[cfg(all(feature = "optimized-integrated", not(any(feature = "cu-pinocchio-probe", feature = "native-integrated"))))]
 mod integrated_dispatch;
 #[cfg(any(
     feature = "cu-hot-market-probe",
-    all(feature = "optimized-integrated", not(feature = "cu-pinocchio-probe"))
+    feature = "native-integrated",
+    all(feature = "optimized-integrated", not(any(feature = "cu-pinocchio-probe", feature = "native-integrated")))
 ))]
 mod research_hot_market;
 #[cfg(all(
     not(feature = "no-entrypoint"),
     feature = "cu-pinocchio-probe",
-    not(feature = "integrated-pinocchio-candidate")
+    not(feature = "native-integrated")
 ))]
 pinocchio::program_entrypoint!(process_pinocchio_probe, 32);
 #[cfg(all(
     not(feature = "no-entrypoint"),
-    feature = "integrated-pinocchio-candidate"
+    feature = "native-integrated"
 ))]
 pinocchio::program_entrypoint!(process_integrated_pinocchio_candidate, 64);
-#[cfg(all(not(feature = "no-entrypoint"), feature = "cu-pinocchio-probe"))]
+#[cfg(all(not(feature = "no-entrypoint"), any(feature = "cu-pinocchio-probe", feature = "native-integrated")))]
 pinocchio::default_allocator!();
 #[cfg(feature = "cu-pinocchio-probe")]
 mod research_pinocchio_withdraw;
@@ -169,77 +170,77 @@ mod lazy_multipage_bid_execute;
 mod lazy_reserve;
 mod legacy_diagnostics;
 #[cfg(all(
-    feature = "integrated-pinocchio-candidate",
+    feature = "native-integrated",
     not(feature = "no-entrypoint")
 ))]
 mod legacy_native_ask;
 #[cfg(all(
-    feature = "integrated-pinocchio-candidate",
+    feature = "native-integrated",
     not(feature = "no-entrypoint")
 ))]
 mod legacy_native_ask_seal;
 #[cfg(all(
-    feature = "integrated-pinocchio-candidate",
+    feature = "native-integrated",
     not(feature = "no-entrypoint")
 ))]
 mod legacy_native_bid_seal;
 #[cfg(all(
-    feature = "integrated-pinocchio-candidate",
+    feature = "native-integrated",
     not(feature = "no-entrypoint")
 ))]
 mod legacy_native_buy;
 #[cfg(all(
-    feature = "integrated-pinocchio-candidate",
+    feature = "native-integrated",
     not(feature = "no-entrypoint")
 ))]
 mod legacy_native_claim;
 #[cfg(all(
-    feature = "integrated-pinocchio-candidate",
+    feature = "native-integrated",
     not(feature = "no-entrypoint")
 ))]
 mod legacy_native_custody;
 #[cfg(all(
-    feature = "integrated-pinocchio-candidate",
+    feature = "native-integrated",
     not(feature = "no-entrypoint")
 ))]
 mod legacy_native_direct_ask;
 #[cfg(all(
-    feature = "integrated-pinocchio-candidate",
+    feature = "native-integrated",
     not(feature = "no-entrypoint")
 ))]
 mod legacy_native_linked;
 #[cfg(all(
-    feature = "integrated-pinocchio-candidate",
+    feature = "native-integrated",
     not(feature = "no-entrypoint")
 ))]
 mod legacy_native_market_init;
 #[cfg(all(
-    feature = "integrated-pinocchio-candidate",
+    feature = "native-integrated",
     not(feature = "no-entrypoint")
 ))]
 mod legacy_native_multilevel;
 #[cfg(all(
-    feature = "integrated-pinocchio-candidate",
+    feature = "native-integrated",
     not(feature = "no-entrypoint")
 ))]
 mod legacy_native_multipage_seal;
 #[cfg(all(
-    feature = "integrated-pinocchio-candidate",
+    feature = "native-integrated",
     not(feature = "no-entrypoint")
 ))]
 mod legacy_native_page;
 #[cfg(all(
-    feature = "integrated-pinocchio-candidate",
+    feature = "native-integrated",
     not(feature = "no-entrypoint")
 ))]
 mod legacy_native_passive;
 #[cfg(all(
-    feature = "integrated-pinocchio-candidate",
+    feature = "native-integrated",
     not(feature = "no-entrypoint")
 ))]
 mod legacy_native_readonly;
 #[cfg(all(
-    feature = "integrated-pinocchio-candidate",
+    feature = "native-integrated",
     not(feature = "no-entrypoint")
 ))]
 mod legacy_native_sell;
@@ -267,7 +268,7 @@ pub fn process_instruction(
     accounts: &[AccountInfo],
     data: &[u8],
 ) -> ProgramResult {
-    #[cfg(all(feature = "optimized-integrated", not(feature = "cu-pinocchio-probe")))]
+    #[cfg(all(feature = "optimized-integrated", not(any(feature = "cu-pinocchio-probe", feature = "native-integrated"))))]
     if integrated_dispatch::is_integrated(program_id, accounts, data)? {
         if !integrated_abi::allowed_instruction(data) {
             return Err(ProgramError::InvalidInstructionData);

@@ -11,8 +11,10 @@ crate-type = ["cdylib", "lib"]
 default = ["optimized-integrated"]
 # Default entrypoint retains legacy dispatch and adds the integrated layout-6 ABI.
 optimized-integrated = ["hybrid-state/hot-ask-prefix-fast"]
-# Transitional layout-6-only candidate; not deployable until legacy dispatch is ported.
-integrated-pinocchio-candidate = ["cu-hot-batch-claim"]
+# Native integrated and legacy entrypoint, independent of research flags.
+native-integrated = ["dep:pinocchio", "dep:pinocchio-token", "hybrid-state/hot-ask-prefix-fast"]
+# Compatibility alias for existing candidate CI.
+integrated-pinocchio-candidate = ["native-integrated"]
 no-entrypoint = []
 test-sbf = []
 cu-profile = []
