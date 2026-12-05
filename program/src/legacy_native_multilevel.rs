@@ -64,7 +64,11 @@ pub(super) fn preflight_multilevel_bid(
         let owners = &accounts[2 + index * 2];
         let index_bytes = (index as u32).to_le_bytes();
         let (page_pda, _) = Pubkey::find_program_address(
-            &[b"bid-page", market_account.address().as_array(), &index_bytes],
+            &[
+                b"bid-page",
+                market_account.address().as_array(),
+                &index_bytes,
+            ],
             &Pubkey::new_from_array(*program_id.as_array()),
         );
         if page.address().as_array() != &page_pda.to_bytes() {
@@ -78,7 +82,11 @@ pub(super) fn preflight_multilevel_bid(
             }
         } else {
             let (owner_pda, _) = Pubkey::find_program_address(
-                &[b"bid-owner-page", market_account.address().as_array(), &index_bytes],
+                &[
+                    b"bid-owner-page",
+                    market_account.address().as_array(),
+                    &index_bytes,
+                ],
                 &Pubkey::new_from_array(*program_id.as_array()),
             );
             if owners.address().as_array() != &owner_pda.to_bytes() {

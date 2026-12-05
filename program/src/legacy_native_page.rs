@@ -202,7 +202,11 @@ fn validate_empty_detached(
     Ok(())
 }
 
-pub(super) fn close_detached(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> ProgramResult {
+pub(super) fn close_detached(
+    program_id: &Address,
+    accounts: &[AccountView],
+    data: &[u8],
+) -> ProgramResult {
     if data.len() != 6 || data[1] > 1 || accounts.len() != 3 {
         return Err(ProgramError::InvalidInstructionData);
     }
@@ -241,7 +245,9 @@ pub(super) fn close_detached(program_id: &Address, accounts: &[AccountView], dat
         side,
         index,
     );
-    if page.address().as_array() != &expected_page.to_bytes() || owners.address().as_array() != &expected_owner.to_bytes() {
+    if page.address().as_array() != &expected_page.to_bytes()
+        || owners.address().as_array() != &expected_owner.to_bytes()
+    {
         return Err(ProgramError::InvalidSeeds);
     }
     validate_empty_detached(side, index, page, owners)?;

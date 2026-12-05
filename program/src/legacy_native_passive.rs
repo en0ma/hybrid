@@ -214,7 +214,10 @@ fn process_segment(
             ],
             &Pubkey::new_from_array(*program_id.as_array()),
         );
-        if expected.to_bytes() != *account.address().as_array() || state.bump != bump || state.market != *market.address().as_array() {
+        if expected.to_bytes() != *account.address().as_array()
+            || state.bump != bump
+            || state.market != *market.address().as_array()
+        {
             return Err(ProgramError::InvalidSeeds);
         }
         claims.push(RangeClaim {

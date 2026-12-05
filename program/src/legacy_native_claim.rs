@@ -47,8 +47,9 @@ pub(super) fn initialize_market_lazy_reserve(
     }
     let mut genesis = [0; 32];
     genesis.copy_from_slice(&data[1..33]);
-    let state = hybrid_state::lazy_reserve::LazyReserve::new(bump, *market.address().as_array(), genesis)
-        .map_err(|_| ProgramError::InvalidInstructionData)?;
+    let state =
+        hybrid_state::lazy_reserve::LazyReserve::new(bump, *market.address().as_array(), genesis)
+            .map_err(|_| ProgramError::InvalidInstructionData)?;
     create_pda(
         program_id,
         payer,
@@ -137,7 +138,8 @@ pub(super) fn verify_claim(
     let epoch_data = epoch_account.try_borrow()?;
     let epoch = hybrid_state::frozen_epoch::FrozenEpochView::decode(&epoch_data)
         .map_err(|_| ProgramError::InvalidAccountData)?;
-    if epoch.header.market != *market.address().as_array() || epoch.header.program != *program_id.as_array()
+    if epoch.header.market != *market.address().as_array()
+        || epoch.header.program != *program_id.as_array()
     {
         return Err(ProgramError::InvalidAccountData);
     }
@@ -440,11 +442,7 @@ pub(super) fn process_atomic_frozen_claim(
     )
 }
 
-pub(super) fn payout(
-    program_id: &Address,
-    accounts: &[AccountView],
-    data: &[u8],
-) -> ProgramResult {
+pub(super) fn payout(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> ProgramResult {
     let market = accounts.first().ok_or(ProgramError::NotEnoughAccountKeys)?;
     if !market.owned_by(program_id) {
         return Err(ProgramError::IncorrectProgramId);
