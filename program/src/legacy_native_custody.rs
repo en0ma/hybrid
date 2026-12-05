@@ -586,7 +586,7 @@ pub(super) fn collateral(
     verify_aggregate_coverage(program_id, market, custody, guard)
 }
 
-fn transfer_checked(
+pub(super) fn transfer_checked(
     source: &AccountView,
     mint: &AccountView,
     destination: &AccountView,
@@ -666,7 +666,7 @@ pub(super) fn initialize_pool(
         .map_err(|_| ProgramError::InvalidAccountData)
 }
 
-fn check_passive_vault_coverage(
+pub(super) fn check_passive_vault_coverage(
     custody: &hybrid_state::CustodyState,
     pool: &hybrid_state::passive::PassivePool,
     base_vault: &AccountView,

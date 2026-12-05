@@ -72,6 +72,7 @@ fn process_integrated_pinocchio_candidate(
         Some(27) => legacy_native_page::close_detached(program_id, accounts, data),
         Some(28) => legacy_native_page::recreate_tail(program_id, accounts, data),
         Some(29..=32) => legacy_native_linked::process_linked_maker(program_id, accounts, data),
+        Some(33..=37) => legacy_native_passive::execute(program_id, accounts, data),
         _ => Err(ProgramError::InvalidInstructionData),
     }
 }
@@ -182,6 +183,11 @@ mod legacy_native_linked;
     not(feature = "no-entrypoint")
 ))]
 mod legacy_native_page;
+#[cfg(all(
+    feature = "integrated-pinocchio-candidate",
+    not(feature = "no-entrypoint")
+))]
+mod legacy_native_passive;
 #[cfg(all(
     feature = "integrated-pinocchio-candidate",
     not(feature = "no-entrypoint")
