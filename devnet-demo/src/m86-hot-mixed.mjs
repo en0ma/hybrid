@@ -209,6 +209,20 @@ async function main(){
   fail(before.slice(1).every((v,i)=>v===after[i+1]),"Legacy cancellation did not restore collateral and pages");
   await transfer(14,0,100n);await transfer(14,1,100n);
   for(const [address,mint,who,value] of [[bv,f.baseMint,authority,0n],[qv,f.quoteMint,authority,0n],[bs,f.baseMint,owner,1000n],[qs,f.quoteMint,owner,1000n]])fail(await amount(address,mint,who)===value,"Legacy wallet conservation failed");
+  // Fund both sides again, then execute real legacy BUY and SELL fills.
+  await transfer(13,0,100n);await transfer(13,1,100n);
+  const tb=key().publicKey,tq=key().publicKey,taker=f.taker.publicKey;
+  await seed(tb,T,classicTokenBytes(f.baseMint,taker,1000n));
+  await seed(tq,T,classicTokenBytes(f.quoteMint,taker,1000n));
+  for(const side of [0,1]){
+   await run("legacy-settlement-place",orderKeys(side),Buffer.concat([Buffer.from([side?8:6]),u128(Q),u128(Q),u64(10n)]),[maker]);
+   const keys=[meta(mk,true),meta(custody,true),meta(side?bid:ask,true),meta(side?bidOwner:askOwner,true),meta(taker,false,true),meta(side?tb:tq,true),meta(side?tq:tb,true),meta(side?bv:qv,true),meta(side?qv:bv,true),meta(authority),meta(T),meta(balance,true)];
+   await run("legacy-settlement-fill",keys,Buffer.concat([Buffer.from([side?17:15]),u64(10n),u64(10n)]),[f.taker]);
+   fail((await rpc.getAccountInfo(side?bid:ask,"finalized")).data.readUInt16LE(0)===0,"Legacy fill did not remove order");
+   fail(await amount(tb,f.baseMint,taker)===(side?1000n:1010n)&&await amount(tq,f.quoteMint,taker)===(side?1000n:990n),"Legacy fill wallet mismatch");
+  }
+  await transfer(14,0,100n);await transfer(14,1,100n);
+  for(const [address,mint,who,value] of [[bv,f.baseMint,authority,0n],[qv,f.quoteMint,authority,0n],[bs,f.baseMint,owner,1000n],[qs,f.quoteMint,owner,1000n]])fail(await amount(address,mint,who)===value,"Legacy settlement conservation failed");
   evidence.complete=true;
   await checkpoint();
  }
