@@ -11,7 +11,7 @@ mod shared {
     const NODE_DOMAIN: &[u8] = b"HYBRID_MAKER_PUBKEY_NODE_V1\0";
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-pub(super) fn shared_epoch_commitment(
+pub(crate) fn shared_epoch_commitment(
     market: &Pubkey,
     program: &Pubkey,
     genesis: &[u8; 32],
@@ -53,7 +53,7 @@ pub(super) fn shared_epoch_commitment(
 }
 
 #[inline(never)]
-pub(super) fn shared_claim_root(
+pub(crate) fn shared_claim_root(
     epoch_commitment: &[u8; 32],
     owners: &[[u8; 32]],
     weights: &[u64],
@@ -108,7 +108,7 @@ pub(super) fn shared_claim_root(
 
 
 }
-use shared::{shared_epoch_commitment, shared_claim_root};
+pub(super) use shared::{shared_epoch_commitment, shared_claim_root};
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn validate_bid_custody_token_accounts(

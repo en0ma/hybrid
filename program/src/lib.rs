@@ -77,6 +77,7 @@ fn process_integrated_pinocchio_candidate(
         Some(39) => legacy_native_claim::initialize_market_lazy_reserve(program_id, accounts, data),
         Some(40) => legacy_native_claim::payout(program_id, accounts, data),
         Some(41) => legacy_native_ask_seal::execute(program_id, accounts, data),
+        Some(42) => legacy_native_bid_seal::execute(program_id, accounts, data),
         Some(43) => legacy_native_multilevel::preflight_multilevel_bid(program_id, accounts, data),
         _ => Err(ProgramError::InvalidInstructionData),
     }
@@ -112,7 +113,7 @@ pinocchio::program_entrypoint!(process_pinocchio_probe, 32);
     not(feature = "no-entrypoint"),
     feature = "integrated-pinocchio-candidate"
 ))]
-pinocchio::program_entrypoint!(process_integrated_pinocchio_candidate, 32);
+pinocchio::program_entrypoint!(process_integrated_pinocchio_candidate, 64);
 #[cfg(all(not(feature = "no-entrypoint"), feature = "cu-pinocchio-probe"))]
 pinocchio::default_allocator!();
 #[cfg(feature = "cu-pinocchio-probe")]
@@ -173,6 +174,11 @@ mod legacy_native_ask_seal;
     not(feature = "no-entrypoint")
 ))]
 mod legacy_native_ask;
+#[cfg(all(
+    feature = "integrated-pinocchio-candidate",
+    not(feature = "no-entrypoint")
+))]
+mod legacy_native_bid_seal;
 #[cfg(all(
     feature = "integrated-pinocchio-candidate",
     not(feature = "no-entrypoint")
