@@ -293,8 +293,8 @@ async function main(){
   await run("legacy-two-maker-seal",[meta(mk,true),meta(custody,true),meta(reserve,true),meta(twoEpoch,true),meta(ask,true),meta(askOwner,true),meta(taker,false,true),meta(tq,true),meta(tb,true),meta(qv,true),meta(bv,true),meta(quoteMint),meta(baseMint),meta(authority),meta(T),meta(f.payer.publicKey,true,true),meta(SYS),...guard],Buffer.concat([Buffer.from([41]),u64(20n),u64(20n)]),[f.taker]);
   const digest=parts=>createHash("sha256").update(Buffer.concat(parts)).digest();
   const totals=[20n,0n,0n,20n,0n,0n],allocation=[10n,0n,0n,10n,0n,0n];
-  const commitment=digest([Buffer.from("HYBRID_LAZY_PUBKEY_EPOCH_V1\\0"),bytes(mk),bytes(H),genesis,u64(2n),u128(Q),Buffer.from([0]),u32(2),u32(0),bytes(owner),u64(10n),u32(1),bytes(owner2),u64(10n),...totals.map(u64)]);
-  const leaves=[owner,owner2].map((who,i)=>digest([Buffer.from("HYBRID_MAKER_PUBKEY_CLAIM_V1\\0"),commitment,u32(i),bytes(who),u64(10n),...allocation.map(u64)]));
+  const commitment=digest([Buffer.from("HYBRID_LAZY_PUBKEY_EPOCH_V1\0"),bytes(mk),bytes(H),genesis,u64(2n),u128(Q),Buffer.from([0]),u32(2),u32(0),bytes(owner),u64(10n),u32(1),bytes(owner2),u64(10n),...totals.map(u64)]);
+  const leaves=[owner,owner2].map((who,i)=>digest([Buffer.from("HYBRID_MAKER_PUBKEY_CLAIM_V1\0"),commitment,u32(i),bytes(who),u64(10n),...allocation.map(u64)]));
   for(const [i,who,bal,wallet,signer] of [[1,owner2,balance2,qs2,second],[0,owner,balance,qs,maker]]){
    const payload=Buffer.concat([genesis,u32(i),u64(10n),...allocation.map(u64),Buffer.from([1]),leaves[1-i]]);
    await run("legacy-two-maker-preflight",[meta(mk),meta(twoEpoch),meta(bal),meta(who,false,true)],Buffer.concat([Buffer.from([38]),payload]),[signer]);
