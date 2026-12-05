@@ -176,3 +176,87 @@ pub(super) fn recreate_tail(
     }
     Ok(())
 }
+
+fn validate_empty_detached(
+    side: u8,
+    index: u32,
+    page: &AccountView,
+    owner: &AccountView,
+) -> ProgramResult {
+    let detached = hybrid_state::PageLinks::new(index, None, None);
+    if side == 0 {
+        let p = load_active_ask_page(page)?;
+        let o = load_owner_page_box(owner)?;
+        if !p.is_empty() || !o.is_empty() || p.links() != detached || o.links() != detached {
+            return Err(ProgramError::InvalidAccountData);
+        }
+    } else {
+        let p = load_active_bid_page(page)?;
+        let mut o = Box::new(hybrid_state::BidOwnerPage::default());
+        hybrid_state::BidOwnerPage::decode_into(&owner.try_borrow()?, &mut o)
+            .map_err(|_| ProgramError::InvalidAccountData)?;
+        if !p.is_empty() || !o.is_empty() || p.links() != detached || o.links() != detached {
+            return Err(ProgramError::InvalidAccountData);
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn close_detached(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> ProgramResult {
+    if data.len() != 6 || data[1] > 1 || accounts.len() != 3 {
+        return Err(ProgramError::InvalidInstructionData);
+    }
+    let side = data[1];
+    let index = u32::from_le_bytes(
+        data[2..6]
+            .try_into()
+            .map_err(|_| ProgramError::InvalidInstructionData)?,
+    );
+    if index == 0 || index > 7 {
+        return Err(ProgramError::InvalidInstructionData);
+    }
+    let market = &accounts[0];
+    let page = &accounts[1];
+    let owners = &accounts[2];
+    if !market.owned_by(program_id)
+        || !page.owned_by(program_id)
+        || !owners.owned_by(program_id)
+        || !market.is_writable()
+        || !page.is_writable()
+        || !owners.is_writable()
+        || market.address() == page.address()
+        || market.address() == owners.address()
+        || page.address() == owners.address()
+    {
+        return Err(ProgramError::InvalidAccountData);
+    }
+    let header = hybrid_state::MarketHeader::decode_from(&market.try_borrow()?)
+        .map_err(|_| ProgramError::InvalidAccountData)?;
+    if !header.collateralized_active() {
+        return Err(ProgramError::InvalidAccountData);
+    }
+    let ((expected_page, _), (expected_owner, _)) = canonical(
+        &Pubkey::new_from_array(*program_id.as_array()),
+        &Pubkey::new_from_array(*market.address().as_array()),
+        side,
+        index,
+    );
+    if page.address().as_array() != &expected_page.to_bytes() || owners.address().as_array() != &expected_owner.to_bytes() {
+        return Err(ProgramError::InvalidSeeds);
+    }
+    validate_empty_detached(side, index, page, owners)?;
+    // Neither account may be trusted merely because it is empty: require
+    // its canonical PDA and a detached, canonical page index.
+    let credit = page
+        .lamports()
+        .checked_add(owners.lamports())
+        .ok_or(ProgramError::InvalidAccountData)?;
+    let next = market
+        .lamports()
+        .checked_add(credit)
+        .ok_or(ProgramError::InvalidAccountData)?;
+    market.set_lamports(next);
+    page.close()?;
+    owners.close()?;
+    Ok(())
+}
