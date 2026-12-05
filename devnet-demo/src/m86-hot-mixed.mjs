@@ -172,25 +172,27 @@ async function main(){
   await checkpoint();
  }
 
- // Separate legacy fixture: seed only the pre-custody book and SPL accounts.
+ // Separate legacy fixture: initialize a signed zero-filled market and canonical book.
  // Every custody/order mutation below is a signed, finalized program instruction.
  if(process.env.M86_NATIVE_LEGACY_SMOKE==="1"){
   const legacy=key(),mk=legacy.publicKey,maker=f.makers[0],owner=maker.publicKey;
-  const askOwner=key().publicKey,bidOwner=key().publicKey;
+  const baseMint=key().publicKey,quoteMint=key().publicKey;
   const pda=(label,...parts)=>PublicKey.findProgramAddressSync([Buffer.from(label),bytes(mk),...parts],H)[0];
+  const askOwner=pda("ask-owner-page",u32(0)),bidOwner=pda("bid-owner-page",u32(0));
   const custody=pda("custody"),balance=pda("maker-balance",bytes(owner)),authority=pda("vault-authority");
   const ask=pda("ask-page",u32(0)),bid=pda("bid-page",u32(0));
   const bv=key().publicKey,qv=key().publicKey,bs=key().publicKey,qs=key().publicKey;
-  await seed(mk,H,marketBytes(askOwner,bidOwner));
-  for(const [address,sidecar] of [[ask,false],[bid,false],[askOwner,true],[bidOwner,true]])await seed(address,H,detachedBookPage(0,sidecar));
-  for(const [address,mint,who,value] of [[bv,f.baseMint,authority,0n],[qv,f.quoteMint,authority,0n],[bs,f.baseMint,owner,1000n],[qs,f.quoteMint,owner,1000n]])await seed(address,T,classicTokenBytes(mint,who,value));
+  for(const mint of [baseMint,quoteMint]){const data=classicMintBytes(f.payer.publicKey);data.writeBigUInt64LE(2000n,36);await seed(mint,T,data);}
+  await seed(mk,H,Buffer.alloc(marketBytes(askOwner,bidOwner).length));
+  for(const [address,mint,who,value] of [[bv,baseMint,authority,0n],[qv,quoteMint,authority,0n],[bs,baseMint,owner,1000n],[qs,quoteMint,owner,1000n]])await seed(address,T,classicTokenBytes(mint,who,value));
   const evidence={receipts:[]};
   report.legacyLifecycle=evidence;
   const run=(stage,keys,data,signers=[])=>send(evidence,stage,mk,H,[ix(H,keys,data)],f.payer,signers);
-  await run("legacy-custody",[meta(mk,true,true),meta(custody,true),meta(f.payer.publicKey,true,true),meta(f.baseMint),meta(f.quoteMint),meta(bv),meta(qv),meta(SYS),meta(T)],Buffer.from([11,6,6]),[legacy]);
+  await run("legacy-market-init",[meta(mk,true,true),meta(custody,true),meta(f.payer.publicKey,true,true),meta(baseMint),meta(quoteMint),meta(bv),meta(qv),meta(SYS),meta(T),meta(ask,true),meta(askOwner,true),meta(bid,true),meta(bidOwner,true)],Buffer.from([47,6,6]),[legacy]);
+  for(const address of [ask,askOwner,bid,bidOwner]){const account=await rpc.getAccountInfo(address,"finalized");fail(account?.owner.equals(H)&&account.data.readUInt16LE(0)===0,"Legacy canonical head initialization failed");}
   await run("legacy-maker",[meta(mk),meta(custody),meta(balance,true),meta(owner,false,true),meta(f.payer.publicKey,true,true),meta(SYS)],Buffer.from([12]),[maker]);
   const transfer=async(op,asset,value)=>{
-   const vault=asset?qv:bv, wallet=asset?qs:bs,mint=asset?f.quoteMint:f.baseMint;
+   const vault=asset?qv:bv, wallet=asset?qs:bs,mint=asset?quoteMint:baseMint;
    const keys=[meta(mk),meta(custody,true),meta(balance,true),meta(owner,false,true)];
    keys.push(...(op===13?[meta(wallet,true),meta(vault,true),meta(mint),meta(T)]:[meta(vault,true),meta(wallet,true),meta(mint),meta(authority),meta(T)]));
    await run("legacy-collateral",keys,Buffer.concat([Buffer.from([op,asset]),u64(value)]),[maker]);
@@ -208,21 +210,21 @@ async function main(){
   const after=await snapshot();
   fail(before.slice(1).every((v,i)=>v===after[i+1]),"Legacy cancellation did not restore collateral and pages");
   await transfer(14,0,100n);await transfer(14,1,100n);
-  for(const [address,mint,who,value] of [[bv,f.baseMint,authority,0n],[qv,f.quoteMint,authority,0n],[bs,f.baseMint,owner,1000n],[qs,f.quoteMint,owner,1000n]])fail(await amount(address,mint,who)===value,"Legacy wallet conservation failed");
+  for(const [address,mint,who,value] of [[bv,baseMint,authority,0n],[qv,quoteMint,authority,0n],[bs,baseMint,owner,1000n],[qs,quoteMint,owner,1000n]])fail(await amount(address,mint,who)===value,"Legacy wallet conservation failed");
   // Fund both sides again, then execute real legacy BUY and SELL fills.
   await transfer(13,0,100n);await transfer(13,1,100n);
   const tb=key().publicKey,tq=key().publicKey,taker=f.taker.publicKey;
-  await seed(tb,T,classicTokenBytes(f.baseMint,taker,1000n));
-  await seed(tq,T,classicTokenBytes(f.quoteMint,taker,1000n));
+  await seed(tb,T,classicTokenBytes(baseMint,taker,1000n));
+  await seed(tq,T,classicTokenBytes(quoteMint,taker,1000n));
   for(const side of [0,1]){
    await run("legacy-settlement-place",orderKeys(side),Buffer.concat([Buffer.from([side?8:6]),u128(Q),u128(Q),u64(10n)]),[maker]);
    const keys=[meta(mk,true),meta(custody,true),meta(side?bid:ask,true),meta(side?bidOwner:askOwner,true),meta(taker,false,true),meta(side?tb:tq,true),meta(side?tq:tb,true),meta(side?bv:qv,true),meta(side?qv:bv,true),meta(authority),meta(T),meta(balance,true)];
    await run("legacy-settlement-fill",keys,Buffer.concat([Buffer.from([side?17:15]),u64(10n),u64(10n)]),[f.taker]);
    fail((await rpc.getAccountInfo(side?bid:ask,"finalized")).data.readUInt16LE(0)===0,"Legacy fill did not remove order");
-   fail(await amount(tb,f.baseMint,taker)===(side?1000n:1010n)&&await amount(tq,f.quoteMint,taker)===(side?1000n:990n),"Legacy fill wallet mismatch");
+   fail(await amount(tb,baseMint,taker)===(side?1000n:1010n)&&await amount(tq,quoteMint,taker)===(side?1000n:990n),"Legacy fill wallet mismatch");
   }
   await transfer(14,0,100n);await transfer(14,1,100n);
-  for(const [address,mint,who,value] of [[bv,f.baseMint,authority,0n],[qv,f.quoteMint,authority,0n],[bs,f.baseMint,owner,1000n],[qs,f.quoteMint,owner,1000n]])fail(await amount(address,mint,who)===value,"Legacy settlement conservation failed");
+  for(const [address,mint,who,value] of [[bv,baseMint,authority,0n],[qv,quoteMint,authority,0n],[bs,baseMint,owner,1000n],[qs,quoteMint,owner,1000n]])fail(await amount(address,mint,who)===value,"Legacy settlement conservation failed");
   evidence.complete=true;
   await checkpoint();
  }
