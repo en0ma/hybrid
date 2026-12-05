@@ -432,6 +432,24 @@ async function main(){
    fail(received>10n&&spent>10n&&spent<=30n,"Legacy hybrid did not execute both legs");
    fail((await rpc.getAccountInfo(ask,"finalized")).data.readUInt16LE(0)===0,"Legacy hybrid active fill missing");
    evidence.hybridRoute={received:String(received),spent:String(spent)};
+   // Mirror the route against the new live price, using the same funded LP.
+   const live=(await rpc.getAccountInfo(mk,"finalized")).data;
+   const edge=live.readBigUInt64LE(48)+(live.readBigUInt64LE(56)<<64n);
+   const price=edge*edge/Q;
+   const quoteLock=(10n*price+Q-1n)/Q;
+   await run("legacy-hybrid-sell-deposit",[meta(mk),meta(custody,true),meta(balance,true),meta(owner,false,true),meta(qs,true),meta(qv,true),meta(quoteMint),meta(T),...guard],Buffer.concat([Buffer.from([13,1]),u64(quoteLock)]),[maker]);
+   await run("legacy-hybrid-sell-place",[meta(mk,true),meta(bid,true),meta(bidOwner,true),meta(balance,true),meta(owner,false,true)],Buffer.concat([Buffer.from([8]),u128(price),u128(edge),u64(10n)]),[maker]);
+   const sellHeader=(await rpc.getAccountInfo(mk,"finalized")).data;
+   const sellKeys=keys.slice();sellKeys[14]=meta(bid,true);sellKeys[15]=meta(bidOwner,true);
+   const sellLegs=Buffer.concat([Buffer.from([25,1]),u64(10n),u64(1n),Buffer.from([0,0,1]),Buffer.from([35,1]),u64(20n),u64(1n),Buffer.from([100,0,1])]);
+   const sellRoute=(limit)=>Buffer.concat([Buffer.from([46,2,1,1]),sellLegs,sellHeader.subarray(48,64),sellHeader.subarray(32,40),u64(2n),u64(limit),u64(11n)]);
+   await rejectLP("hybrid-late-input-limit",sellKeys,sellRoute(1n),f.taker,[pos,reserve],evidence.hybridRejections);
+   const sellBase=await amount(tb,baseMint,taker),sellQuote=await amount(tq,quoteMint,taker);
+   await run("legacy-hybrid-sell",sellKeys,sellRoute(30n),[f.taker]);
+   const sellReceived=(await amount(tq,quoteMint,taker))-sellQuote,sellSpent=sellBase-(await amount(tb,baseMint,taker));
+   fail(sellReceived>10n&&sellSpent>10n&&sellSpent<=30n,"Legacy hybrid SELL did not execute both legs");
+   fail((await rpc.getAccountInfo(bid,"finalized")).data.readUInt16LE(0)===0,"Legacy hybrid BID fill missing");
+   evidence.hybridSellRoute={received:String(sellReceived),spent:String(sellSpent)};
   }
   evidence.complete=true;
   await checkpoint();
