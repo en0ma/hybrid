@@ -279,6 +279,30 @@ async function main(){
   for(const [ep,payload,vault,wallet,mint] of [[epoch,claim,qv,qs,quoteMint],[bidEpoch,bidClaim,bv,bs,baseMint]]){
    await rejectLP("duplicate-claim-"+pk(ep),[meta(mk),meta(ep,true),meta(balance,true),meta(owner,false,true),meta(custody),meta(reserve,true),meta(vault,true),meta(wallet,true),meta(mint),meta(authority),meta(T),...guard],Buffer.concat([Buffer.from([40]),payload]),maker,[reserve,epoch,bidEpoch],evidence.claimRejections);
   }
+  // Two equal-weight makers: independently reconstruct both leaves and sibling proofs.
+  const second=f.makers[1],owner2=second.publicKey,balance2=pda("maker-balance",bytes(owner2)),bs2=key().publicKey,qs2=key().publicKey;
+  // Transfer fixture supply from the first maker rather than minting additional atoms.
+  await seed(bs,T,classicTokenBytes(baseMint,owner,900n));
+  await seed(qs,T,classicTokenBytes(quoteMint,owner,900n));
+  await seed(bs2,T,classicTokenBytes(baseMint,owner2,100n));
+  await seed(qs2,T,classicTokenBytes(quoteMint,owner2,100n));
+  await run("legacy-second-maker",[meta(mk),meta(custody),meta(balance2,true),meta(owner2,false,true),meta(f.payer.publicKey,true,true),meta(SYS)],Buffer.from([12]),[second]);
+  for(const [who,bal,wallet,signer] of [[owner,balance,bs,maker],[owner2,balance2,bs2,second]]){
+   await run("legacy-two-maker-deposit",[meta(mk),meta(custody,true),meta(bal,true),meta(who,false,true),meta(wallet,true),meta(bv,true),meta(baseMint),meta(T),...guard],Buffer.concat([Buffer.from([13,0]),u64(10n)]),[signer]);
+   await run("legacy-two-maker-place",[meta(mk,true),meta(ask,true),meta(askOwner,true),meta(bal,true),meta(who,false,true)],Buffer.concat([Buffer.from([6]),u128(Q),u128(Q),u64(10n)]),[signer]);
+  }
+  const twoEpoch=pda("frozen-epoch",u64(2n));
+  await run("legacy-two-maker-seal",[meta(mk,true),meta(custody,true),meta(reserve,true),meta(twoEpoch,true),meta(ask,true),meta(askOwner,true),meta(taker,false,true),meta(tq,true),meta(tb,true),meta(qv,true),meta(bv,true),meta(quoteMint),meta(baseMint),meta(authority),meta(T),meta(f.payer.publicKey,true,true),meta(SYS),...guard],Buffer.concat([Buffer.from([41]),u64(20n),u64(20n)]),[f.taker]);
+  const digest=parts=>createHash("sha256").update(Buffer.concat(parts)).digest();
+  const totals=[20n,0n,0n,20n,0n,0n],allocation=[10n,0n,0n,10n,0n,0n];
+  const commitment=digest([Buffer.from("HYBRID_LAZY_PUBKEY_EPOCH_V1\\0"),bytes(mk),bytes(H),genesis,u64(2n),u128(Q),Buffer.from([0]),u32(2),u32(0),bytes(owner),u64(10n),u32(1),bytes(owner2),u64(10n),...totals.map(u64)]);
+  const leaves=[owner,owner2].map((who,i)=>digest([Buffer.from("HYBRID_MAKER_PUBKEY_CLAIM_V1\\0"),commitment,u32(i),bytes(who),u64(10n),...allocation.map(u64)]));
+  for(const [i,who,bal,wallet,signer] of [[1,owner2,balance2,qs2,second],[0,owner,balance,qs,maker]]){
+   const payload=Buffer.concat([genesis,u32(i),u64(10n),...allocation.map(u64),Buffer.from([1]),leaves[1-i]]);
+   await run("legacy-two-maker-preflight",[meta(mk),meta(twoEpoch),meta(bal),meta(who,false,true)],Buffer.concat([Buffer.from([38]),payload]),[signer]);
+   await run("legacy-two-maker-payout",[meta(mk),meta(twoEpoch,true),meta(bal,true),meta(who,false,true),meta(custody),meta(reserve,true),meta(qv,true),meta(wallet,true),meta(quoteMint),meta(authority),meta(T),...guard],Buffer.concat([Buffer.from([40]),payload]),[signer]);
+  }
+  fail(await amount(bv,baseMint,authority)===0n&&await amount(qv,quoteMint,authority)===0n&&await amount(bs,baseMint,owner)===890n&&await amount(qs,quoteMint,owner)===910n&&await amount(bs2,baseMint,owner2)===90n&&await amount(qs2,quoteMint,owner2)===110n&&await amount(tb,baseMint,taker)===1020n&&await amount(tq,quoteMint,taker)===980n,"Legacy two-maker payout conservation failed");
   evidence.complete=true;
   await checkpoint();
  }
