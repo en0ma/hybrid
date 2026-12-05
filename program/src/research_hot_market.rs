@@ -1,9 +1,15 @@
-//! Integrated-state initialization/seat/deposit/withdraw research ELF. Never deploy.
-#[cfg(feature = "cu-hot-lazy")]
+//! Shared integrated-market processor. Isolated Pinocchio builds remain research-only.
+//! The default candidate uses the standard Solana AccountInfo/CPI backend.
+#[cfg(not(feature = "cu-pinocchio-probe"))]
+use super::integrated_dispatch::AccountAccess;
+#[cfg(not(feature = "cu-pinocchio-probe"))]
+use super::TOKEN_PROGRAM_ID as TOKEN_ID;
+#[cfg(any(feature = "cu-hot-lazy", not(feature = "cu-pinocchio-probe")))]
 use hybrid_state::hot_market_probe::HotLazyMarket;
-#[cfg(feature = "cu-hot-passive")]
+#[cfg(any(feature = "cu-hot-passive", not(feature = "cu-pinocchio-probe")))]
 use hybrid_state::hot_market_probe::HotPassiveMarket;
 use hybrid_state::{hot_market_probe::HotMarket, StateError};
+#[cfg(feature = "cu-pinocchio-probe")]
 use pinocchio::{
     account::AccountView,
     address::Address,
@@ -11,9 +17,17 @@ use pinocchio::{
     error::ProgramError,
     ProgramResult,
 };
-#[cfg(feature = "cu-hot-compact-cpi")]
+#[cfg(all(feature = "cu-pinocchio-probe", feature = "cu-hot-compact-cpi"))]
 use pinocchio_token::instructions::Transfer;
+#[cfg(feature = "cu-pinocchio-probe")]
 use pinocchio_token::instructions::TransferChecked;
+#[cfg(feature = "cu-pinocchio-probe")]
+use pinocchio_token::ID as TOKEN_ID;
+#[cfg(not(feature = "cu-pinocchio-probe"))]
+use solana_program::{
+    account_info::AccountInfo as AccountView, entrypoint::ProgramResult,
+    program_error::ProgramError, pubkey::Pubkey as Address,
+};
 use solana_program::{pubkey::Pubkey, rent::Rent, sysvar::Sysvar};
 
 fn map_state(e: StateError) -> ProgramError {
@@ -28,7 +42,10 @@ fn map_state(e: StateError) -> ProgramError {
 // explicitly enables the eight-seat layout-6 experiment. Layout 5
 // remains capped at two in every build.
 fn passive_seat_cap() -> u8 {
-    if cfg!(feature = "cu-hot-passive-eight") {
+    if cfg!(any(
+        feature = "cu-hot-passive-eight",
+        not(feature = "cu-pinocchio-probe")
+    )) {
         8
     } else {
         2
@@ -40,9 +57,14 @@ fn initialize(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
     };
     // A two-seat diagnostic cap bounds scratch allocations in the SBF
     // bump allocator. Wider native layouts are not on-chain enabled.
-    let lazy = cfg!(feature = "cu-hot-lazy") && matches!(data, [47, 5, 1 | 2]);
-    let passive = cfg!(feature = "cu-hot-passive")
-        && data.len() == 19
+    let lazy = cfg!(any(
+        feature = "cu-hot-lazy",
+        not(feature = "cu-pinocchio-probe")
+    )) && matches!(data, [47, 5, 1 | 2]);
+    let passive = cfg!(any(
+        feature = "cu-hot-passive",
+        not(feature = "cu-pinocchio-probe")
+    )) && data.len() == 19
         && data[..2] == [47, 6]
         && (1..=passive_seat_cap()).contains(&data[2]);
     if data != [47]
@@ -60,7 +82,7 @@ fn initialize(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
     }
     if !market.is_writable()
         || !market.owned_by(program_id)
-        || token.address() != &pinocchio_token::ID
+        || token.address() != &TOKEN_ID
         || accounts
             .iter()
             .enumerate()
@@ -79,7 +101,7 @@ fn initialize(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
         .into_iter()
         .enumerate()
     {
-        if !mint.owned_by(&pinocchio_token::ID) || !vault.owned_by(&pinocchio_token::ID) {
+        if !mint.owned_by(&TOKEN_ID) || !vault.owned_by(&TOKEN_ID) {
             return Err(ProgramError::IncorrectProgramId);
         }
         let m = mint.try_borrow()?;
@@ -102,7 +124,10 @@ fn initialize(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
         }
         decimals[i] = m[44];
     }
+    #[cfg(feature = "cu-pinocchio-probe")]
     let rent = Rent::get().map_err(|e| ProgramError::from(u64::from(e)))?;
+    #[cfg(not(feature = "cu-pinocchio-probe"))]
+    let rent = Rent::get()?;
     if !rent.is_exempt(market.lamports(), market.data_len()) {
         return Err(ProgramError::InvalidAccountData);
     }
@@ -115,7 +140,7 @@ fn initialize(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
         *authority.address().as_array(),
     ];
     let mut bytes = market.try_borrow_mut()?;
-    #[cfg(feature = "cu-hot-passive")]
+    #[cfg(any(feature = "cu-hot-passive", not(feature = "cu-pinocchio-probe")))]
     if passive {
         let sqrt = u128::from_le_bytes(data[3..19].try_into().unwrap());
         return hybrid_state::hot_market_probe::initialize_passive_market(
@@ -128,7 +153,7 @@ fn initialize(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
         )
         .map_err(map_state);
     }
-    #[cfg(feature = "cu-hot-lazy")]
+    #[cfg(any(feature = "cu-hot-lazy", not(feature = "cu-pinocchio-probe")))]
     if lazy {
         return hybrid_state::hot_market_probe::initialize_lazy_market(
             &mut bytes,
@@ -172,7 +197,7 @@ fn claim(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Program
     }
     let index = u16::from_le_bytes([data[1], data[2]]);
     let mut bytes = market.try_borrow_mut()?;
-    #[cfg(feature = "cu-hot-lazy")]
+    #[cfg(any(feature = "cu-hot-lazy", not(feature = "cu-pinocchio-probe")))]
     if is_lazy_layout(bytes.get(296)) {
         return load_lazy(&mut bytes, market.address())?
             .claim_seat(index, maker.address().as_array())
@@ -185,7 +210,7 @@ fn claim(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Program
 }
 
 fn amount(account: &AccountView, mint: &[u8], owner: &[u8]) -> Result<u64, ProgramError> {
-    if !account.owned_by(&pinocchio_token::ID) {
+    if !account.owned_by(&TOKEN_ID) {
         return Err(ProgramError::IncorrectProgramId);
     }
     let d = account.try_borrow()?;
@@ -205,9 +230,9 @@ fn amount(account: &AccountView, mint: &[u8], owner: &[u8]) -> Result<u64, Progr
 // Only used immediately after a single fixed-program transfer between
 // pairwise-distinct accounts that were fully authenticated pre-CPI.
 // Both vault balances are still actually read, not inferred.
-#[cfg(feature = "cu-hot-lazy")]
+#[cfg(any(feature = "cu-hot-lazy", not(feature = "cu-pinocchio-probe")))]
 fn amount_after_classic_transfer(account: &AccountView) -> Result<u64, ProgramError> {
-    if !account.owned_by(&pinocchio_token::ID) {
+    if !account.owned_by(&TOKEN_ID) {
         return Err(ProgramError::IncorrectProgramId);
     }
     let d = account.try_borrow()?;
@@ -238,7 +263,7 @@ fn order(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Program
     let generation = u64::from_le_bytes(data[3..11].try_into().unwrap());
     let n = u64::from_le_bytes(data[11..19].try_into().unwrap());
     let mut bytes = market.try_borrow_mut()?;
-    #[cfg(feature = "cu-hot-lazy")]
+    #[cfg(any(feature = "cu-hot-lazy", not(feature = "cu-pinocchio-probe")))]
     if is_lazy_layout(bytes.get(296)) {
         let mut m = load_lazy(&mut bytes, market.address())?;
         let bid = matches!(data[0], 8 | 9);
@@ -295,13 +320,13 @@ fn order(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Program
 }
 
 fn trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> ProgramResult {
-    // The shorter ABI is explicitly opt-in and available only in the
-    // research build. All market initialization and deposits retain
+    // The compact ABI is available in the default integrated candidate
+    // and explicit compact research builds. Initialization and deposits retain
     // TransferChecked and the exact classic mint validation.
     let (market, taker, base, quote, taker_base, taker_quote, mints, authority, token) =
         match accounts {
             [m, t, b, q, tb, tq, bm, qm, a, p] => (m, t, b, q, tb, tq, Some((bm, qm)), a, p),
-            #[cfg(feature = "cu-hot-compact-cpi")]
+            #[cfg(any(feature = "cu-hot-compact-cpi", not(feature = "cu-pinocchio-probe")))]
             [m, t, b, q, tb, tq, a, p] => (m, t, b, q, tb, tq, None, a, p),
             _ => return Err(ProgramError::NotEnoughAccountKeys),
         };
@@ -312,7 +337,7 @@ fn trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Program
         return Err(ProgramError::MissingRequiredSignature);
     }
     if !market.owned_by(program_id)
-        || token.address() != &pinocchio_token::ID
+        || token.address() != &TOKEN_ID
         || !market.is_writable()
         || accounts[2..6].iter().any(|a| !a.is_writable())
         || accounts
@@ -343,7 +368,7 @@ fn trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Program
             amount(quote, m.mint(1), m.authority())?,
         ];
         for (a, mint) in [(taker_base, m.mint(0)), (taker_quote, m.mint(1))] {
-            if !a.owned_by(&pinocchio_token::ID) {
+            if !a.owned_by(&TOKEN_ID) {
                 return Err(ProgramError::IncorrectProgramId);
             }
             let b = a.try_borrow()?;
@@ -364,13 +389,21 @@ fn trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Program
         (q, f, m.authority_bump(), [m.decimals(0), m.decimals(1)])
     };
     let b = [bump];
+    #[cfg(feature = "cu-pinocchio-probe")]
     let seeds = [
         Seed::from(b"vault-authority".as_slice()),
         Seed::from(market.address().as_array().as_slice()),
         Seed::from(b.as_slice()),
     ];
+    #[cfg(not(feature = "cu-pinocchio-probe"))]
+    let seeds = [
+        b"vault-authority".as_slice(),
+        market.address().as_array().as_slice(),
+        b.as_slice(),
+    ];
     if let Some((base_mint, quote_mint)) = mints {
         if bid {
+            #[cfg(feature = "cu-pinocchio-probe")]
             TransferChecked {
                 from: taker_base,
                 mint: base_mint,
@@ -380,6 +413,17 @@ fn trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Program
                 decimals: decimals[0],
             }
             .invoke()?;
+            #[cfg(not(feature = "cu-pinocchio-probe"))]
+            super::transfer_checked(
+                taker_base,
+                base_mint,
+                base,
+                taker,
+                token,
+                (fill, decimals[0]),
+                None,
+            )?;
+            #[cfg(feature = "cu-pinocchio-probe")]
             TransferChecked {
                 from: quote,
                 mint: quote_mint,
@@ -389,7 +433,18 @@ fn trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Program
                 decimals: decimals[1],
             }
             .invoke_signed(&[Signer::from(&seeds)])?;
+            #[cfg(not(feature = "cu-pinocchio-probe"))]
+            super::transfer_checked(
+                quote,
+                quote_mint,
+                taker_quote,
+                authority,
+                token,
+                (quote_in, decimals[1]),
+                Some(&seeds),
+            )?;
         } else {
+            #[cfg(feature = "cu-pinocchio-probe")]
             TransferChecked {
                 from: taker_quote,
                 mint: quote_mint,
@@ -399,6 +454,17 @@ fn trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Program
                 decimals: decimals[1],
             }
             .invoke()?;
+            #[cfg(not(feature = "cu-pinocchio-probe"))]
+            super::transfer_checked(
+                taker_quote,
+                quote_mint,
+                quote,
+                taker,
+                token,
+                (quote_in, decimals[1]),
+                None,
+            )?;
+            #[cfg(feature = "cu-pinocchio-probe")]
             TransferChecked {
                 from: base,
                 mint: base_mint,
@@ -408,14 +474,25 @@ fn trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Program
                 decimals: decimals[0],
             }
             .invoke_signed(&[Signer::from(&seeds)])?;
+            #[cfg(not(feature = "cu-pinocchio-probe"))]
+            super::transfer_checked(
+                base,
+                base_mint,
+                taker_base,
+                authority,
+                token,
+                (fill, decimals[0]),
+                Some(&seeds),
+            )?;
         }
     } else {
         // Classic SPL only: immutable mint decimals verified by signed
         // init; exact source/destination mint and owner checks above.
         // No Token-2022, unchecked casts or supplied authority bumps.
-        #[cfg(feature = "cu-hot-compact-cpi")]
+        #[cfg(any(feature = "cu-hot-compact-cpi", not(feature = "cu-pinocchio-probe")))]
         {
             if bid {
+                #[cfg(feature = "cu-pinocchio-probe")]
                 Transfer {
                     from: taker_base,
                     to: base,
@@ -423,6 +500,9 @@ fn trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Program
                     amount: fill,
                 }
                 .invoke()?;
+                #[cfg(not(feature = "cu-pinocchio-probe"))]
+                super::transfer_tokens(taker_base, base, taker, token, fill, None)?;
+                #[cfg(feature = "cu-pinocchio-probe")]
                 Transfer {
                     from: quote,
                     to: taker_quote,
@@ -430,7 +510,17 @@ fn trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Program
                     amount: quote_in,
                 }
                 .invoke_signed(&[Signer::from(&seeds)])?;
+                #[cfg(not(feature = "cu-pinocchio-probe"))]
+                super::transfer_tokens(
+                    quote,
+                    taker_quote,
+                    authority,
+                    token,
+                    quote_in,
+                    Some(&seeds),
+                )?;
             } else {
+                #[cfg(feature = "cu-pinocchio-probe")]
                 Transfer {
                     from: taker_quote,
                     to: quote,
@@ -438,6 +528,9 @@ fn trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Program
                     amount: quote_in,
                 }
                 .invoke()?;
+                #[cfg(not(feature = "cu-pinocchio-probe"))]
+                super::transfer_tokens(taker_quote, quote, taker, token, quote_in, None)?;
+                #[cfg(feature = "cu-pinocchio-probe")]
                 Transfer {
                     from: base,
                     to: taker_base,
@@ -445,9 +538,11 @@ fn trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Program
                     amount: fill,
                 }
                 .invoke_signed(&[Signer::from(&seeds)])?;
+                #[cfg(not(feature = "cu-pinocchio-probe"))]
+                super::transfer_tokens(base, taker_base, authority, token, fill, Some(&seeds))?;
             }
         }
-        #[cfg(not(feature = "cu-hot-compact-cpi"))]
+        #[cfg(all(not(feature = "cu-hot-compact-cpi"), feature = "cu-pinocchio-probe"))]
         return Err(ProgramError::InvalidInstructionData);
     }
     let mut bytes = market.try_borrow_mut()?;
@@ -460,9 +555,13 @@ fn trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Program
     Ok(())
 }
 
-#[cfg(feature = "cu-hot-lazy")]
+#[cfg(any(feature = "cu-hot-lazy", not(feature = "cu-pinocchio-probe")))]
 fn is_lazy_layout(layout: Option<&u8>) -> bool {
-    layout == Some(&5) || (cfg!(feature = "cu-hot-passive") && layout == Some(&6))
+    layout == Some(&5)
+        || (cfg!(any(
+            feature = "cu-hot-passive",
+            not(feature = "cu-pinocchio-probe")
+        )) && layout == Some(&6))
 }
 
 #[cfg(all(feature = "cu-hot-lazy", not(feature = "cu-hot-passive")))]
@@ -474,12 +573,12 @@ fn load_lazy<'a>(bytes: &'a mut [u8], market: &Address) -> Result<HotLazyMarket<
     HotLazyMarket::load(bytes, market.as_array()).map_err(map_state)
 }
 
-#[cfg(feature = "cu-hot-passive")]
+#[cfg(any(feature = "cu-hot-passive", not(feature = "cu-pinocchio-probe")))]
 enum Integrated<'a> {
     Lazy(HotLazyMarket<'a>),
     Passive(HotPassiveMarket<'a>),
 }
-#[cfg(feature = "cu-hot-passive")]
+#[cfg(any(feature = "cu-hot-passive", not(feature = "cu-pinocchio-probe")))]
 impl Integrated<'_> {
     fn mint(&self, asset: usize) -> &[u8] {
         match self {
@@ -517,6 +616,8 @@ impl Integrated<'_> {
             Self::Passive(m) => m.claim_seat(index, owner),
         }
     }
+    // Preserve explicit authenticated seat and order fields.
+    #[allow(clippy::too_many_arguments)]
     fn place(
         &mut self,
         bid: bool,
@@ -599,7 +700,7 @@ impl Integrated<'_> {
         }
     }
 }
-#[cfg(feature = "cu-hot-passive")]
+#[cfg(any(feature = "cu-hot-passive", not(feature = "cu-pinocchio-probe")))]
 fn load_passive<'a>(
     bytes: &'a mut [u8],
     market: &Address,
@@ -609,7 +710,7 @@ fn load_passive<'a>(
     }
     HotPassiveMarket::load(bytes, market.as_array()).map_err(map_state)
 }
-#[cfg(feature = "cu-hot-passive")]
+#[cfg(any(feature = "cu-hot-passive", not(feature = "cu-pinocchio-probe")))]
 fn load_lazy<'a>(bytes: &'a mut [u8], market: &Address) -> Result<Integrated<'a>, ProgramError> {
     if bytes.len() < 320 {
         return Err(ProgramError::InvalidAccountData);
@@ -626,7 +727,7 @@ fn load_lazy<'a>(bytes: &'a mut [u8], market: &Address) -> Result<Integrated<'a>
     }
 }
 
-#[cfg(feature = "cu-hot-passive")]
+#[cfg(any(feature = "cu-hot-passive", not(feature = "cu-pinocchio-probe")))]
 fn range_lifecycle(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> ProgramResult {
     let [market, maker, base, quote, authority] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
@@ -684,13 +785,13 @@ fn range_lifecycle(program_id: &Address, accounts: &[AccountView], data: &[u8]) 
 // Classic SPL CPI receives token accounts, mint and signer authority,
 // never the program-owned market. Capture authenticated identity before
 // releasing the borrow; verify real post-CPI token bytes and both floors.
-#[cfg(feature = "cu-hot-lazy")]
+#[cfg(any(feature = "cu-hot-lazy", not(feature = "cu-pinocchio-probe")))]
 struct VaultBindings {
     base: [u8; 32],
     quote: [u8; 32],
     authority: [u8; 32],
 }
-#[cfg(feature = "cu-hot-lazy")]
+#[cfg(any(feature = "cu-hot-lazy", not(feature = "cu-pinocchio-probe")))]
 impl VaultBindings {
     fn new(base: &[u8], quote: &[u8], authority: &[u8]) -> Result<Self, ProgramError> {
         Ok(Self {
@@ -715,19 +816,22 @@ impl VaultBindings {
     }
 }
 
-#[cfg(feature = "cu-hot-passive")]
+#[cfg(any(feature = "cu-hot-passive", not(feature = "cu-pinocchio-probe")))]
 fn passive_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> ProgramResult {
-    // The shorter ABI is explicitly opt-in and available only in the
-    // research build. All market initialization and deposits retain
+    // The compact ABI is available in the default integrated candidate
+    // and explicit compact research builds. Initialization and deposits retain
     // TransferChecked and the exact classic mint validation.
     let (market, taker, base, quote, taker_base, taker_quote, mints, authority, token) =
         match accounts {
             [m, t, b, q, tb, tq, bm, qm, a, p] => (m, t, b, q, tb, tq, Some((bm, qm)), a, p),
-            #[cfg(feature = "cu-hot-compact-cpi")]
+            #[cfg(any(feature = "cu-hot-compact-cpi", not(feature = "cu-pinocchio-probe")))]
             [m, t, b, q, tb, tq, a, p] => (m, t, b, q, tb, tq, None, a, p),
             _ => return Err(ProgramError::NotEnoughAccountKeys),
         };
-    let mixed = cfg!(feature = "cu-hot-mixed") && matches!(data.first(), Some(57 | 58));
+    let mixed = cfg!(any(
+        feature = "cu-hot-mixed",
+        not(feature = "cu-pinocchio-probe")
+    )) && matches!(data.first(), Some(57 | 58));
     if mixed {
         if data.len() < 18
             || !(2..=4).contains(&data[1])
@@ -742,7 +846,7 @@ fn passive_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) ->
         return Err(ProgramError::MissingRequiredSignature);
     }
     if !market.owned_by(program_id)
-        || token.address() != &pinocchio_token::ID
+        || token.address() != &TOKEN_ID
         || !market.is_writable()
         || accounts[2..6].iter().any(|a| !a.is_writable())
         || accounts
@@ -773,7 +877,7 @@ fn passive_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) ->
             amount(quote, m.mint(1), m.authority())?,
         ];
         for (a, mint) in [(taker_base, m.mint(0)), (taker_quote, m.mint(1))] {
-            if !a.owned_by(&pinocchio_token::ID) {
+            if !a.owned_by(&TOKEN_ID) {
                 return Err(ProgramError::IncorrectProgramId);
             }
             let b = a.try_borrow()?;
@@ -785,11 +889,11 @@ fn passive_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) ->
                 return Err(ProgramError::InvalidAccountData);
             }
         }
-        #[cfg(feature = "cu-hot-mixed")]
+        #[cfg(any(feature = "cu-hot-mixed", not(feature = "cu-pinocchio-probe")))]
         let (input, output, f) = if mixed {
             use hybrid_state::hot_market_probe::HotMixedLeg;
             let mut legs = [HotMixedLeg::Active { base: 0 }; 4];
-            for (i, leg) in data[18..].chunks_exact(9).enumerate() {
+            for (i, leg) in data[18..].as_chunks::<9>().0.iter().enumerate() {
                 let n = u64::from_le_bytes(leg[1..9].try_into().unwrap());
                 legs[i] = match leg[0] {
                     0 => HotMixedLeg::Active { base: n },
@@ -807,7 +911,7 @@ fn passive_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) ->
                 .map_err(map_state)?;
             (fill, priced.output, f)
         };
-        #[cfg(not(feature = "cu-hot-mixed"))]
+        #[cfg(all(not(feature = "cu-hot-mixed"), feature = "cu-pinocchio-probe"))]
         let (input, output, f) = {
             let (priced, f) = m
                 .swap_passive(!bid, fill, limit, balances)
@@ -829,13 +933,21 @@ fn passive_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) ->
         )
     };
     let b = [bump];
+    #[cfg(feature = "cu-pinocchio-probe")]
     let seeds = [
         Seed::from(b"vault-authority".as_slice()),
         Seed::from(market.address().as_array().as_slice()),
         Seed::from(b.as_slice()),
     ];
+    #[cfg(not(feature = "cu-pinocchio-probe"))]
+    let seeds = [
+        b"vault-authority".as_slice(),
+        market.address().as_array().as_slice(),
+        b.as_slice(),
+    ];
     if let Some((base_mint, quote_mint)) = mints {
         if bid {
+            #[cfg(feature = "cu-pinocchio-probe")]
             TransferChecked {
                 from: taker_base,
                 mint: base_mint,
@@ -845,6 +957,17 @@ fn passive_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) ->
                 decimals: decimals[0],
             }
             .invoke()?;
+            #[cfg(not(feature = "cu-pinocchio-probe"))]
+            super::transfer_checked(
+                taker_base,
+                base_mint,
+                base,
+                taker,
+                token,
+                (fill, decimals[0]),
+                None,
+            )?;
+            #[cfg(feature = "cu-pinocchio-probe")]
             TransferChecked {
                 from: quote,
                 mint: quote_mint,
@@ -854,7 +977,18 @@ fn passive_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) ->
                 decimals: decimals[1],
             }
             .invoke_signed(&[Signer::from(&seeds)])?;
+            #[cfg(not(feature = "cu-pinocchio-probe"))]
+            super::transfer_checked(
+                quote,
+                quote_mint,
+                taker_quote,
+                authority,
+                token,
+                (quote_in, decimals[1]),
+                Some(&seeds),
+            )?;
         } else {
+            #[cfg(feature = "cu-pinocchio-probe")]
             TransferChecked {
                 from: taker_quote,
                 mint: quote_mint,
@@ -864,6 +998,17 @@ fn passive_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) ->
                 decimals: decimals[1],
             }
             .invoke()?;
+            #[cfg(not(feature = "cu-pinocchio-probe"))]
+            super::transfer_checked(
+                taker_quote,
+                quote_mint,
+                quote,
+                taker,
+                token,
+                (quote_in, decimals[1]),
+                None,
+            )?;
+            #[cfg(feature = "cu-pinocchio-probe")]
             TransferChecked {
                 from: base,
                 mint: base_mint,
@@ -873,14 +1018,25 @@ fn passive_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) ->
                 decimals: decimals[0],
             }
             .invoke_signed(&[Signer::from(&seeds)])?;
+            #[cfg(not(feature = "cu-pinocchio-probe"))]
+            super::transfer_checked(
+                base,
+                base_mint,
+                taker_base,
+                authority,
+                token,
+                (fill, decimals[0]),
+                Some(&seeds),
+            )?;
         }
     } else {
         // Classic SPL only: immutable mint decimals verified by signed
         // init; exact source/destination mint and owner checks above.
         // No Token-2022, unchecked casts or supplied authority bumps.
-        #[cfg(feature = "cu-hot-compact-cpi")]
+        #[cfg(any(feature = "cu-hot-compact-cpi", not(feature = "cu-pinocchio-probe")))]
         {
             if bid {
+                #[cfg(feature = "cu-pinocchio-probe")]
                 Transfer {
                     from: taker_base,
                     to: base,
@@ -888,6 +1044,9 @@ fn passive_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) ->
                     amount: fill,
                 }
                 .invoke()?;
+                #[cfg(not(feature = "cu-pinocchio-probe"))]
+                super::transfer_tokens(taker_base, base, taker, token, fill, None)?;
+                #[cfg(feature = "cu-pinocchio-probe")]
                 Transfer {
                     from: quote,
                     to: taker_quote,
@@ -895,7 +1054,17 @@ fn passive_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) ->
                     amount: quote_in,
                 }
                 .invoke_signed(&[Signer::from(&seeds)])?;
+                #[cfg(not(feature = "cu-pinocchio-probe"))]
+                super::transfer_tokens(
+                    quote,
+                    taker_quote,
+                    authority,
+                    token,
+                    quote_in,
+                    Some(&seeds),
+                )?;
             } else {
+                #[cfg(feature = "cu-pinocchio-probe")]
                 Transfer {
                     from: taker_quote,
                     to: quote,
@@ -903,6 +1072,9 @@ fn passive_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) ->
                     amount: quote_in,
                 }
                 .invoke()?;
+                #[cfg(not(feature = "cu-pinocchio-probe"))]
+                super::transfer_tokens(taker_quote, quote, taker, token, quote_in, None)?;
+                #[cfg(feature = "cu-pinocchio-probe")]
                 Transfer {
                     from: base,
                     to: taker_base,
@@ -910,23 +1082,25 @@ fn passive_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) ->
                     amount: fill,
                 }
                 .invoke_signed(&[Signer::from(&seeds)])?;
+                #[cfg(not(feature = "cu-pinocchio-probe"))]
+                super::transfer_tokens(base, taker_base, authority, token, fill, Some(&seeds))?;
             }
         }
-        #[cfg(not(feature = "cu-hot-compact-cpi"))]
+        #[cfg(all(not(feature = "cu-hot-compact-cpi"), feature = "cu-pinocchio-probe"))]
         return Err(ProgramError::InvalidInstructionData);
     }
     binding.verify(base, quote, floors)
 }
 
-#[cfg(feature = "cu-hot-lazy")]
+#[cfg(any(feature = "cu-hot-lazy", not(feature = "cu-pinocchio-probe")))]
 fn lazy_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> ProgramResult {
-    // The shorter ABI is explicitly opt-in and available only in the
-    // research build. All market initialization and deposits retain
+    // The compact ABI is available in the default integrated candidate
+    // and explicit compact research builds. Initialization and deposits retain
     // TransferChecked and the exact classic mint validation.
     let (market, taker, base, quote, taker_base, taker_quote, mints, authority, token) =
         match accounts {
             [m, t, b, q, tb, tq, bm, qm, a, p] => (m, t, b, q, tb, tq, Some((bm, qm)), a, p),
-            #[cfg(feature = "cu-hot-compact-cpi")]
+            #[cfg(any(feature = "cu-hot-compact-cpi", not(feature = "cu-pinocchio-probe")))]
             [m, t, b, q, tb, tq, a, p] => (m, t, b, q, tb, tq, None, a, p),
             _ => return Err(ProgramError::NotEnoughAccountKeys),
         };
@@ -937,7 +1111,7 @@ fn lazy_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
         return Err(ProgramError::MissingRequiredSignature);
     }
     if !market.owned_by(program_id)
-        || token.address() != &pinocchio_token::ID
+        || token.address() != &TOKEN_ID
         || !market.is_writable()
         || accounts[2..6].iter().any(|a| !a.is_writable())
         || accounts
@@ -967,7 +1141,7 @@ fn lazy_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
             amount(quote, m.mint(1), m.authority())?,
         ];
         for (a, mint) in [(taker_base, m.mint(0)), (taker_quote, m.mint(1))] {
-            if !a.owned_by(&pinocchio_token::ID) {
+            if !a.owned_by(&TOKEN_ID) {
                 return Err(ProgramError::IncorrectProgramId);
             }
             let b = a.try_borrow()?;
@@ -989,13 +1163,21 @@ fn lazy_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
         )
     };
     let b = [bump];
+    #[cfg(feature = "cu-pinocchio-probe")]
     let seeds = [
         Seed::from(b"vault-authority".as_slice()),
         Seed::from(market.address().as_array().as_slice()),
         Seed::from(b.as_slice()),
     ];
+    #[cfg(not(feature = "cu-pinocchio-probe"))]
+    let seeds = [
+        b"vault-authority".as_slice(),
+        market.address().as_array().as_slice(),
+        b.as_slice(),
+    ];
     if let Some((base_mint, quote_mint)) = mints {
         if bid {
+            #[cfg(feature = "cu-pinocchio-probe")]
             TransferChecked {
                 from: taker_base,
                 mint: base_mint,
@@ -1005,6 +1187,17 @@ fn lazy_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
                 decimals: decimals[0],
             }
             .invoke()?;
+            #[cfg(not(feature = "cu-pinocchio-probe"))]
+            super::transfer_checked(
+                taker_base,
+                base_mint,
+                base,
+                taker,
+                token,
+                (fill, decimals[0]),
+                None,
+            )?;
+            #[cfg(feature = "cu-pinocchio-probe")]
             TransferChecked {
                 from: quote,
                 mint: quote_mint,
@@ -1014,7 +1207,18 @@ fn lazy_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
                 decimals: decimals[1],
             }
             .invoke_signed(&[Signer::from(&seeds)])?;
+            #[cfg(not(feature = "cu-pinocchio-probe"))]
+            super::transfer_checked(
+                quote,
+                quote_mint,
+                taker_quote,
+                authority,
+                token,
+                (quote_in, decimals[1]),
+                Some(&seeds),
+            )?;
         } else {
+            #[cfg(feature = "cu-pinocchio-probe")]
             TransferChecked {
                 from: taker_quote,
                 mint: quote_mint,
@@ -1024,6 +1228,17 @@ fn lazy_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
                 decimals: decimals[1],
             }
             .invoke()?;
+            #[cfg(not(feature = "cu-pinocchio-probe"))]
+            super::transfer_checked(
+                taker_quote,
+                quote_mint,
+                quote,
+                taker,
+                token,
+                (quote_in, decimals[1]),
+                None,
+            )?;
+            #[cfg(feature = "cu-pinocchio-probe")]
             TransferChecked {
                 from: base,
                 mint: base_mint,
@@ -1033,14 +1248,25 @@ fn lazy_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
                 decimals: decimals[0],
             }
             .invoke_signed(&[Signer::from(&seeds)])?;
+            #[cfg(not(feature = "cu-pinocchio-probe"))]
+            super::transfer_checked(
+                base,
+                base_mint,
+                taker_base,
+                authority,
+                token,
+                (fill, decimals[0]),
+                Some(&seeds),
+            )?;
         }
     } else {
         // Classic SPL only: immutable mint decimals verified by signed
         // init; exact source/destination mint and owner checks above.
         // No Token-2022, unchecked casts or supplied authority bumps.
-        #[cfg(feature = "cu-hot-compact-cpi")]
+        #[cfg(any(feature = "cu-hot-compact-cpi", not(feature = "cu-pinocchio-probe")))]
         {
             if bid {
+                #[cfg(feature = "cu-pinocchio-probe")]
                 Transfer {
                     from: taker_base,
                     to: base,
@@ -1048,6 +1274,9 @@ fn lazy_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
                     amount: fill,
                 }
                 .invoke()?;
+                #[cfg(not(feature = "cu-pinocchio-probe"))]
+                super::transfer_tokens(taker_base, base, taker, token, fill, None)?;
+                #[cfg(feature = "cu-pinocchio-probe")]
                 Transfer {
                     from: quote,
                     to: taker_quote,
@@ -1055,7 +1284,17 @@ fn lazy_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
                     amount: quote_in,
                 }
                 .invoke_signed(&[Signer::from(&seeds)])?;
+                #[cfg(not(feature = "cu-pinocchio-probe"))]
+                super::transfer_tokens(
+                    quote,
+                    taker_quote,
+                    authority,
+                    token,
+                    quote_in,
+                    Some(&seeds),
+                )?;
             } else {
+                #[cfg(feature = "cu-pinocchio-probe")]
                 Transfer {
                     from: taker_quote,
                     to: quote,
@@ -1063,6 +1302,9 @@ fn lazy_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
                     amount: quote_in,
                 }
                 .invoke()?;
+                #[cfg(not(feature = "cu-pinocchio-probe"))]
+                super::transfer_tokens(taker_quote, quote, taker, token, quote_in, None)?;
+                #[cfg(feature = "cu-pinocchio-probe")]
                 Transfer {
                     from: base,
                     to: taker_base,
@@ -1070,15 +1312,17 @@ fn lazy_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
                     amount: fill,
                 }
                 .invoke_signed(&[Signer::from(&seeds)])?;
+                #[cfg(not(feature = "cu-pinocchio-probe"))]
+                super::transfer_tokens(base, taker_base, authority, token, fill, Some(&seeds))?;
             }
         }
-        #[cfg(not(feature = "cu-hot-compact-cpi"))]
+        #[cfg(all(not(feature = "cu-hot-compact-cpi"), feature = "cu-pinocchio-probe"))]
         return Err(ProgramError::InvalidInstructionData);
     }
     binding.verify(base, quote, floors)
 }
 
-#[cfg(feature = "cu-hot-lazy")]
+#[cfg(any(feature = "cu-hot-lazy", not(feature = "cu-pinocchio-probe")))]
 fn collateral_distinct(keys: [&[u8; 32]; 7], mint: Option<&[u8; 32]>) -> bool {
     // Exact all-pairs identity test, with fixed bounds. The optional
     // checked-CPI mint must also differ from every other account.
@@ -1103,7 +1347,7 @@ fn collateral_distinct(keys: [&[u8; 32]; 7], mint: Option<&[u8; 32]>) -> bool {
         && keys[4] != keys[5]
         && keys[4] != keys[6]
         && keys[5] != keys[6]
-        && mint.map_or(true, |m| {
+        && mint.is_none_or(|m| {
             m != keys[0]
                 && m != keys[1]
                 && m != keys[2]
@@ -1114,14 +1358,14 @@ fn collateral_distinct(keys: [&[u8; 32]; 7], mint: Option<&[u8; 32]>) -> bool {
         })
 }
 
-#[cfg(feature = "cu-hot-lazy")]
+#[cfg(any(feature = "cu-hot-lazy", not(feature = "cu-pinocchio-probe")))]
 fn lazy_collateral(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> ProgramResult {
     if data.len() != 20 || !matches!(data[0], 13 | 14 | 52) || data[1] > 1 {
         return Err(ProgramError::InvalidInstructionData);
     }
     let (market, maker, base, quote, destination, mint, authority, token) = match accounts {
         [m, k, b, q, d, mi, a, t] => (m, k, b, q, d, Some(mi), a, t),
-        #[cfg(feature = "cu-hot-compact-cpi")]
+        #[cfg(any(feature = "cu-hot-compact-cpi", not(feature = "cu-pinocchio-probe")))]
         [m, k, b, q, d, a, t] if data[0] != 13 => (m, k, b, q, d, None, a, t),
         _ => return Err(ProgramError::NotEnoughAccountKeys),
     };
@@ -1143,8 +1387,8 @@ fn lazy_collateral(program_id: &Address, accounts: &[AccountView], data: &[u8]) 
         return Err(ProgramError::InvalidAccountData);
     }
     if !market.owned_by(program_id)
-        || token.address() != &pinocchio_token::ID
-        || !destination.owned_by(&pinocchio_token::ID)
+        || token.address() != &TOKEN_ID
+        || !destination.owned_by(&TOKEN_ID)
     {
         return Err(ProgramError::IncorrectProgramId);
     }
@@ -1204,7 +1448,7 @@ fn lazy_collateral(program_id: &Address, accounts: &[AccountView], data: &[u8]) 
         ];
         let bump = state.authority_bump();
         let decimals = state.decimals(asset);
-        // Stored binding is trusted only for this seeded research fixture.
+        // Stored binding comes from signed authenticated initialization.
         // CPI verifies signer seeds; no caller-provided bump is accepted.
         let (floors, payout) = if claim {
             let (actual, payout, floors) = state
@@ -1253,13 +1497,21 @@ fn lazy_collateral(program_id: &Address, accounts: &[AccountView], data: &[u8]) 
         (bump, decimals, floors, payout)
     };
     let bump_seed = [bump];
+    #[cfg(feature = "cu-pinocchio-probe")]
     let seeds = [
         Seed::from(b"vault-authority".as_slice()),
         Seed::from(market.address().as_array().as_slice()),
         Seed::from(bump_seed.as_slice()),
     ];
+    #[cfg(not(feature = "cu-pinocchio-probe"))]
+    let seeds = [
+        b"vault-authority".as_slice(),
+        market.address().as_array().as_slice(),
+        bump_seed.as_slice(),
+    ];
     if let Some(mint) = mint {
         if deposit {
+            #[cfg(feature = "cu-pinocchio-probe")]
             TransferChecked {
                 from: destination,
                 mint,
@@ -1269,7 +1521,18 @@ fn lazy_collateral(program_id: &Address, accounts: &[AccountView], data: &[u8]) 
                 decimals,
             }
             .invoke()?;
+            #[cfg(not(feature = "cu-pinocchio-probe"))]
+            super::transfer_checked(
+                destination,
+                mint,
+                vault,
+                maker,
+                token,
+                (amount_out, decimals),
+                None,
+            )?;
         } else {
+            #[cfg(feature = "cu-pinocchio-probe")]
             TransferChecked {
                 from: vault,
                 mint,
@@ -1279,9 +1542,20 @@ fn lazy_collateral(program_id: &Address, accounts: &[AccountView], data: &[u8]) 
                 decimals,
             }
             .invoke_signed(&[Signer::from(&seeds)])?;
+            #[cfg(not(feature = "cu-pinocchio-probe"))]
+            super::transfer_checked(
+                vault,
+                mint,
+                destination,
+                authority,
+                token,
+                (amount_out, decimals),
+                Some(&seeds),
+            )?;
         }
     } else {
-        #[cfg(feature = "cu-hot-compact-cpi")]
+        #[cfg(any(feature = "cu-hot-compact-cpi", not(feature = "cu-pinocchio-probe")))]
+        #[cfg(feature = "cu-pinocchio-probe")]
         Transfer {
             from: vault,
             to: destination,
@@ -1289,7 +1563,16 @@ fn lazy_collateral(program_id: &Address, accounts: &[AccountView], data: &[u8]) 
             amount: amount_out,
         }
         .invoke_signed(&[Signer::from(&seeds)])?;
-        #[cfg(not(feature = "cu-hot-compact-cpi"))]
+        #[cfg(not(feature = "cu-pinocchio-probe"))]
+        super::transfer_tokens(
+            vault,
+            destination,
+            authority,
+            token,
+            amount_out,
+            Some(&seeds),
+        )?;
+        #[cfg(all(not(feature = "cu-hot-compact-cpi"), feature = "cu-pinocchio-probe"))]
         return Err(ProgramError::InvalidInstructionData);
     }
     // The preflight authenticated the same distinct vault account
@@ -1310,7 +1593,7 @@ fn lazy_collateral(program_id: &Address, accounts: &[AccountView], data: &[u8]) 
 // first, then one distinct signer/destination pair per claim. Six
 // is the explicit research packet/fanout experiment; native capacity
 // remains eight. The original opcode 52 is unchanged.
-#[cfg(feature = "cu-hot-batch-claim")]
+#[cfg(any(feature = "cu-hot-batch-claim", not(feature = "cu-pinocchio-probe")))]
 fn batch_claim(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> ProgramResult {
     use hybrid_state::hot_market_probe::HotBatchClaim;
     const MAX: usize = 6;
@@ -1330,7 +1613,7 @@ fn batch_claim(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> P
     let quote = &accounts[2];
     let authority = &accounts[3];
     let token = &accounts[4];
-    if !market.owned_by(program_id) || token.address() != &pinocchio_token::ID {
+    if !market.owned_by(program_id) || token.address() != &TOKEN_ID {
         return Err(ProgramError::IncorrectProgramId);
     }
     if !market.is_writable()
@@ -1363,7 +1646,7 @@ fn batch_claim(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> P
             amount(quote, state.mint(1), state.authority())?,
         ];
         let mut claims = Vec::with_capacity(n);
-        for (i, row) in data[2..].chunks_exact(ROW).enumerate() {
+        for (i, row) in data[2..].as_chunks::<ROW>().0.iter().enumerate() {
             let maker = &accounts[5 + 2 * i];
             let dest = &accounts[6 + 2 * i];
             if !maker.is_signer() {
@@ -1373,7 +1656,7 @@ fn batch_claim(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> P
             if asset > 1 {
                 return Err(ProgramError::InvalidInstructionData);
             }
-            if !dest.is_writable() || !dest.owned_by(&pinocchio_token::ID) {
+            if !dest.is_writable() || !dest.owned_by(&TOKEN_ID) {
                 return Err(ProgramError::InvalidAccountData);
             }
             {
@@ -1400,7 +1683,7 @@ fn batch_claim(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> P
         if payouts.len() != n
             || payouts
                 .iter()
-                .zip(data[2..].chunks_exact(ROW))
+                .zip(data[2..].as_chunks::<ROW>().0.iter())
                 .any(|(p, r)| p.asset != r[0])
         {
             return Err(ProgramError::InvalidAccountData);
@@ -1408,12 +1691,20 @@ fn batch_claim(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> P
         (bump, payouts)
     };
     let bump_seed = [bump];
+    #[cfg(feature = "cu-pinocchio-probe")]
     let seeds = [
         Seed::from(b"vault-authority".as_slice()),
         Seed::from(market.address().as_array().as_slice()),
         Seed::from(bump_seed.as_slice()),
     ];
+    #[cfg(not(feature = "cu-pinocchio-probe"))]
+    let seeds = [
+        b"vault-authority".as_slice(),
+        market.address().as_array().as_slice(),
+        bump_seed.as_slice(),
+    ];
     for (i, p) in payouts.iter().enumerate() {
+        #[cfg(feature = "cu-pinocchio-probe")]
         Transfer {
             from: vaults[usize::from(p.asset)],
             to: &accounts[6 + 2 * i],
@@ -1421,6 +1712,15 @@ fn batch_claim(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> P
             amount: p.amount,
         }
         .invoke_signed(&[Signer::from(&seeds)])?;
+        #[cfg(not(feature = "cu-pinocchio-probe"))]
+        super::transfer_tokens(
+            vaults[usize::from(p.asset)],
+            &accounts[6 + 2 * i],
+            authority,
+            token,
+            p.amount,
+            Some(&seeds),
+        )?;
         // Both actual vault floors checked after every individual CPI.
         let post = [
             amount_after_classic_transfer(base)?,
@@ -1444,23 +1744,23 @@ pub(super) fn execute(
     match data.first() {
         Some(47) => return initialize(program_id, accounts, data),
         Some(12) => return claim(program_id, accounts, data),
-        Some(6 | 7 | 8 | 9) => return order(program_id, accounts, data),
+        Some(6..=9) => return order(program_id, accounts, data),
         Some(48 | 49) => return trade(program_id, accounts, data),
-        #[cfg(feature = "cu-hot-lazy")]
+        #[cfg(any(feature = "cu-hot-lazy", not(feature = "cu-pinocchio-probe")))]
         Some(50 | 51) => return lazy_trade(program_id, accounts, data),
-        #[cfg(feature = "cu-hot-lazy")]
+        #[cfg(any(feature = "cu-hot-lazy", not(feature = "cu-pinocchio-probe")))]
         Some(52) => return lazy_collateral(program_id, accounts, data),
-        #[cfg(feature = "cu-hot-passive")]
+        #[cfg(any(feature = "cu-hot-passive", not(feature = "cu-pinocchio-probe")))]
         Some(53 | 54) => return range_lifecycle(program_id, accounts, data),
-        #[cfg(feature = "cu-hot-passive")]
+        #[cfg(any(feature = "cu-hot-passive", not(feature = "cu-pinocchio-probe")))]
         Some(55 | 56) => return passive_trade(program_id, accounts, data),
-        #[cfg(feature = "cu-hot-mixed")]
+        #[cfg(any(feature = "cu-hot-mixed", not(feature = "cu-pinocchio-probe")))]
         Some(57 | 58) => return passive_trade(program_id, accounts, data),
-        #[cfg(feature = "cu-hot-batch-claim")]
+        #[cfg(any(feature = "cu-hot-batch-claim", not(feature = "cu-pinocchio-probe")))]
         Some(59) => return batch_claim(program_id, accounts, data),
         _ => {}
     }
-    #[cfg(feature = "cu-hot-lazy")]
+    #[cfg(any(feature = "cu-hot-lazy", not(feature = "cu-pinocchio-probe")))]
     if matches!(data.first(), Some(13 | 14)) {
         let market = accounts.first().ok_or(ProgramError::NotEnoughAccountKeys)?;
         let lazy = {
@@ -1476,7 +1776,7 @@ pub(super) fn execute(
     }
     let (market, maker, base, quote, destination, mint, authority, token) = match accounts {
         [m, k, b, q, d, mi, a, t] => (m, k, b, q, d, Some(mi), a, t),
-        #[cfg(feature = "cu-hot-compact-cpi")]
+        #[cfg(any(feature = "cu-hot-compact-cpi", not(feature = "cu-pinocchio-probe")))]
         [m, k, b, q, d, a, t] if data[0] == 14 => (m, k, b, q, d, None, a, t),
         _ => return Err(ProgramError::NotEnoughAccountKeys),
     };
@@ -1484,8 +1784,8 @@ pub(super) fn execute(
         return Err(ProgramError::MissingRequiredSignature);
     }
     if !market.owned_by(program_id)
-        || token.address() != &pinocchio_token::ID
-        || !destination.owned_by(&pinocchio_token::ID)
+        || token.address() != &TOKEN_ID
+        || !destination.owned_by(&TOKEN_ID)
     {
         return Err(ProgramError::IncorrectProgramId);
     }
@@ -1588,13 +1888,21 @@ pub(super) fn execute(
         (bump, decimals, floors)
     };
     let bump_seed = [bump];
+    #[cfg(feature = "cu-pinocchio-probe")]
     let seeds = [
         Seed::from(b"vault-authority".as_slice()),
         Seed::from(market.address().as_array().as_slice()),
         Seed::from(bump_seed.as_slice()),
     ];
+    #[cfg(not(feature = "cu-pinocchio-probe"))]
+    let seeds = [
+        b"vault-authority".as_slice(),
+        market.address().as_array().as_slice(),
+        bump_seed.as_slice(),
+    ];
     if let Some(mint) = mint {
         if deposit {
+            #[cfg(feature = "cu-pinocchio-probe")]
             TransferChecked {
                 from: destination,
                 mint,
@@ -1604,7 +1912,18 @@ pub(super) fn execute(
                 decimals,
             }
             .invoke()?;
+            #[cfg(not(feature = "cu-pinocchio-probe"))]
+            super::transfer_checked(
+                destination,
+                mint,
+                vault,
+                maker,
+                token,
+                (amount_out, decimals),
+                None,
+            )?;
         } else {
+            #[cfg(feature = "cu-pinocchio-probe")]
             TransferChecked {
                 from: vault,
                 mint,
@@ -1614,9 +1933,20 @@ pub(super) fn execute(
                 decimals,
             }
             .invoke_signed(&[Signer::from(&seeds)])?;
+            #[cfg(not(feature = "cu-pinocchio-probe"))]
+            super::transfer_checked(
+                vault,
+                mint,
+                destination,
+                authority,
+                token,
+                (amount_out, decimals),
+                Some(&seeds),
+            )?;
         }
     } else {
-        #[cfg(feature = "cu-hot-compact-cpi")]
+        #[cfg(any(feature = "cu-hot-compact-cpi", not(feature = "cu-pinocchio-probe")))]
+        #[cfg(feature = "cu-pinocchio-probe")]
         Transfer {
             from: vault,
             to: destination,
@@ -1624,7 +1954,16 @@ pub(super) fn execute(
             amount: amount_out,
         }
         .invoke_signed(&[Signer::from(&seeds)])?;
-        #[cfg(not(feature = "cu-hot-compact-cpi"))]
+        #[cfg(not(feature = "cu-pinocchio-probe"))]
+        super::transfer_tokens(
+            vault,
+            destination,
+            authority,
+            token,
+            amount_out,
+            Some(&seeds),
+        )?;
+        #[cfg(all(not(feature = "cu-hot-compact-cpi"), feature = "cu-pinocchio-probe"))]
         return Err(ProgramError::InvalidInstructionData);
     }
     // Verify real post-CPI amounts, not simply projected arithmetic.

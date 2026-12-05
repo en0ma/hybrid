@@ -19,18 +19,105 @@ solana_program::entrypoint!(process_instruction);
 
 // Research-only ELF: never used for full lifecycle or production.
 // Default binary and all existing features keep their original dispatch.
-#[cfg(all(not(feature = "no-entrypoint"), feature = "cu-hot-market-probe"))]
+#[cfg(all(
+    not(feature = "no-entrypoint"),
+    feature = "cu-hot-market-probe",
+    not(feature = "integrated-pinocchio-candidate")
+))]
 use research_hot_market::execute as process_pinocchio_probe;
+
+#[cfg(all(
+    not(feature = "no-entrypoint"),
+    feature = "integrated-pinocchio-candidate"
+))]
+fn process_integrated_pinocchio_candidate(
+    program_id: &pinocchio::address::Address,
+    accounts: &[pinocchio::account::AccountView],
+    data: &[u8],
+) -> pinocchio::ProgramResult {
+    use pinocchio::error::ProgramError;
+    // Classify once, before any mutation. Never fall back after execution.
+    let integrated = if integrated_abi::new_market_request(data) {
+        true
+    } else if let Some(market) = accounts.first() {
+        if market.owned_by(program_id) && market.data_len() >= integrated_abi::MAGIC.len() {
+            integrated_abi::integrated_header(&market.try_borrow()?)
+                .map_err(|_| ProgramError::InvalidAccountData)?
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+    if integrated {
+        if !integrated_abi::allowed_instruction(data) {
+            return Err(ProgramError::InvalidInstructionData);
+        }
+        return research_hot_market::execute(program_id, accounts, data);
+    }
+    match data.first() {
+        Some(0..=3) => {
+            legacy_diagnostics::execute(data).map_err(|_| ProgramError::InvalidInstructionData)
+        }
+        Some(4 | 5 | 10 | 22) => legacy_native_readonly::execute(program_id, accounts, data),
+        Some(6 | 7) => legacy_native_ask::execute(program_id, accounts, data),
+        Some(8 | 9) => legacy_native_ask::execute_bid(program_id, accounts, data),
+        Some(11) => legacy_native_custody::initialize_custody(program_id, accounts, data),
+        Some(12) => legacy_native_custody::initialize_balance(program_id, accounts),
+        Some(13 | 14) => legacy_native_custody::collateral(program_id, accounts, data),
+        Some(15 | 16 | 23 | 24) => legacy_native_buy::execute(program_id, accounts, data),
+        Some(17 | 18 | 25 | 26) => legacy_native_sell::execute(program_id, accounts, data),
+        Some(19) => legacy_native_custody::initialize_pool(program_id, accounts, data),
+        Some(20 | 21) => legacy_native_custody::passive_position(program_id, accounts, data),
+        Some(27) => legacy_native_page::close_detached(program_id, accounts, data),
+        Some(28) => legacy_native_page::recreate_tail(program_id, accounts, data),
+        Some(29..=32) => legacy_native_linked::process_linked_maker(program_id, accounts, data),
+        Some(33..=37) => legacy_native_passive::execute(program_id, accounts, data),
+        Some(38) => legacy_native_claim::process_frozen_claim_preflight(program_id, accounts, data),
+        Some(39) => legacy_native_claim::initialize_market_lazy_reserve(program_id, accounts, data),
+        Some(40) => legacy_native_claim::payout(program_id, accounts, data),
+        Some(41) => legacy_native_ask_seal::execute(program_id, accounts, data),
+        Some(42) => legacy_native_bid_seal::execute(program_id, accounts, data),
+        Some(43) => legacy_native_multilevel::preflight_multilevel_bid(program_id, accounts, data),
+        Some(44 | 45) => legacy_native_multipage_seal::execute(program_id, accounts, data),
+        Some(46) => legacy_native_passive::process_hybrid(program_id, accounts, data),
+        Some(47) => legacy_native_market_init::initialize_active_market(program_id, accounts, data),
+        Some(48) => legacy_native_direct_ask::execute(program_id, accounts, data),
+        _ => Err(ProgramError::InvalidInstructionData),
+    }
+}
 #[cfg(all(
     not(feature = "no-entrypoint"),
     feature = "cu-pinocchio-probe",
     not(feature = "cu-hot-market-probe")
 ))]
 use research_pinocchio_withdraw::execute as process_pinocchio_probe;
-#[cfg(feature = "cu-hot-market-probe")]
+#[cfg(any(
+    all(feature = "optimized-integrated", not(feature = "cu-pinocchio-probe")),
+    all(
+        feature = "integrated-pinocchio-candidate",
+        not(feature = "no-entrypoint")
+    )
+))]
+mod integrated_abi;
+#[cfg(all(feature = "optimized-integrated", not(feature = "cu-pinocchio-probe")))]
+mod integrated_dispatch;
+#[cfg(any(
+    feature = "cu-hot-market-probe",
+    all(feature = "optimized-integrated", not(feature = "cu-pinocchio-probe"))
+))]
 mod research_hot_market;
-#[cfg(all(not(feature = "no-entrypoint"), feature = "cu-pinocchio-probe"))]
+#[cfg(all(
+    not(feature = "no-entrypoint"),
+    feature = "cu-pinocchio-probe",
+    not(feature = "integrated-pinocchio-candidate")
+))]
 pinocchio::program_entrypoint!(process_pinocchio_probe, 32);
+#[cfg(all(
+    not(feature = "no-entrypoint"),
+    feature = "integrated-pinocchio-candidate"
+))]
+pinocchio::program_entrypoint!(process_integrated_pinocchio_candidate, 64);
 #[cfg(all(not(feature = "no-entrypoint"), feature = "cu-pinocchio-probe"))]
 pinocchio::default_allocator!();
 #[cfg(feature = "cu-pinocchio-probe")]
@@ -80,6 +167,82 @@ mod lazy_bid_execute;
 mod lazy_multilevel_bid;
 mod lazy_multipage_bid_execute;
 mod lazy_reserve;
+mod legacy_diagnostics;
+#[cfg(all(
+    feature = "integrated-pinocchio-candidate",
+    not(feature = "no-entrypoint")
+))]
+mod legacy_native_ask;
+#[cfg(all(
+    feature = "integrated-pinocchio-candidate",
+    not(feature = "no-entrypoint")
+))]
+mod legacy_native_ask_seal;
+#[cfg(all(
+    feature = "integrated-pinocchio-candidate",
+    not(feature = "no-entrypoint")
+))]
+mod legacy_native_bid_seal;
+#[cfg(all(
+    feature = "integrated-pinocchio-candidate",
+    not(feature = "no-entrypoint")
+))]
+mod legacy_native_buy;
+#[cfg(all(
+    feature = "integrated-pinocchio-candidate",
+    not(feature = "no-entrypoint")
+))]
+mod legacy_native_claim;
+#[cfg(all(
+    feature = "integrated-pinocchio-candidate",
+    not(feature = "no-entrypoint")
+))]
+mod legacy_native_custody;
+#[cfg(all(
+    feature = "integrated-pinocchio-candidate",
+    not(feature = "no-entrypoint")
+))]
+mod legacy_native_direct_ask;
+#[cfg(all(
+    feature = "integrated-pinocchio-candidate",
+    not(feature = "no-entrypoint")
+))]
+mod legacy_native_linked;
+#[cfg(all(
+    feature = "integrated-pinocchio-candidate",
+    not(feature = "no-entrypoint")
+))]
+mod legacy_native_market_init;
+#[cfg(all(
+    feature = "integrated-pinocchio-candidate",
+    not(feature = "no-entrypoint")
+))]
+mod legacy_native_multilevel;
+#[cfg(all(
+    feature = "integrated-pinocchio-candidate",
+    not(feature = "no-entrypoint")
+))]
+mod legacy_native_multipage_seal;
+#[cfg(all(
+    feature = "integrated-pinocchio-candidate",
+    not(feature = "no-entrypoint")
+))]
+mod legacy_native_page;
+#[cfg(all(
+    feature = "integrated-pinocchio-candidate",
+    not(feature = "no-entrypoint")
+))]
+mod legacy_native_passive;
+#[cfg(all(
+    feature = "integrated-pinocchio-candidate",
+    not(feature = "no-entrypoint")
+))]
+mod legacy_native_readonly;
+#[cfg(all(
+    feature = "integrated-pinocchio-candidate",
+    not(feature = "no-entrypoint")
+))]
+mod legacy_native_sell;
 mod linked_maker;
 mod market_init;
 mod multipage_buy;
@@ -104,6 +267,13 @@ pub fn process_instruction(
     accounts: &[AccountInfo],
     data: &[u8],
 ) -> ProgramResult {
+    #[cfg(all(feature = "optimized-integrated", not(feature = "cu-pinocchio-probe")))]
+    if integrated_dispatch::is_integrated(program_id, accounts, data)? {
+        if !integrated_abi::allowed_instruction(data) {
+            return Err(ProgramError::InvalidInstructionData);
+        }
+        return research_hot_market::execute(program_id, accounts, data);
+    }
     if matches!(
         data.first(),
         Some(13..=18 | 20 | 21 | 23..=26 | 33..=37 | 40..=42 | 44 | 45 | 48)
@@ -197,73 +367,9 @@ fn dispatch_instruction(
     data: &[u8],
 ) -> ProgramResult {
     match data.first().copied() {
-        Some(0) => Ok(()),
-        Some(1) => {
-            let state = hybrid_engine::PassiveState {
-                sqrt_price_x64: hybrid_engine::Q64,
-                liquidity: 1_000_000,
-            };
-            hybrid_engine::quote_quote_in_for_base_out(state, 10_000)
-                .map(|_| ())
-                .map_err(|_| ProgramError::InvalidInstructionData)
+        Some(0..=3) => {
+            legacy_diagnostics::execute(data).map_err(|_| ProgramError::InvalidInstructionData)
         }
-        Some(2) => {
-            let market = hybrid_engine::HybridMarket {
-                passive: hybrid_engine::PassiveState {
-                    sqrt_price_x64: hybrid_engine::Q64,
-                    liquidity: 1_000_000,
-                },
-                best_ask: Some(hybrid_engine::LimitAsk {
-                    price_x64: hybrid_engine::Q64,
-                    sqrt_price_x64: hybrid_engine::Q64,
-                    base_qty: 5_000,
-                }),
-            };
-            hybrid_engine::quote_buy_exact_in(market, 10_000)
-                .map(|_| ())
-                .map_err(|_| ProgramError::InvalidInstructionData)
-        }
-        Some(3) => {
-            let step = hybrid_engine::Q64 / 200;
-            let ask_1_sqrt = hybrid_engine::Q64;
-            let ask_2_sqrt = hybrid_engine::Q64 + step * 2;
-            let asks = [
-                hybrid_engine::LimitAsk {
-                    price_x64: hybrid_engine::spot_price_x64(ask_1_sqrt)
-                        .map_err(|_| ProgramError::InvalidInstructionData)?,
-                    sqrt_price_x64: ask_1_sqrt,
-                    base_qty: 1_000,
-                },
-                hybrid_engine::LimitAsk {
-                    price_x64: hybrid_engine::spot_price_x64(ask_2_sqrt)
-                        .map_err(|_| ProgramError::InvalidInstructionData)?,
-                    sqrt_price_x64: ask_2_sqrt,
-                    base_qty: 2_000,
-                },
-            ];
-            let boundaries = [
-                hybrid_engine::PassiveBoundary {
-                    sqrt_price_x64: hybrid_engine::Q64 + step,
-                    liquidity_after: 1_500_000,
-                },
-                hybrid_engine::PassiveBoundary {
-                    sqrt_price_x64: hybrid_engine::Q64 + step * 3,
-                    liquidity_after: 2_000_000,
-                },
-            ];
-            hybrid_engine::quote_buy_exact_in_levels(
-                hybrid_engine::PassiveState {
-                    sqrt_price_x64: hybrid_engine::Q64,
-                    liquidity: 1_000_000,
-                },
-                &asks,
-                &boundaries,
-                20_000,
-            )
-            .map(|_| ())
-            .map_err(|_| ProgramError::InvalidInstructionData)
-        }
-
         Some(4) => process_state_backed_match(_accounts),
         Some(5) => process_multipage_state_backed_match(_program_id, _accounts, data),
         Some(6) | Some(7) => process_active_order(_program_id, _accounts, data),
