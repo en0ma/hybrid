@@ -1,6 +1,11 @@
 use super::legacy_native_ask::store_maker_balance;
-use super::legacy_native_ask_seal::{shared_claim_root, shared_epoch_commitment, token_amount, validate_bid_custody_token_accounts};
-use super::legacy_native_custody::{create_pda, load_custody, load_lazy_reserve, store_custody, transfer_checked, verify_aggregate_coverage};
+use super::legacy_native_ask_seal::{
+    shared_claim_root, shared_epoch_commitment, token_amount, validate_bid_custody_token_accounts,
+};
+use super::legacy_native_custody::{
+    create_pda, load_custody, load_lazy_reserve, store_custody, transfer_checked,
+    verify_aggregate_coverage,
+};
 use super::legacy_native_readonly::{load_active_bid_page, load_owner_page_box, owner_tag};
 use super::PASSIVE_FEE_BPS;
 use pinocchio::{account::AccountView, address::Address, error::ProgramError, ProgramResult};
@@ -17,7 +22,11 @@ pub(super) fn load_maker_balance_for_owner(
     }
     let owner_key = Pubkey::new_from_array(owner);
     let (expected, _) = Pubkey::find_program_address(
-        &[b"maker-balance", market.address().as_array(), owner_key.as_ref()],
+        &[
+            b"maker-balance",
+            market.address().as_array(),
+            owner_key.as_ref(),
+        ],
         &Pubkey::new_from_array(*program_id.as_array()),
     );
     if balance.address().as_array() != &expected.to_bytes() {
@@ -234,7 +243,9 @@ fn execute_and_seal_bid_impl(
         &[b"bid-page", market_account.address().as_array(), &page_id],
         &Pubkey::new_from_array(*program_id.as_array()),
     );
-    if bid_account.address().as_array() != &expected_page.to_bytes() || market.bid_owner_tag() != owner_tag(owner_account.address()) {
+    if bid_account.address().as_array() != &expected_page.to_bytes()
+        || market.bid_owner_tag() != owner_tag(owner_account.address())
+    {
         return Err(ProgramError::InvalidSeeds);
     }
     let mut bids = load_active_bid_page(bid_account)?;
@@ -301,7 +312,9 @@ fn execute_and_seal_bid_impl(
     let mut updated_maker_balances = Vec::with_capacity(weights.len());
     for (index, (account, owner)) in maker_balance_accounts.iter().zip(&owners).enumerate() {
         if !account.is_writable()
-            || fixed_accounts.iter().any(|fixed| fixed.address() == account.address())
+            || fixed_accounts
+                .iter()
+                .any(|fixed| fixed.address() == account.address())
             || maker_balance_accounts[..index]
                 .iter()
                 .any(|previous| previous.address() == account.address())
@@ -410,7 +423,11 @@ fn execute_and_seal_bid_impl(
         payer,
         epoch_account,
         system_program,
-        &[b"frozen-epoch", market_account.address().as_array(), &id_bytes],
+        &[
+            b"frozen-epoch",
+            market_account.address().as_array(),
+            &id_bytes,
+        ],
         epoch_bump,
         epoch_bytes,
     )?;
@@ -430,7 +447,11 @@ fn execute_and_seal_bid_impl(
         None,
     )?;
     let bump = [authority_bump];
-    let seeds: &[&[u8]] = &[b"vault-authority", market_account.address().as_array(), &bump];
+    let seeds: &[&[u8]] = &[
+        b"vault-authority",
+        market_account.address().as_array(),
+        &bump,
+    ];
     transfer_checked(
         quote_vault,
         quote_mint,
@@ -449,12 +470,13 @@ fn execute_and_seal_bid_impl(
     {
         let mut bytes = bid_account.try_borrow_mut()?;
         bids.encode_into(&mut bytes)
-        .map_err(|_| ProgramError::InvalidAccountData)?;
+            .map_err(|_| ProgramError::InvalidAccountData)?;
     }
     {
         let mut bytes = owner_account.try_borrow_mut()?;
-        owner_page.encode_into(&mut bytes)
-        .map_err(|_| ProgramError::InvalidAccountData)?;
+        owner_page
+            .encode_into(&mut bytes)
+            .map_err(|_| ProgramError::InvalidAccountData)?;
     }
     // Refunds only reclassify free/locked quote, never move SPL tokens.
     for (account, balance) in maker_balance_accounts.iter().zip(&updated_maker_balances) {
@@ -470,16 +492,24 @@ fn execute_and_seal_bid_impl(
     Ok(())
 }
 
-
-pub(super) fn execute(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> ProgramResult {
+pub(super) fn execute(
+    program_id: &Address,
+    accounts: &[AccountView],
+    data: &[u8],
+) -> ProgramResult {
     let market = accounts.first().ok_or(ProgramError::NotEnoughAccountKeys)?;
-    if !market.owned_by(program_id) { return Err(ProgramError::IncorrectProgramId); }
+    if !market.owned_by(program_id) {
+        return Err(ProgramError::IncorrectProgramId);
+    }
     let header = hybrid_state::MarketHeader::decode_from(&market.try_borrow()?)
         .map_err(|_| ProgramError::InvalidAccountData)?;
     if header.flags & super::MARKET_FLAG_AGGREGATE_GUARD == 0 {
         return execute_and_seal_bid(program_id, accounts, data);
     }
-    let split = accounts.len().checked_sub(4).ok_or(ProgramError::NotEnoughAccountKeys)?;
+    let split = accounts
+        .len()
+        .checked_sub(4)
+        .ok_or(ProgramError::NotEnoughAccountKeys)?;
     let (inner, tail) = accounts.split_at(split);
     let custody = inner.get(1).ok_or(ProgramError::NotEnoughAccountKeys)?;
     let guard = [&tail[0], &tail[1], &tail[2], &tail[3]];

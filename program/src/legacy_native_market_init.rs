@@ -55,12 +55,17 @@ pub(super) fn initialize_active_market(
     let mut bumps = [0u8; 4];
     for (i, (seed, _)) in specs.iter().enumerate() {
         let target = &accounts[9 + i];
-        let (expected, bump) =
-            Pubkey::find_program_address(&[seed, market.address().as_array(), &index], &Pubkey::new_from_array(*program_id.as_array()));
+        let (expected, bump) = Pubkey::find_program_address(
+            &[seed, market.address().as_array(), &index],
+            &Pubkey::new_from_array(*program_id.as_array()),
+        );
         if target.address().as_array() != &expected.to_bytes() {
             return Err(ProgramError::InvalidSeeds);
         }
-        if !target.owned_by(&Address::new_from_array([0; 32])) || target.data_len() != 0 || !target.is_writable() {
+        if !target.owned_by(&Address::new_from_array([0; 32]))
+            || target.data_len() != 0
+            || !target.is_writable()
+        {
             return Err(ProgramError::InvalidAccountData);
         }
         bumps[i] = bump;

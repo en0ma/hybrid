@@ -620,7 +620,11 @@ pub(super) fn execute(
 /// then page/owner pairs and maker balances. Header: 46, legs, LPs, pages.
 /// The initial snapshot follows the legs; each leg observes live state.
 #[inline(never)]
-pub fn process_hybrid(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> ProgramResult {
+pub fn process_hybrid(
+    program_id: &Address,
+    accounts: &[AccountView],
+    data: &[u8],
+) -> ProgramResult {
     if data.len() < 4
         || !(1..=8).contains(&data[1])
         || !(1..=8).contains(&data[2])
@@ -696,7 +700,12 @@ pub fn process_hybrid(program_id: &Address, accounts: &[AccountView], data: &[u8
     // Subsequent legs cannot replace these accounts: active and passive
     // handlers write only settlement state and use the canonical SPL
     // transfer instructions. Re-read live liabilities after each leg.
-    super::legacy_native_custody::verify_aggregate_coverage(program_id, market, &accounts[1], guard)?;
+    super::legacy_native_custody::verify_aggregate_coverage(
+        program_id,
+        market,
+        &accounts[1],
+        guard,
+    )?;
     for leg in data[4..end].as_chunks::<21>().0 {
         let live_book = &book[..2 * live_pages];
         if leg[1] != side {
@@ -751,7 +760,9 @@ pub fn process_hybrid(program_id: &Address, accounts: &[AccountView], data: &[u8
         verify_hybrid_live_coverage(&accounts[1], guard)?;
     }
     let spent = input_before
-        .checked_sub(super::legacy_native_custody::checked_token_amount(input_account)?)
+        .checked_sub(super::legacy_native_custody::checked_token_amount(
+            input_account,
+        )?)
         .ok_or(ProgramError::InvalidAccountData)?;
     let received = super::legacy_native_custody::checked_token_amount(output_account)?
         .checked_sub(output_before)
@@ -790,4 +801,3 @@ fn verify_hybrid_live_coverage(
         )
         .map_err(|_| ProgramError::InsufficientFunds)
 }
-

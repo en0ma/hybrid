@@ -1,4 +1,7 @@
-use super::legacy_native_custody::{create_pda, load_custody, load_lazy_reserve, mint_decimals, store_custody, token_account_fields, transfer_checked, verify_aggregate_coverage};
+use super::legacy_native_custody::{
+    create_pda, load_custody, load_lazy_reserve, mint_decimals, store_custody,
+    token_account_fields, transfer_checked, verify_aggregate_coverage,
+};
 use super::legacy_native_readonly::{load_active_ask_page, load_owner_page_box};
 use super::PASSIVE_FEE_BPS;
 use pinocchio::{account::AccountView, address::Address, error::ProgramError, ProgramResult};
@@ -9,106 +12,105 @@ mod shared {
     const EPOCH_DOMAIN: &[u8] = b"HYBRID_LAZY_PUBKEY_EPOCH_V1\0";
     const LEAF_DOMAIN: &[u8] = b"HYBRID_MAKER_PUBKEY_CLAIM_V1\0";
     const NODE_DOMAIN: &[u8] = b"HYBRID_MAKER_PUBKEY_NODE_V1\0";
-#[inline(never)]
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn shared_epoch_commitment(
-    market: &Pubkey,
-    program: &Pubkey,
-    genesis: &[u8; 32],
-    epoch: (u64, u128),
-    owners: &[[u8; 32]],
-    weights: &[u64],
-    totals: [u64; 6],
-    side: u8,
-) -> Result<[u8; 32], ProgramError> {
-    if weights.is_empty() || weights.len() > MAX_LAZY_SEATS || owners.len() != weights.len() {
-        return Err(ProgramError::InvalidAccountData);
-    }
-    // 16 maker rows at 44 bytes each plus the 201-byte epoch envelope
-    // require 905 bytes. Keep fixed capacity for bounded SBF hashing.
-    let mut bytes = [0u8; 928];
-    let mut used = 0usize;
-    let mut append = |part: &[u8]| {
-        let end = used + part.len();
-        bytes[used..end].copy_from_slice(part);
-        used = end;
-    };
-    append(EPOCH_DOMAIN);
-    append(market.as_ref());
-    append(program.as_ref());
-    append(genesis);
-    append(&epoch.0.to_le_bytes());
-    append(&epoch.1.to_le_bytes());
-    append(&[side]);
-    append(&(weights.len() as u32).to_le_bytes());
-    for (index, (owner, weight)) in owners.iter().zip(weights).enumerate() {
-        append(&(index as u32).to_le_bytes());
-        append(owner);
-        append(&weight.to_le_bytes());
-    }
-    for amount in totals {
-        append(&amount.to_le_bytes());
-    }
-    Ok(solana_program::hash::hash(&bytes[..used]).to_bytes())
-}
-
-#[inline(never)]
-pub(crate) fn shared_claim_root(
-    epoch_commitment: &[u8; 32],
-    owners: &[[u8; 32]],
-    weights: &[u64],
-    allocations: &[[u64; 6]],
-) -> Result<[u8; 32], ProgramError> {
-    if owners.is_empty()
-        || owners.len() > MAX_LAZY_SEATS
-        || owners.len() != weights.len()
-        || weights.len() != allocations.len()
-    {
-        return Err(ProgramError::InvalidAccountData);
-    }
-    // In-place binary Merkle reduction needs only sixteen fixed hashes.
-    // Odd final leaves are duplicated, matching Rust and SDK proofs.
-    let mut nodes = [[0u8; 32]; MAX_LAZY_SEATS];
-    for (index, ((maker, weight), allocation)) in
-        owners.iter().zip(weights).zip(allocations).enumerate()
-    {
-        let seat = (index as u32).to_le_bytes();
-        let amounts = allocation.map(u64::to_le_bytes);
-        nodes[index] = solana_program::hash::hashv(&[
-            LEAF_DOMAIN,
-            epoch_commitment,
-            &seat,
-            maker,
-            &weight.to_le_bytes(),
-            &amounts[0],
-            &amounts[1],
-            &amounts[2],
-            &amounts[3],
-            &amounts[4],
-            &amounts[5],
-        ])
-        .to_bytes();
-    }
-    let mut count = owners.len();
-    while count > 1 {
-        let next = count.div_ceil(2);
-        for index in 0..next {
-            let left = nodes[index * 2];
-            let right = if index * 2 + 1 < count {
-                nodes[index * 2 + 1]
-            } else {
-                left
-            };
-            nodes[index] = solana_program::hash::hashv(&[NODE_DOMAIN, &left, &right]).to_bytes();
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn shared_epoch_commitment(
+        market: &Pubkey,
+        program: &Pubkey,
+        genesis: &[u8; 32],
+        epoch: (u64, u128),
+        owners: &[[u8; 32]],
+        weights: &[u64],
+        totals: [u64; 6],
+        side: u8,
+    ) -> Result<[u8; 32], ProgramError> {
+        if weights.is_empty() || weights.len() > MAX_LAZY_SEATS || owners.len() != weights.len() {
+            return Err(ProgramError::InvalidAccountData);
         }
-        count = next;
+        // 16 maker rows at 44 bytes each plus the 201-byte epoch envelope
+        // require 905 bytes. Keep fixed capacity for bounded SBF hashing.
+        let mut bytes = [0u8; 928];
+        let mut used = 0usize;
+        let mut append = |part: &[u8]| {
+            let end = used + part.len();
+            bytes[used..end].copy_from_slice(part);
+            used = end;
+        };
+        append(EPOCH_DOMAIN);
+        append(market.as_ref());
+        append(program.as_ref());
+        append(genesis);
+        append(&epoch.0.to_le_bytes());
+        append(&epoch.1.to_le_bytes());
+        append(&[side]);
+        append(&(weights.len() as u32).to_le_bytes());
+        for (index, (owner, weight)) in owners.iter().zip(weights).enumerate() {
+            append(&(index as u32).to_le_bytes());
+            append(owner);
+            append(&weight.to_le_bytes());
+        }
+        for amount in totals {
+            append(&amount.to_le_bytes());
+        }
+        Ok(solana_program::hash::hash(&bytes[..used]).to_bytes())
     }
-    Ok(nodes[0])
-}
 
-
+    #[inline(never)]
+    pub(crate) fn shared_claim_root(
+        epoch_commitment: &[u8; 32],
+        owners: &[[u8; 32]],
+        weights: &[u64],
+        allocations: &[[u64; 6]],
+    ) -> Result<[u8; 32], ProgramError> {
+        if owners.is_empty()
+            || owners.len() > MAX_LAZY_SEATS
+            || owners.len() != weights.len()
+            || weights.len() != allocations.len()
+        {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        // In-place binary Merkle reduction needs only sixteen fixed hashes.
+        // Odd final leaves are duplicated, matching Rust and SDK proofs.
+        let mut nodes = [[0u8; 32]; MAX_LAZY_SEATS];
+        for (index, ((maker, weight), allocation)) in
+            owners.iter().zip(weights).zip(allocations).enumerate()
+        {
+            let seat = (index as u32).to_le_bytes();
+            let amounts = allocation.map(u64::to_le_bytes);
+            nodes[index] = solana_program::hash::hashv(&[
+                LEAF_DOMAIN,
+                epoch_commitment,
+                &seat,
+                maker,
+                &weight.to_le_bytes(),
+                &amounts[0],
+                &amounts[1],
+                &amounts[2],
+                &amounts[3],
+                &amounts[4],
+                &amounts[5],
+            ])
+            .to_bytes();
+        }
+        let mut count = owners.len();
+        while count > 1 {
+            let next = count.div_ceil(2);
+            for index in 0..next {
+                let left = nodes[index * 2];
+                let right = if index * 2 + 1 < count {
+                    nodes[index * 2 + 1]
+                } else {
+                    left
+                };
+                nodes[index] =
+                    solana_program::hash::hashv(&[NODE_DOMAIN, &left, &right]).to_bytes();
+            }
+            count = next;
+        }
+        Ok(nodes[0])
+    }
 }
-pub(super) use shared::{shared_epoch_commitment, shared_claim_root};
+pub(super) use shared::{shared_claim_root, shared_epoch_commitment};
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn validate_bid_custody_token_accounts(
@@ -212,9 +214,7 @@ fn epoch_commitment(
     if weights.len() > MAX_LAZY_SEATS {
         return Err(ProgramError::InvalidAccountData);
     }
-    shared_epoch_commitment(
-        market, program, genesis, epoch, owners, weights, totals, 0,
-    )
+    shared_epoch_commitment(market, program, genesis, epoch, owners, weights, totals, 0)
 }
 
 fn sealed_claim_root(
@@ -353,7 +353,9 @@ fn execute_and_seal_ask_impl(
         &[b"ask-page", market_account.address().as_array(), &page_id],
         &Pubkey::new_from_array(*program_id.as_array()),
     );
-    if ask_account.address().as_array() != &expected_page.to_bytes() || market.reserved2 != *owner_account.address().as_array() {
+    if ask_account.address().as_array() != &expected_page.to_bytes()
+        || market.reserved2 != *owner_account.address().as_array()
+    {
         return Err(ProgramError::InvalidSeeds);
     }
     let mut asks = load_active_ask_page(ask_account)?;
@@ -502,7 +504,11 @@ fn execute_and_seal_ask_impl(
         payer,
         epoch_account,
         system_program,
-        &[b"frozen-epoch", market_account.address().as_array(), &id_bytes],
+        &[
+            b"frozen-epoch",
+            market_account.address().as_array(),
+            &id_bytes,
+        ],
         epoch_bump,
         epoch_bytes,
     )?;
@@ -522,7 +528,11 @@ fn execute_and_seal_ask_impl(
         None,
     )?;
     let bump = [authority_bump];
-    let seeds: &[&[u8]] = &[b"vault-authority", market_account.address().as_array(), &bump];
+    let seeds: &[&[u8]] = &[
+        b"vault-authority",
+        market_account.address().as_array(),
+        &bump,
+    ];
     transfer_checked(
         base_vault,
         base_mint,
@@ -541,12 +551,13 @@ fn execute_and_seal_ask_impl(
     {
         let mut bytes = ask_account.try_borrow_mut()?;
         asks.encode_into(&mut bytes)
-        .map_err(|_| ProgramError::InvalidAccountData)?;
+            .map_err(|_| ProgramError::InvalidAccountData)?;
     }
     {
         let mut bytes = owner_account.try_borrow_mut()?;
-        owner_page.encode_into(&mut bytes)
-        .map_err(|_| ProgramError::InvalidAccountData)?;
+        owner_page
+            .encode_into(&mut bytes)
+            .map_err(|_| ProgramError::InvalidAccountData)?;
     }
     store_custody(custody_account, &custody)?;
     {
@@ -558,16 +569,24 @@ fn execute_and_seal_ask_impl(
     Ok(())
 }
 
-
-pub(super) fn execute(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> ProgramResult {
+pub(super) fn execute(
+    program_id: &Address,
+    accounts: &[AccountView],
+    data: &[u8],
+) -> ProgramResult {
     let market = accounts.first().ok_or(ProgramError::NotEnoughAccountKeys)?;
-    if !market.owned_by(program_id) { return Err(ProgramError::IncorrectProgramId); }
+    if !market.owned_by(program_id) {
+        return Err(ProgramError::IncorrectProgramId);
+    }
     let header = hybrid_state::MarketHeader::decode_from(&market.try_borrow()?)
         .map_err(|_| ProgramError::InvalidAccountData)?;
     if header.flags & super::MARKET_FLAG_AGGREGATE_GUARD == 0 {
         return execute_and_seal_ask(program_id, accounts, data);
     }
-    let split = accounts.len().checked_sub(4).ok_or(ProgramError::NotEnoughAccountKeys)?;
+    let split = accounts
+        .len()
+        .checked_sub(4)
+        .ok_or(ProgramError::NotEnoughAccountKeys)?;
     let (inner, tail) = accounts.split_at(split);
     let custody = inner.get(1).ok_or(ProgramError::NotEnoughAccountKeys)?;
     let guard = [&tail[0], &tail[1], &tail[2], &tail[3]];

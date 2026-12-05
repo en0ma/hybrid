@@ -4,9 +4,12 @@ use super::legacy_native_ask_seal::{token_amount, validate_bid_custody_token_acc
 use super::legacy_native_bid_seal as lazy_bid_execute;
 use super::legacy_native_bid_seal::load_maker_balance_for_owner;
 use super::legacy_native_buy as multipage_buy;
-use super::legacy_native_sell as multipage_sell;
-use super::legacy_native_custody::{create_pda, load_custody, load_lazy_reserve, store_custody, transfer_checked, verify_aggregate_coverage};
+use super::legacy_native_custody::{
+    create_pda, load_custody, load_lazy_reserve, store_custody, transfer_checked,
+    verify_aggregate_coverage,
+};
 use super::legacy_native_readonly::owner_tag;
+use super::legacy_native_sell as multipage_sell;
 use super::PASSIVE_FEE_BPS;
 use pinocchio::{account::AccountView, address::Address, error::ProgramError, ProgramResult};
 use solana_program::pubkey::Pubkey;
@@ -160,7 +163,9 @@ pub(super) fn execute_and_seal_multipage(
     if !taker.is_signer() || !payer.is_signer() || !payer.is_writable() {
         return Err(ProgramError::MissingRequiredSignature);
     }
-    if token_program.address() != &pinocchio_token::ID || system_program.address().as_array() != &[0; 32] {
+    if token_program.address() != &pinocchio_token::ID
+        || system_program.address().as_array() != &[0; 32]
+    {
         return Err(ProgramError::IncorrectProgramId);
     }
     if fixed.iter().enumerate().any(|(i, account)| {
@@ -259,9 +264,7 @@ pub(super) fn execute_and_seal_multipage(
     let (old_base_floor, old_quote_floor) = reserve
         .vault_floor(custody.total_base, custody.total_quote)
         .map_err(|_| ProgramError::InvalidAccountData)?;
-    if token_amount(base_vault)? < old_base_floor
-        || token_amount(quote_vault)? < old_quote_floor
-    {
+    if token_amount(base_vault)? < old_base_floor || token_amount(quote_vault)? < old_quote_floor {
         return Err(ProgramError::InsufficientFunds);
     }
 
@@ -372,7 +375,9 @@ pub(super) fn execute_and_seal_multipage(
             let epoch_account = if index == 0 { epoch_0 } else { epoch_1 };
             // build_bid_epoch_header authenticates the epoch PDA seeds;
             // avoid deriving the same key twice in this hot SBF path.
-            if !epoch_account.owned_by(&Address::new_from_array([0; 32])) || epoch_account.data_len() != 0 {
+            if !epoch_account.owned_by(&Address::new_from_array([0; 32]))
+                || epoch_account.data_len() != 0
+            {
                 return Err(ProgramError::InvalidSeeds);
             }
             let totals = tick.totals();
@@ -483,7 +488,9 @@ pub(super) fn execute_and_seal_multipage(
             let epoch_account = if index == 0 { epoch_0 } else { epoch_1 };
             // build_ask_epoch_header authenticates the epoch PDA seeds;
             // avoid deriving the same key twice in this hot SBF path.
-            if !epoch_account.owned_by(&Address::new_from_array([0; 32])) || epoch_account.data_len() != 0 {
+            if !epoch_account.owned_by(&Address::new_from_array([0; 32]))
+                || epoch_account.data_len() != 0
+            {
                 return Err(ProgramError::InvalidSeeds);
             }
             let totals = tick.totals();
@@ -555,7 +562,11 @@ pub(super) fn execute_and_seal_multipage(
             None,
         )?;
         let bump = [authority_bump];
-        let seeds: &[&[u8]] = &[b"vault-authority", market_account.address().as_array(), &bump];
+        let seeds: &[&[u8]] = &[
+            b"vault-authority",
+            market_account.address().as_array(),
+            &bump,
+        ];
         transfer_checked(
             quote_vault,
             quote_mint,
@@ -576,7 +587,11 @@ pub(super) fn execute_and_seal_multipage(
             None,
         )?;
         let bump = [authority_bump];
-        let seeds: &[&[u8]] = &[b"vault-authority", market_account.address().as_array(), &bump];
+        let seeds: &[&[u8]] = &[
+            b"vault-authority",
+            market_account.address().as_array(),
+            &bump,
+        ];
         transfer_checked(
             base_vault,
             base_mint,
@@ -609,15 +624,24 @@ pub(super) fn execute_and_seal_multipage(
     Ok(())
 }
 
-pub(super) fn execute(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> ProgramResult {
+pub(super) fn execute(
+    program_id: &Address,
+    accounts: &[AccountView],
+    data: &[u8],
+) -> ProgramResult {
     let market = accounts.first().ok_or(ProgramError::NotEnoughAccountKeys)?;
-    if !market.owned_by(program_id) { return Err(ProgramError::IncorrectProgramId); }
+    if !market.owned_by(program_id) {
+        return Err(ProgramError::IncorrectProgramId);
+    }
     let header = hybrid_state::MarketHeader::decode_from(&market.try_borrow()?)
         .map_err(|_| ProgramError::InvalidAccountData)?;
     if header.flags & super::MARKET_FLAG_AGGREGATE_GUARD == 0 {
         return execute_and_seal_multipage(program_id, accounts, data);
     }
-    let split = accounts.len().checked_sub(4).ok_or(ProgramError::NotEnoughAccountKeys)?;
+    let split = accounts
+        .len()
+        .checked_sub(4)
+        .ok_or(ProgramError::NotEnoughAccountKeys)?;
     let (inner, tail) = accounts.split_at(split);
     let custody = inner.get(1).ok_or(ProgramError::NotEnoughAccountKeys)?;
     let guard = [&tail[0], &tail[1], &tail[2], &tail[3]];

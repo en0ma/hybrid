@@ -1,7 +1,9 @@
 use super::legacy_native_ask::store_maker_balance;
 use super::legacy_native_ask_seal::{token_amount, validate_bid_custody_token_accounts};
 use super::legacy_native_bid_seal::load_maker_balance_for_owner;
-use super::legacy_native_custody::{load_custody, load_lazy_reserve, store_custody, transfer_checked, verify_aggregate_coverage};
+use super::legacy_native_custody::{
+    load_custody, load_lazy_reserve, store_custody, transfer_checked, verify_aggregate_coverage,
+};
 use super::legacy_native_readonly::{load_active_ask_page, load_owner_page_box};
 use super::PASSIVE_FEE_BPS;
 use pinocchio::{account::AccountView, address::Address, error::ProgramError, ProgramResult};
@@ -15,7 +17,11 @@ const MAX_MAKERS: usize = 16;
 /// token program, then one writable maker balance per resting order.
 /// No epoch, payer or system program is necessary.
 #[inline(never)]
-pub(super) fn execute_inner(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> ProgramResult {
+pub(super) fn execute_inner(
+    program_id: &Address,
+    accounts: &[AccountView],
+    data: &[u8],
+) -> ProgramResult {
     if data.len() != 17
         || data[0] != 48
         || accounts.len() < FIXED + 2
@@ -44,7 +50,10 @@ pub(super) fn execute_inner(program_id: &Address, accounts: &[AccountView], data
         return Err(ProgramError::InvalidAccountData);
     }
     for (index, account) in accounts.iter().enumerate() {
-        if accounts[index + 1..].iter().any(|a| a.address() == account.address()) {
+        if accounts[index + 1..]
+            .iter()
+            .any(|a| a.address() == account.address())
+        {
             return Err(ProgramError::InvalidAccountData);
         }
     }
@@ -72,7 +81,9 @@ pub(super) fn execute_inner(program_id: &Address, accounts: &[AccountView], data
         &Pubkey::new_from_array(*program_id.as_array()),
     )
     .0;
-    if ask_account.address().as_array() != &expected.to_bytes() || market.reserved2 != *owner_account.address().as_array() {
+    if ask_account.address().as_array() != &expected.to_bytes()
+        || market.reserved2 != *owner_account.address().as_array()
+    {
         return Err(ProgramError::InvalidSeeds);
     }
     let mut asks = load_active_ask_page(ask_account)?;
@@ -206,7 +217,11 @@ pub(super) fn execute_inner(program_id: &Address, accounts: &[AccountView], data
         (quote_in, custody.quote_decimals),
         None,
     )?;
-    let seeds: &[&[u8]] = &[b"vault-authority", market_account.address().as_array(), &bump];
+    let seeds: &[&[u8]] = &[
+        b"vault-authority",
+        market_account.address().as_array(),
+        &bump,
+    ];
     transfer_checked(
         base_vault,
         base_mint,
@@ -236,16 +251,24 @@ pub(super) fn execute_inner(program_id: &Address, accounts: &[AccountView], data
     Ok(())
 }
 
-
-pub(super) fn execute(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> ProgramResult {
+pub(super) fn execute(
+    program_id: &Address,
+    accounts: &[AccountView],
+    data: &[u8],
+) -> ProgramResult {
     let market = accounts.first().ok_or(ProgramError::NotEnoughAccountKeys)?;
-    if !market.owned_by(program_id) { return Err(ProgramError::IncorrectProgramId); }
+    if !market.owned_by(program_id) {
+        return Err(ProgramError::IncorrectProgramId);
+    }
     let header = hybrid_state::MarketHeader::decode_from(&market.try_borrow()?)
         .map_err(|_| ProgramError::InvalidAccountData)?;
     if header.flags & super::MARKET_FLAG_AGGREGATE_GUARD == 0 {
         return execute_inner(program_id, accounts, data);
     }
-    let split = accounts.len().checked_sub(4).ok_or(ProgramError::NotEnoughAccountKeys)?;
+    let split = accounts
+        .len()
+        .checked_sub(4)
+        .ok_or(ProgramError::NotEnoughAccountKeys)?;
     let (inner, tail) = accounts.split_at(split);
     let custody = inner.get(1).ok_or(ProgramError::NotEnoughAccountKeys)?;
     let guard = [&tail[0], &tail[1], &tail[2], &tail[3]];

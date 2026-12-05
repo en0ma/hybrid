@@ -172,12 +172,12 @@ mod legacy_diagnostics;
     feature = "integrated-pinocchio-candidate",
     not(feature = "no-entrypoint")
 ))]
-mod legacy_native_ask_seal;
+mod legacy_native_ask;
 #[cfg(all(
     feature = "integrated-pinocchio-candidate",
     not(feature = "no-entrypoint")
 ))]
-mod legacy_native_ask;
+mod legacy_native_ask_seal;
 #[cfg(all(
     feature = "integrated-pinocchio-candidate",
     not(feature = "no-entrypoint")
