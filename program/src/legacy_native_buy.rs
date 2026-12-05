@@ -351,7 +351,7 @@ pub(super) fn store_ask_owner_page(
 }
 
 
-fn load_maker_balance_checked(
+pub(super) fn load_maker_balance_checked(
     program_id: &Address,
     market: &AccountView,
     balance: &AccountView,
@@ -404,7 +404,7 @@ fn plan_active_buy(
     Ok(Box::new(plan))
 }
  
-fn transfer_tokens(source: &AccountView, destination: &AccountView, authority: &AccountView, token_program: &AccountView, amount: u64, seeds: Option<&[&[u8]]>) -> ProgramResult {
+pub(super) fn transfer_tokens(source: &AccountView, destination: &AccountView, authority: &AccountView, token_program: &AccountView, amount: u64, seeds: Option<&[&[u8]]>) -> ProgramResult {
     use pinocchio::cpi::{Seed, Signer};
     if token_program.address() != &pinocchio_token::ID {
         return Err(ProgramError::IncorrectProgramId);
