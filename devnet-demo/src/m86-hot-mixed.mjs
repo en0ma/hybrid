@@ -404,7 +404,7 @@ async function main(){
    await run("legacy-two-tick-bid-preflight",[meta(mk),meta(ep),meta(bal),meta(who,false,true)],Buffer.concat([Buffer.from([38]),payload]),[signer]);
    await run("legacy-two-tick-bid-payout",[meta(mk),meta(ep,true),meta(bal,true),meta(who,false,true),meta(custody),meta(reserve,true),meta(bv,true),meta(dest,true),meta(baseMint),meta(authority),meta(T),...guard],Buffer.concat([Buffer.from([40]),payload]),[signer]);
    fail(await amount(dest,baseMint,who)===before+10n,"Two-tick maker payout mismatch");
-   evidence.twoTickProof.push({epoch:pk(ep),root:root.toString("hex")});
+   evidence.twoTickBidProof.push({epoch:pk(ep),root:root.toString("hex")});
   }
   fail(await amount(bv,baseMint,authority)===0n&&await amount(qv,quoteMint,authority)===0n,"Two-tick vault conservation failed");
   }
