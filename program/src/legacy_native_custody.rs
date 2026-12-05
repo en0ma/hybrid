@@ -47,7 +47,7 @@ pub(super) fn initialize_balance(program_id: &Address, accounts: &[AccountView])
         .map_err(|_| ProgramError::InvalidAccountData)
 }
 
-fn load_custody(
+pub(super) fn load_custody(
     program_id: &Address,
     market: &AccountView,
     custody: &AccountView,
@@ -264,7 +264,7 @@ fn mint_decimals(account: &AccountView) -> Result<u8, ProgramError> {
     Ok(data[44])
 }
 
-fn token_account_fields(account: &AccountView) -> Result<([u8; 32], [u8; 32]), ProgramError> {
+pub(super) fn token_account_fields(account: &AccountView) -> Result<([u8; 32], [u8; 32]), ProgramError> {
     if !account.owned_by(&pinocchio_token::ID) {
         return Err(ProgramError::IncorrectProgramId);
     }
@@ -282,7 +282,7 @@ fn token_account_fields(account: &AccountView) -> Result<([u8; 32], [u8; 32]), P
     ))
 }
 
-fn store_custody(account: &AccountView, custody: &hybrid_state::CustodyState) -> ProgramResult {
+pub(super) fn store_custody(account: &AccountView, custody: &hybrid_state::CustodyState) -> ProgramResult {
     let mut data = account.try_borrow_mut()?;
     custody
         .encode_into(&mut data)
@@ -444,7 +444,7 @@ fn process_withdraw(program_id: &Address, accounts: &[AccountView], data: &[u8])
     store_custody(custody_account, &custody)
 }
 
-fn verify_aggregate_coverage(
+pub(super) fn verify_aggregate_coverage(
     program_id: &Address,
     market: &AccountView,
     custody_account: &AccountView,
