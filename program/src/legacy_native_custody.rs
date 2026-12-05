@@ -253,7 +253,7 @@ pub(super) fn initialize_custody(
         .map_err(|_| ProgramError::InvalidAccountData)
 }
 
-fn mint_decimals(account: &AccountView) -> Result<u8, ProgramError> {
+pub(super) fn mint_decimals(account: &AccountView) -> Result<u8, ProgramError> {
     if !account.owned_by(&pinocchio_token::ID) {
         return Err(ProgramError::IncorrectProgramId);
     }
@@ -510,7 +510,7 @@ pub(super) fn verify_aggregate_coverage(
     .map_err(|_| ProgramError::InsufficientFunds)
 }
 
-fn load_lazy_reserve(
+pub(super) fn load_lazy_reserve(
     program_id: &Address,
     market: &AccountView,
     account: &AccountView,

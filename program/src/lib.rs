@@ -73,6 +73,9 @@ fn process_integrated_pinocchio_candidate(
         Some(28) => legacy_native_page::recreate_tail(program_id, accounts, data),
         Some(29..=32) => legacy_native_linked::process_linked_maker(program_id, accounts, data),
         Some(33..=37) => legacy_native_passive::execute(program_id, accounts, data),
+        Some(38) => legacy_native_claim::process_frozen_claim_preflight(program_id, accounts, data),
+        Some(39) => legacy_native_claim::initialize_market_lazy_reserve(program_id, accounts, data),
+        Some(40) => legacy_native_claim::payout(program_id, accounts, data),
         _ => Err(ProgramError::InvalidInstructionData),
     }
 }
@@ -168,6 +171,11 @@ mod legacy_native_ask;
     not(feature = "no-entrypoint")
 ))]
 mod legacy_native_buy;
+#[cfg(all(
+    feature = "integrated-pinocchio-candidate",
+    not(feature = "no-entrypoint")
+))]
+mod legacy_native_claim;
 #[cfg(all(
     feature = "integrated-pinocchio-candidate",
     not(feature = "no-entrypoint")
