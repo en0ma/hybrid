@@ -564,6 +564,9 @@ pub(super) fn collateral(
     data: &[u8],
 ) -> ProgramResult {
     let market = accounts.first().ok_or(ProgramError::NotEnoughAccountKeys)?;
+    if !market.owned_by(program_id) {
+        return Err(ProgramError::IncorrectProgramId);
+    }
     let header = hybrid_state::MarketHeader::decode_from(&market.try_borrow()?)
         .map_err(|_| ProgramError::InvalidAccountData)?;
     let dispatch = |inner: &[AccountView]| match data.first() {

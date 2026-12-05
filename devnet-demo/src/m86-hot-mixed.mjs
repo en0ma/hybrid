@@ -236,6 +236,20 @@ async function main(){
   fail(await amount(bv,baseMint,authority)===250n&&await amount(qv,quoteMint,authority)===250n,"Legacy partial redemption mismatch");
   await run("legacy-lp-close",closeKeys,Buffer.concat([Buffer.from([21]),nonce,u64(2n),u128(500n)]),[maker]);
   fail(await amount(bv,baseMint,authority)===0n&&await amount(qv,quoteMint,authority)===0n&&await amount(bs,baseMint,owner)===1000n&&await amount(qs,quoteMint,owner)===1000n,"Legacy LP redemption conservation failed");
+  evidence.lpRejections=[];
+  const lpSnapshot=async()=>Promise.all([mk,custody,pool,position,bv,qv,bs,qs].map(async address=>{const a=await rpc.getAccountInfo(address,"finalized");return {owner:pk(a.owner),lamports:a.lamports,data:hash(a.data)};}));
+  const rejectLP=async(name,keys,data,signer)=>{
+   const before=await lpSnapshot(),{blockhash}=await rpc.getLatestBlockhash("confirmed");
+   const tx=new VersionedTransaction(new TransactionMessage({payerKey:f.payer.publicKey,recentBlockhash:blockhash,instructions:[ix(H,keys,data)]}).compileToV0Message());
+   tx.sign([f.payer,signer]);
+   const sim=await rpc.simulateTransaction(tx,{sigVerify:true,replaceRecentBlockhash:false,commitment:"confirmed"});
+   fail(sim.value.err!==null,"Legacy LP rejection unexpectedly succeeded "+name);
+   fail(JSON.stringify(before)===JSON.stringify(await lpSnapshot()),"Legacy LP rejection changed state "+name);
+   evidence.lpRejections.push({name,error:sim.value.err});
+  };
+  await rejectLP("closed-position-replay",closeKeys,Buffer.concat([Buffer.from([21]),nonce,u64(2n),u128(500n)]),maker);
+  const wrongOwnerKeys=closeKeys.slice();wrongOwnerKeys[4]=meta(taker,true,true);
+  await rejectLP("wrong-position-owner",wrongOwnerKeys,Buffer.concat([Buffer.from([21]),nonce]),f.taker);
   evidence.complete=true;
   await checkpoint();
  }
