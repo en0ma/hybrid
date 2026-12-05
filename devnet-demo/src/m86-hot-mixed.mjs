@@ -295,6 +295,12 @@ async function main(){
   const totals=[20n,0n,0n,20n,0n,0n],allocation=[10n,0n,0n,10n,0n,0n];
   const commitment=digest([Buffer.from("HYBRID_LAZY_PUBKEY_EPOCH_V1\0"),bytes(mk),bytes(H),genesis,u64(2n),u128(Q),Buffer.from([0]),u32(2),u32(0),bytes(owner),u64(10n),u32(1),bytes(owner2),u64(10n),...totals.map(u64)]);
   const leaves=[owner,owner2].map((who,i)=>digest([Buffer.from("HYBRID_MAKER_PUBKEY_CLAIM_V1\0"),commitment,u32(i),bytes(who),u64(10n),...allocation.map(u64)]));
+  const sealed=await rpc.getAccountInfo(twoEpoch,"finalized");
+  fail(sealed?.owner.equals(H)&&sealed.data.readUInt32LE(232)===2,"Legacy two-maker epoch header mismatch");
+  const root=digest([Buffer.from("HYBRID_MAKER_PUBKEY_NODE_V1\0"),...leaves]);
+  fail(sealed.data.subarray(168,200).equals(commitment),"Independent epoch commitment mismatch");
+  fail(sealed.data.subarray(200,232).equals(root),"Independent Merkle root mismatch");
+  evidence.twoMakerProof={epoch:pk(twoEpoch),commitment:commitment.toString("hex"),root:root.toString("hex"),leaves:leaves.map(x=>x.toString("hex"))};
   for(const [i,who,bal,wallet,signer] of [[1,owner2,balance2,qs2,second],[0,owner,balance,qs,maker]]){
    const payload=Buffer.concat([genesis,u32(i),u64(10n),...allocation.map(u64),Buffer.from([1]),leaves[1-i]]);
    await run("legacy-two-maker-preflight",[meta(mk),meta(twoEpoch),meta(bal),meta(who,false,true)],Buffer.concat([Buffer.from([38]),payload]),[signer]);
