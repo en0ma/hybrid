@@ -1,21 +1,63 @@
 //! Shared integrated-market processor. Isolated Pinocchio builds remain research-only.
 //! The default candidate uses the standard Solana AccountInfo/CPI backend.
-#[cfg(not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate")))))]
+#[cfg(not(any(
+    feature = "cu-pinocchio-probe",
+    all(
+        feature = "native-integrated",
+        any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+    )
+)))]
 use super::integrated_dispatch::AccountAccess;
-#[cfg(not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate")))))]
+#[cfg(not(any(
+    feature = "cu-pinocchio-probe",
+    all(
+        feature = "native-integrated",
+        any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+    )
+)))]
 use super::TOKEN_PROGRAM_ID as TOKEN_ID;
 #[cfg(any(
-    any(feature = "cu-hot-lazy", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))),
-    not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))
+    any(
+        feature = "cu-hot-lazy",
+        all(
+            feature = "native-integrated",
+            any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+        )
+    ),
+    not(any(
+        feature = "cu-pinocchio-probe",
+        all(
+            feature = "native-integrated",
+            any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+        )
+    ))
 ))]
 use hybrid_state::hot_market_probe::HotLazyMarket;
 #[cfg(any(
-    any(feature = "cu-hot-passive", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))),
-    not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))
+    any(
+        feature = "cu-hot-passive",
+        all(
+            feature = "native-integrated",
+            any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+        )
+    ),
+    not(any(
+        feature = "cu-pinocchio-probe",
+        all(
+            feature = "native-integrated",
+            any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+        )
+    ))
 ))]
 use hybrid_state::hot_market_probe::HotPassiveMarket;
 use hybrid_state::{hot_market_probe::HotMarket, StateError};
-#[cfg(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))]
+#[cfg(any(
+    feature = "cu-pinocchio-probe",
+    all(
+        feature = "native-integrated",
+        any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+    )
+))]
 use pinocchio::{
     account::AccountView,
     address::Address,
@@ -24,15 +66,45 @@ use pinocchio::{
     ProgramResult,
 };
 #[cfg(all(
-    any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))),
-    any(feature = "cu-hot-compact-cpi", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate")))
+    any(
+        feature = "cu-pinocchio-probe",
+        all(
+            feature = "native-integrated",
+            any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+        )
+    ),
+    any(
+        feature = "cu-hot-compact-cpi",
+        all(
+            feature = "native-integrated",
+            any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+        )
+    )
 ))]
 use pinocchio_token::instructions::Transfer;
-#[cfg(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))]
+#[cfg(any(
+    feature = "cu-pinocchio-probe",
+    all(
+        feature = "native-integrated",
+        any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+    )
+))]
 use pinocchio_token::instructions::TransferChecked;
-#[cfg(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))]
+#[cfg(any(
+    feature = "cu-pinocchio-probe",
+    all(
+        feature = "native-integrated",
+        any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+    )
+))]
 use pinocchio_token::ID as TOKEN_ID;
-#[cfg(not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate")))))]
+#[cfg(not(any(
+    feature = "cu-pinocchio-probe",
+    all(
+        feature = "native-integrated",
+        any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+    )
+)))]
 use solana_program::{
     account_info::AccountInfo as AccountView, entrypoint::ProgramResult,
     program_error::ProgramError, pubkey::Pubkey as Address,
@@ -54,11 +126,23 @@ fn passive_seat_cap() -> u8 {
     if cfg!(any(
         any(
             feature = "cu-hot-passive-eight",
-            all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))
+            all(
+                feature = "native-integrated",
+                any(
+                    target_os = "solana",
+                    feature = "integrated-pinocchio-candidate"
+                )
+            )
         ),
         not(any(
             feature = "cu-pinocchio-probe",
-            all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))
+            all(
+                feature = "native-integrated",
+                any(
+                    target_os = "solana",
+                    feature = "integrated-pinocchio-candidate"
+                )
+            )
         ))
     )) {
         8
@@ -73,17 +157,47 @@ fn initialize(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
     // A two-seat diagnostic cap bounds scratch allocations in the SBF
     // bump allocator. Wider native layouts are not on-chain enabled.
     let lazy = cfg!(any(
-        any(feature = "cu-hot-lazy", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))),
+        any(
+            feature = "cu-hot-lazy",
+            all(
+                feature = "native-integrated",
+                any(
+                    target_os = "solana",
+                    feature = "integrated-pinocchio-candidate"
+                )
+            )
+        ),
         not(any(
             feature = "cu-pinocchio-probe",
-            all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))
+            all(
+                feature = "native-integrated",
+                any(
+                    target_os = "solana",
+                    feature = "integrated-pinocchio-candidate"
+                )
+            )
         ))
     )) && matches!(data, [47, 5, 1 | 2]);
     let passive = cfg!(any(
-        any(feature = "cu-hot-passive", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))),
+        any(
+            feature = "cu-hot-passive",
+            all(
+                feature = "native-integrated",
+                any(
+                    target_os = "solana",
+                    feature = "integrated-pinocchio-candidate"
+                )
+            )
+        ),
         not(any(
             feature = "cu-pinocchio-probe",
-            all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))
+            all(
+                feature = "native-integrated",
+                any(
+                    target_os = "solana",
+                    feature = "integrated-pinocchio-candidate"
+                )
+            )
         ))
     )) && data.len() == 19
         && data[..2] == [47, 6]
@@ -145,9 +259,21 @@ fn initialize(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
         }
         decimals[i] = m[44];
     }
-    #[cfg(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))]
+    #[cfg(any(
+        feature = "cu-pinocchio-probe",
+        all(
+            feature = "native-integrated",
+            any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+        )
+    ))]
     let rent = Rent::get().map_err(|e| ProgramError::from(u64::from(e)))?;
-    #[cfg(not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate")))))]
+    #[cfg(not(any(
+        feature = "cu-pinocchio-probe",
+        all(
+            feature = "native-integrated",
+            any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+        )
+    )))]
     let rent = Rent::get()?;
     if !rent.is_exempt(market.lamports(), market.data_len()) {
         return Err(ProgramError::InvalidAccountData);
@@ -162,8 +288,20 @@ fn initialize(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
     ];
     let mut bytes = market.try_borrow_mut()?;
     #[cfg(any(
-        any(feature = "cu-hot-passive", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))),
-        not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))
+        any(
+            feature = "cu-hot-passive",
+            all(
+                feature = "native-integrated",
+                any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+            )
+        ),
+        not(any(
+            feature = "cu-pinocchio-probe",
+            all(
+                feature = "native-integrated",
+                any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+            )
+        ))
     ))]
     if passive {
         let sqrt = u128::from_le_bytes(data[3..19].try_into().unwrap());
@@ -178,8 +316,20 @@ fn initialize(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
         .map_err(map_state);
     }
     #[cfg(any(
-        any(feature = "cu-hot-lazy", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))),
-        not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))
+        any(
+            feature = "cu-hot-lazy",
+            all(
+                feature = "native-integrated",
+                any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+            )
+        ),
+        not(any(
+            feature = "cu-pinocchio-probe",
+            all(
+                feature = "native-integrated",
+                any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+            )
+        ))
     ))]
     if lazy {
         return hybrid_state::hot_market_probe::initialize_lazy_market(
@@ -225,8 +375,20 @@ fn claim(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Program
     let index = u16::from_le_bytes([data[1], data[2]]);
     let mut bytes = market.try_borrow_mut()?;
     #[cfg(any(
-        any(feature = "cu-hot-lazy", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))),
-        not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))
+        any(
+            feature = "cu-hot-lazy",
+            all(
+                feature = "native-integrated",
+                any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+            )
+        ),
+        not(any(
+            feature = "cu-pinocchio-probe",
+            all(
+                feature = "native-integrated",
+                any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+            )
+        ))
     ))]
     if is_lazy_layout(bytes.get(296)) {
         return load_lazy(&mut bytes, market.address())?
@@ -261,8 +423,20 @@ fn amount(account: &AccountView, mint: &[u8], owner: &[u8]) -> Result<u64, Progr
 // pairwise-distinct accounts that were fully authenticated pre-CPI.
 // Both vault balances are still actually read, not inferred.
 #[cfg(any(
-    any(feature = "cu-hot-lazy", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))),
-    not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))
+    any(
+        feature = "cu-hot-lazy",
+        all(
+            feature = "native-integrated",
+            any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+        )
+    ),
+    not(any(
+        feature = "cu-pinocchio-probe",
+        all(
+            feature = "native-integrated",
+            any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+        )
+    ))
 ))]
 fn amount_after_classic_transfer(account: &AccountView) -> Result<u64, ProgramError> {
     if !account.owned_by(&TOKEN_ID) {
@@ -297,8 +471,20 @@ fn order(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Program
     let n = u64::from_le_bytes(data[11..19].try_into().unwrap());
     let mut bytes = market.try_borrow_mut()?;
     #[cfg(any(
-        any(feature = "cu-hot-lazy", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))),
-        not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))
+        any(
+            feature = "cu-hot-lazy",
+            all(
+                feature = "native-integrated",
+                any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+            )
+        ),
+        not(any(
+            feature = "cu-pinocchio-probe",
+            all(
+                feature = "native-integrated",
+                any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+            )
+        ))
     ))]
     if is_lazy_layout(bytes.get(296)) {
         let mut m = load_lazy(&mut bytes, market.address())?;
@@ -363,8 +549,20 @@ fn trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Program
         match accounts {
             [m, t, b, q, tb, tq, bm, qm, a, p] => (m, t, b, q, tb, tq, Some((bm, qm)), a, p),
             #[cfg(any(
-                any(feature = "cu-hot-compact-cpi", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))),
-                not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))
+                any(
+                    feature = "cu-hot-compact-cpi",
+                    all(
+                        feature = "native-integrated",
+                        any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                    )
+                ),
+                not(any(
+                    feature = "cu-pinocchio-probe",
+                    all(
+                        feature = "native-integrated",
+                        any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                    )
+                ))
             ))]
             [m, t, b, q, tb, tq, a, p] => (m, t, b, q, tb, tq, None, a, p),
             _ => return Err(ProgramError::NotEnoughAccountKeys),
@@ -428,13 +626,25 @@ fn trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Program
         (q, f, m.authority_bump(), [m.decimals(0), m.decimals(1)])
     };
     let b = [bump];
-    #[cfg(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))]
+    #[cfg(any(
+        feature = "cu-pinocchio-probe",
+        all(
+            feature = "native-integrated",
+            any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+        )
+    ))]
     let seeds = [
         Seed::from(b"vault-authority".as_slice()),
         Seed::from(market.address().as_array().as_slice()),
         Seed::from(b.as_slice()),
     ];
-    #[cfg(not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate")))))]
+    #[cfg(not(any(
+        feature = "cu-pinocchio-probe",
+        all(
+            feature = "native-integrated",
+            any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+        )
+    )))]
     let seeds = [
         b"vault-authority".as_slice(),
         market.address().as_array().as_slice(),
@@ -442,7 +652,13 @@ fn trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Program
     ];
     if let Some((base_mint, quote_mint)) = mints {
         if bid {
-            #[cfg(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))]
+            #[cfg(any(
+                feature = "cu-pinocchio-probe",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            ))]
             TransferChecked {
                 from: taker_base,
                 mint: base_mint,
@@ -452,7 +668,13 @@ fn trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Program
                 decimals: decimals[0],
             }
             .invoke()?;
-            #[cfg(not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate")))))]
+            #[cfg(not(any(
+                feature = "cu-pinocchio-probe",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            )))]
             super::transfer_checked(
                 taker_base,
                 base_mint,
@@ -462,7 +684,13 @@ fn trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Program
                 (fill, decimals[0]),
                 None,
             )?;
-            #[cfg(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))]
+            #[cfg(any(
+                feature = "cu-pinocchio-probe",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            ))]
             TransferChecked {
                 from: quote,
                 mint: quote_mint,
@@ -472,7 +700,13 @@ fn trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Program
                 decimals: decimals[1],
             }
             .invoke_signed(&[Signer::from(&seeds)])?;
-            #[cfg(not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate")))))]
+            #[cfg(not(any(
+                feature = "cu-pinocchio-probe",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            )))]
             super::transfer_checked(
                 quote,
                 quote_mint,
@@ -483,7 +717,13 @@ fn trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Program
                 Some(&seeds),
             )?;
         } else {
-            #[cfg(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))]
+            #[cfg(any(
+                feature = "cu-pinocchio-probe",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            ))]
             TransferChecked {
                 from: taker_quote,
                 mint: quote_mint,
@@ -493,7 +733,13 @@ fn trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Program
                 decimals: decimals[1],
             }
             .invoke()?;
-            #[cfg(not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate")))))]
+            #[cfg(not(any(
+                feature = "cu-pinocchio-probe",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            )))]
             super::transfer_checked(
                 taker_quote,
                 quote_mint,
@@ -503,7 +749,13 @@ fn trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Program
                 (quote_in, decimals[1]),
                 None,
             )?;
-            #[cfg(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))]
+            #[cfg(any(
+                feature = "cu-pinocchio-probe",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            ))]
             TransferChecked {
                 from: base,
                 mint: base_mint,
@@ -513,7 +765,13 @@ fn trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Program
                 decimals: decimals[0],
             }
             .invoke_signed(&[Signer::from(&seeds)])?;
-            #[cfg(not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate")))))]
+            #[cfg(not(any(
+                feature = "cu-pinocchio-probe",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            )))]
             super::transfer_checked(
                 base,
                 base_mint,
@@ -529,12 +787,30 @@ fn trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Program
         // init; exact source/destination mint and owner checks above.
         // No Token-2022, unchecked casts or supplied authority bumps.
         #[cfg(any(
-            any(feature = "cu-hot-compact-cpi", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))),
-            not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))
+            any(
+                feature = "cu-hot-compact-cpi",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            ),
+            not(any(
+                feature = "cu-pinocchio-probe",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            ))
         ))]
         {
             if bid {
-                #[cfg(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))]
+                #[cfg(any(
+                    feature = "cu-pinocchio-probe",
+                    all(
+                        feature = "native-integrated",
+                        any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                    )
+                ))]
                 Transfer {
                     from: taker_base,
                     to: base,
@@ -542,9 +818,21 @@ fn trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Program
                     amount: fill,
                 }
                 .invoke()?;
-                #[cfg(not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate")))))]
+                #[cfg(not(any(
+                    feature = "cu-pinocchio-probe",
+                    all(
+                        feature = "native-integrated",
+                        any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                    )
+                )))]
                 super::transfer_tokens(taker_base, base, taker, token, fill, None)?;
-                #[cfg(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))]
+                #[cfg(any(
+                    feature = "cu-pinocchio-probe",
+                    all(
+                        feature = "native-integrated",
+                        any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                    )
+                ))]
                 Transfer {
                     from: quote,
                     to: taker_quote,
@@ -552,7 +840,13 @@ fn trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Program
                     amount: quote_in,
                 }
                 .invoke_signed(&[Signer::from(&seeds)])?;
-                #[cfg(not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate")))))]
+                #[cfg(not(any(
+                    feature = "cu-pinocchio-probe",
+                    all(
+                        feature = "native-integrated",
+                        any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                    )
+                )))]
                 super::transfer_tokens(
                     quote,
                     taker_quote,
@@ -562,7 +856,13 @@ fn trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Program
                     Some(&seeds),
                 )?;
             } else {
-                #[cfg(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))]
+                #[cfg(any(
+                    feature = "cu-pinocchio-probe",
+                    all(
+                        feature = "native-integrated",
+                        any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                    )
+                ))]
                 Transfer {
                     from: taker_quote,
                     to: quote,
@@ -570,9 +870,21 @@ fn trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Program
                     amount: quote_in,
                 }
                 .invoke()?;
-                #[cfg(not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate")))))]
+                #[cfg(not(any(
+                    feature = "cu-pinocchio-probe",
+                    all(
+                        feature = "native-integrated",
+                        any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                    )
+                )))]
                 super::transfer_tokens(taker_quote, quote, taker, token, quote_in, None)?;
-                #[cfg(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))]
+                #[cfg(any(
+                    feature = "cu-pinocchio-probe",
+                    all(
+                        feature = "native-integrated",
+                        any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                    )
+                ))]
                 Transfer {
                     from: base,
                     to: taker_base,
@@ -580,13 +892,31 @@ fn trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Program
                     amount: fill,
                 }
                 .invoke_signed(&[Signer::from(&seeds)])?;
-                #[cfg(not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate")))))]
+                #[cfg(not(any(
+                    feature = "cu-pinocchio-probe",
+                    all(
+                        feature = "native-integrated",
+                        any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                    )
+                )))]
                 super::transfer_tokens(base, taker_base, authority, token, fill, Some(&seeds))?;
             }
         }
         #[cfg(all(
-            not(any(feature = "cu-hot-compact-cpi", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate")))),
-            any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate")))
+            not(any(
+                feature = "cu-hot-compact-cpi",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            )),
+            any(
+                feature = "cu-pinocchio-probe",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            )
         ))]
         return Err(ProgramError::InvalidInstructionData);
     }
@@ -601,23 +931,62 @@ fn trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Program
 }
 
 #[cfg(any(
-    any(feature = "cu-hot-lazy", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))),
-    not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))
+    any(
+        feature = "cu-hot-lazy",
+        all(
+            feature = "native-integrated",
+            any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+        )
+    ),
+    not(any(
+        feature = "cu-pinocchio-probe",
+        all(
+            feature = "native-integrated",
+            any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+        )
+    ))
 ))]
 fn is_lazy_layout(layout: Option<&u8>) -> bool {
     layout == Some(&5)
         || (cfg!(any(
-            any(feature = "cu-hot-passive", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))),
+            any(
+                feature = "cu-hot-passive",
+                all(
+                    feature = "native-integrated",
+                    any(
+                        target_os = "solana",
+                        feature = "integrated-pinocchio-candidate"
+                    )
+                )
+            ),
             not(any(
                 feature = "cu-pinocchio-probe",
-                all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))
+                all(
+                    feature = "native-integrated",
+                    any(
+                        target_os = "solana",
+                        feature = "integrated-pinocchio-candidate"
+                    )
+                )
             ))
         )) && layout == Some(&6))
 }
 
 #[cfg(all(
-    any(feature = "cu-hot-lazy", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))),
-    not(any(feature = "cu-hot-passive", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))
+    any(
+        feature = "cu-hot-lazy",
+        all(
+            feature = "native-integrated",
+            any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+        )
+    ),
+    not(any(
+        feature = "cu-hot-passive",
+        all(
+            feature = "native-integrated",
+            any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+        )
+    ))
 ))]
 fn load_lazy<'a>(bytes: &'a mut [u8], market: &Address) -> Result<HotLazyMarket<'a>, ProgramError> {
     // Reject wider layouts before any scratch allocation.
@@ -628,16 +997,40 @@ fn load_lazy<'a>(bytes: &'a mut [u8], market: &Address) -> Result<HotLazyMarket<
 }
 
 #[cfg(any(
-    any(feature = "cu-hot-passive", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))),
-    not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))
+    any(
+        feature = "cu-hot-passive",
+        all(
+            feature = "native-integrated",
+            any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+        )
+    ),
+    not(any(
+        feature = "cu-pinocchio-probe",
+        all(
+            feature = "native-integrated",
+            any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+        )
+    ))
 ))]
 enum Integrated<'a> {
     Lazy(HotLazyMarket<'a>),
     Passive(HotPassiveMarket<'a>),
 }
 #[cfg(any(
-    any(feature = "cu-hot-passive", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))),
-    not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))
+    any(
+        feature = "cu-hot-passive",
+        all(
+            feature = "native-integrated",
+            any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+        )
+    ),
+    not(any(
+        feature = "cu-pinocchio-probe",
+        all(
+            feature = "native-integrated",
+            any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+        )
+    ))
 ))]
 impl Integrated<'_> {
     fn mint(&self, asset: usize) -> &[u8] {
@@ -761,8 +1154,20 @@ impl Integrated<'_> {
     }
 }
 #[cfg(any(
-    any(feature = "cu-hot-passive", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))),
-    not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))
+    any(
+        feature = "cu-hot-passive",
+        all(
+            feature = "native-integrated",
+            any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+        )
+    ),
+    not(any(
+        feature = "cu-pinocchio-probe",
+        all(
+            feature = "native-integrated",
+            any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+        )
+    ))
 ))]
 fn load_passive<'a>(
     bytes: &'a mut [u8],
@@ -774,8 +1179,20 @@ fn load_passive<'a>(
     HotPassiveMarket::load(bytes, market.as_array()).map_err(map_state)
 }
 #[cfg(any(
-    any(feature = "cu-hot-passive", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))),
-    not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))
+    any(
+        feature = "cu-hot-passive",
+        all(
+            feature = "native-integrated",
+            any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+        )
+    ),
+    not(any(
+        feature = "cu-pinocchio-probe",
+        all(
+            feature = "native-integrated",
+            any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+        )
+    ))
 ))]
 fn load_lazy<'a>(bytes: &'a mut [u8], market: &Address) -> Result<Integrated<'a>, ProgramError> {
     if bytes.len() < 320 {
@@ -794,8 +1211,20 @@ fn load_lazy<'a>(bytes: &'a mut [u8], market: &Address) -> Result<Integrated<'a>
 }
 
 #[cfg(any(
-    any(feature = "cu-hot-passive", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))),
-    not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))
+    any(
+        feature = "cu-hot-passive",
+        all(
+            feature = "native-integrated",
+            any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+        )
+    ),
+    not(any(
+        feature = "cu-pinocchio-probe",
+        all(
+            feature = "native-integrated",
+            any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+        )
+    ))
 ))]
 fn range_lifecycle(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> ProgramResult {
     let [market, maker, base, quote, authority] = accounts else {
@@ -855,8 +1284,20 @@ fn range_lifecycle(program_id: &Address, accounts: &[AccountView], data: &[u8]) 
 // never the program-owned market. Capture authenticated identity before
 // releasing the borrow; verify real post-CPI token bytes and both floors.
 #[cfg(any(
-    any(feature = "cu-hot-lazy", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))),
-    not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))
+    any(
+        feature = "cu-hot-lazy",
+        all(
+            feature = "native-integrated",
+            any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+        )
+    ),
+    not(any(
+        feature = "cu-pinocchio-probe",
+        all(
+            feature = "native-integrated",
+            any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+        )
+    ))
 ))]
 struct VaultBindings {
     base: [u8; 32],
@@ -864,8 +1305,20 @@ struct VaultBindings {
     authority: [u8; 32],
 }
 #[cfg(any(
-    any(feature = "cu-hot-lazy", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))),
-    not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))
+    any(
+        feature = "cu-hot-lazy",
+        all(
+            feature = "native-integrated",
+            any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+        )
+    ),
+    not(any(
+        feature = "cu-pinocchio-probe",
+        all(
+            feature = "native-integrated",
+            any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+        )
+    ))
 ))]
 impl VaultBindings {
     fn new(base: &[u8], quote: &[u8], authority: &[u8]) -> Result<Self, ProgramError> {
@@ -892,8 +1345,20 @@ impl VaultBindings {
 }
 
 #[cfg(any(
-    any(feature = "cu-hot-passive", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))),
-    not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))
+    any(
+        feature = "cu-hot-passive",
+        all(
+            feature = "native-integrated",
+            any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+        )
+    ),
+    not(any(
+        feature = "cu-pinocchio-probe",
+        all(
+            feature = "native-integrated",
+            any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+        )
+    ))
 ))]
 fn passive_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> ProgramResult {
     // The compact ABI is available in the default integrated candidate
@@ -903,17 +1368,44 @@ fn passive_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) ->
         match accounts {
             [m, t, b, q, tb, tq, bm, qm, a, p] => (m, t, b, q, tb, tq, Some((bm, qm)), a, p),
             #[cfg(any(
-                any(feature = "cu-hot-compact-cpi", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))),
-                not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))
+                any(
+                    feature = "cu-hot-compact-cpi",
+                    all(
+                        feature = "native-integrated",
+                        any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                    )
+                ),
+                not(any(
+                    feature = "cu-pinocchio-probe",
+                    all(
+                        feature = "native-integrated",
+                        any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                    )
+                ))
             ))]
             [m, t, b, q, tb, tq, a, p] => (m, t, b, q, tb, tq, None, a, p),
             _ => return Err(ProgramError::NotEnoughAccountKeys),
         };
     let mixed = cfg!(any(
-        any(feature = "cu-hot-mixed", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))),
+        any(
+            feature = "cu-hot-mixed",
+            all(
+                feature = "native-integrated",
+                any(
+                    target_os = "solana",
+                    feature = "integrated-pinocchio-candidate"
+                )
+            )
+        ),
         not(any(
             feature = "cu-pinocchio-probe",
-            all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))
+            all(
+                feature = "native-integrated",
+                any(
+                    target_os = "solana",
+                    feature = "integrated-pinocchio-candidate"
+                )
+            )
         ))
     )) && matches!(data.first(), Some(57 | 58));
     if mixed {
@@ -974,8 +1466,20 @@ fn passive_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) ->
             }
         }
         #[cfg(any(
-            any(feature = "cu-hot-mixed", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))),
-            not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))
+            any(
+                feature = "cu-hot-mixed",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            ),
+            not(any(
+                feature = "cu-pinocchio-probe",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            ))
         ))]
         let (input, output, f) = if mixed {
             use hybrid_state::hot_market_probe::HotMixedLeg;
@@ -999,8 +1503,20 @@ fn passive_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) ->
             (fill, priced.output, f)
         };
         #[cfg(all(
-            not(any(feature = "cu-hot-mixed", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate")))),
-            any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate")))
+            not(any(
+                feature = "cu-hot-mixed",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            )),
+            any(
+                feature = "cu-pinocchio-probe",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            )
         ))]
         let (input, output, f) = {
             let (priced, f) = m
@@ -1023,13 +1539,25 @@ fn passive_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) ->
         )
     };
     let b = [bump];
-    #[cfg(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))]
+    #[cfg(any(
+        feature = "cu-pinocchio-probe",
+        all(
+            feature = "native-integrated",
+            any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+        )
+    ))]
     let seeds = [
         Seed::from(b"vault-authority".as_slice()),
         Seed::from(market.address().as_array().as_slice()),
         Seed::from(b.as_slice()),
     ];
-    #[cfg(not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate")))))]
+    #[cfg(not(any(
+        feature = "cu-pinocchio-probe",
+        all(
+            feature = "native-integrated",
+            any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+        )
+    )))]
     let seeds = [
         b"vault-authority".as_slice(),
         market.address().as_array().as_slice(),
@@ -1037,7 +1565,13 @@ fn passive_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) ->
     ];
     if let Some((base_mint, quote_mint)) = mints {
         if bid {
-            #[cfg(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))]
+            #[cfg(any(
+                feature = "cu-pinocchio-probe",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            ))]
             TransferChecked {
                 from: taker_base,
                 mint: base_mint,
@@ -1047,7 +1581,13 @@ fn passive_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) ->
                 decimals: decimals[0],
             }
             .invoke()?;
-            #[cfg(not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate")))))]
+            #[cfg(not(any(
+                feature = "cu-pinocchio-probe",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            )))]
             super::transfer_checked(
                 taker_base,
                 base_mint,
@@ -1057,7 +1597,13 @@ fn passive_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) ->
                 (fill, decimals[0]),
                 None,
             )?;
-            #[cfg(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))]
+            #[cfg(any(
+                feature = "cu-pinocchio-probe",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            ))]
             TransferChecked {
                 from: quote,
                 mint: quote_mint,
@@ -1067,7 +1613,13 @@ fn passive_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) ->
                 decimals: decimals[1],
             }
             .invoke_signed(&[Signer::from(&seeds)])?;
-            #[cfg(not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate")))))]
+            #[cfg(not(any(
+                feature = "cu-pinocchio-probe",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            )))]
             super::transfer_checked(
                 quote,
                 quote_mint,
@@ -1078,7 +1630,13 @@ fn passive_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) ->
                 Some(&seeds),
             )?;
         } else {
-            #[cfg(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))]
+            #[cfg(any(
+                feature = "cu-pinocchio-probe",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            ))]
             TransferChecked {
                 from: taker_quote,
                 mint: quote_mint,
@@ -1088,7 +1646,13 @@ fn passive_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) ->
                 decimals: decimals[1],
             }
             .invoke()?;
-            #[cfg(not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate")))))]
+            #[cfg(not(any(
+                feature = "cu-pinocchio-probe",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            )))]
             super::transfer_checked(
                 taker_quote,
                 quote_mint,
@@ -1098,7 +1662,13 @@ fn passive_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) ->
                 (quote_in, decimals[1]),
                 None,
             )?;
-            #[cfg(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))]
+            #[cfg(any(
+                feature = "cu-pinocchio-probe",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            ))]
             TransferChecked {
                 from: base,
                 mint: base_mint,
@@ -1108,7 +1678,13 @@ fn passive_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) ->
                 decimals: decimals[0],
             }
             .invoke_signed(&[Signer::from(&seeds)])?;
-            #[cfg(not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate")))))]
+            #[cfg(not(any(
+                feature = "cu-pinocchio-probe",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            )))]
             super::transfer_checked(
                 base,
                 base_mint,
@@ -1124,12 +1700,30 @@ fn passive_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) ->
         // init; exact source/destination mint and owner checks above.
         // No Token-2022, unchecked casts or supplied authority bumps.
         #[cfg(any(
-            any(feature = "cu-hot-compact-cpi", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))),
-            not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))
+            any(
+                feature = "cu-hot-compact-cpi",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            ),
+            not(any(
+                feature = "cu-pinocchio-probe",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            ))
         ))]
         {
             if bid {
-                #[cfg(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))]
+                #[cfg(any(
+                    feature = "cu-pinocchio-probe",
+                    all(
+                        feature = "native-integrated",
+                        any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                    )
+                ))]
                 Transfer {
                     from: taker_base,
                     to: base,
@@ -1137,9 +1731,21 @@ fn passive_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) ->
                     amount: fill,
                 }
                 .invoke()?;
-                #[cfg(not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate")))))]
+                #[cfg(not(any(
+                    feature = "cu-pinocchio-probe",
+                    all(
+                        feature = "native-integrated",
+                        any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                    )
+                )))]
                 super::transfer_tokens(taker_base, base, taker, token, fill, None)?;
-                #[cfg(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))]
+                #[cfg(any(
+                    feature = "cu-pinocchio-probe",
+                    all(
+                        feature = "native-integrated",
+                        any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                    )
+                ))]
                 Transfer {
                     from: quote,
                     to: taker_quote,
@@ -1147,7 +1753,13 @@ fn passive_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) ->
                     amount: quote_in,
                 }
                 .invoke_signed(&[Signer::from(&seeds)])?;
-                #[cfg(not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate")))))]
+                #[cfg(not(any(
+                    feature = "cu-pinocchio-probe",
+                    all(
+                        feature = "native-integrated",
+                        any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                    )
+                )))]
                 super::transfer_tokens(
                     quote,
                     taker_quote,
@@ -1157,7 +1769,13 @@ fn passive_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) ->
                     Some(&seeds),
                 )?;
             } else {
-                #[cfg(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))]
+                #[cfg(any(
+                    feature = "cu-pinocchio-probe",
+                    all(
+                        feature = "native-integrated",
+                        any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                    )
+                ))]
                 Transfer {
                     from: taker_quote,
                     to: quote,
@@ -1165,9 +1783,21 @@ fn passive_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) ->
                     amount: quote_in,
                 }
                 .invoke()?;
-                #[cfg(not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate")))))]
+                #[cfg(not(any(
+                    feature = "cu-pinocchio-probe",
+                    all(
+                        feature = "native-integrated",
+                        any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                    )
+                )))]
                 super::transfer_tokens(taker_quote, quote, taker, token, quote_in, None)?;
-                #[cfg(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))]
+                #[cfg(any(
+                    feature = "cu-pinocchio-probe",
+                    all(
+                        feature = "native-integrated",
+                        any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                    )
+                ))]
                 Transfer {
                     from: base,
                     to: taker_base,
@@ -1175,13 +1805,31 @@ fn passive_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) ->
                     amount: fill,
                 }
                 .invoke_signed(&[Signer::from(&seeds)])?;
-                #[cfg(not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate")))))]
+                #[cfg(not(any(
+                    feature = "cu-pinocchio-probe",
+                    all(
+                        feature = "native-integrated",
+                        any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                    )
+                )))]
                 super::transfer_tokens(base, taker_base, authority, token, fill, Some(&seeds))?;
             }
         }
         #[cfg(all(
-            not(any(feature = "cu-hot-compact-cpi", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate")))),
-            any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate")))
+            not(any(
+                feature = "cu-hot-compact-cpi",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            )),
+            any(
+                feature = "cu-pinocchio-probe",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            )
         ))]
         return Err(ProgramError::InvalidInstructionData);
     }
@@ -1189,8 +1837,20 @@ fn passive_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) ->
 }
 
 #[cfg(any(
-    any(feature = "cu-hot-lazy", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))),
-    not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))
+    any(
+        feature = "cu-hot-lazy",
+        all(
+            feature = "native-integrated",
+            any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+        )
+    ),
+    not(any(
+        feature = "cu-pinocchio-probe",
+        all(
+            feature = "native-integrated",
+            any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+        )
+    ))
 ))]
 fn lazy_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> ProgramResult {
     // The compact ABI is available in the default integrated candidate
@@ -1200,8 +1860,20 @@ fn lazy_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
         match accounts {
             [m, t, b, q, tb, tq, bm, qm, a, p] => (m, t, b, q, tb, tq, Some((bm, qm)), a, p),
             #[cfg(any(
-                any(feature = "cu-hot-compact-cpi", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))),
-                not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))
+                any(
+                    feature = "cu-hot-compact-cpi",
+                    all(
+                        feature = "native-integrated",
+                        any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                    )
+                ),
+                not(any(
+                    feature = "cu-pinocchio-probe",
+                    all(
+                        feature = "native-integrated",
+                        any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                    )
+                ))
             ))]
             [m, t, b, q, tb, tq, a, p] => (m, t, b, q, tb, tq, None, a, p),
             _ => return Err(ProgramError::NotEnoughAccountKeys),
@@ -1265,13 +1937,25 @@ fn lazy_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
         )
     };
     let b = [bump];
-    #[cfg(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))]
+    #[cfg(any(
+        feature = "cu-pinocchio-probe",
+        all(
+            feature = "native-integrated",
+            any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+        )
+    ))]
     let seeds = [
         Seed::from(b"vault-authority".as_slice()),
         Seed::from(market.address().as_array().as_slice()),
         Seed::from(b.as_slice()),
     ];
-    #[cfg(not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate")))))]
+    #[cfg(not(any(
+        feature = "cu-pinocchio-probe",
+        all(
+            feature = "native-integrated",
+            any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+        )
+    )))]
     let seeds = [
         b"vault-authority".as_slice(),
         market.address().as_array().as_slice(),
@@ -1279,7 +1963,13 @@ fn lazy_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
     ];
     if let Some((base_mint, quote_mint)) = mints {
         if bid {
-            #[cfg(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))]
+            #[cfg(any(
+                feature = "cu-pinocchio-probe",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            ))]
             TransferChecked {
                 from: taker_base,
                 mint: base_mint,
@@ -1289,7 +1979,13 @@ fn lazy_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
                 decimals: decimals[0],
             }
             .invoke()?;
-            #[cfg(not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate")))))]
+            #[cfg(not(any(
+                feature = "cu-pinocchio-probe",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            )))]
             super::transfer_checked(
                 taker_base,
                 base_mint,
@@ -1299,7 +1995,13 @@ fn lazy_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
                 (fill, decimals[0]),
                 None,
             )?;
-            #[cfg(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))]
+            #[cfg(any(
+                feature = "cu-pinocchio-probe",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            ))]
             TransferChecked {
                 from: quote,
                 mint: quote_mint,
@@ -1309,7 +2011,13 @@ fn lazy_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
                 decimals: decimals[1],
             }
             .invoke_signed(&[Signer::from(&seeds)])?;
-            #[cfg(not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate")))))]
+            #[cfg(not(any(
+                feature = "cu-pinocchio-probe",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            )))]
             super::transfer_checked(
                 quote,
                 quote_mint,
@@ -1320,7 +2028,13 @@ fn lazy_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
                 Some(&seeds),
             )?;
         } else {
-            #[cfg(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))]
+            #[cfg(any(
+                feature = "cu-pinocchio-probe",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            ))]
             TransferChecked {
                 from: taker_quote,
                 mint: quote_mint,
@@ -1330,7 +2044,13 @@ fn lazy_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
                 decimals: decimals[1],
             }
             .invoke()?;
-            #[cfg(not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate")))))]
+            #[cfg(not(any(
+                feature = "cu-pinocchio-probe",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            )))]
             super::transfer_checked(
                 taker_quote,
                 quote_mint,
@@ -1340,7 +2060,13 @@ fn lazy_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
                 (quote_in, decimals[1]),
                 None,
             )?;
-            #[cfg(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))]
+            #[cfg(any(
+                feature = "cu-pinocchio-probe",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            ))]
             TransferChecked {
                 from: base,
                 mint: base_mint,
@@ -1350,7 +2076,13 @@ fn lazy_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
                 decimals: decimals[0],
             }
             .invoke_signed(&[Signer::from(&seeds)])?;
-            #[cfg(not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate")))))]
+            #[cfg(not(any(
+                feature = "cu-pinocchio-probe",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            )))]
             super::transfer_checked(
                 base,
                 base_mint,
@@ -1366,12 +2098,30 @@ fn lazy_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
         // init; exact source/destination mint and owner checks above.
         // No Token-2022, unchecked casts or supplied authority bumps.
         #[cfg(any(
-            any(feature = "cu-hot-compact-cpi", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))),
-            not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))
+            any(
+                feature = "cu-hot-compact-cpi",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            ),
+            not(any(
+                feature = "cu-pinocchio-probe",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            ))
         ))]
         {
             if bid {
-                #[cfg(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))]
+                #[cfg(any(
+                    feature = "cu-pinocchio-probe",
+                    all(
+                        feature = "native-integrated",
+                        any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                    )
+                ))]
                 Transfer {
                     from: taker_base,
                     to: base,
@@ -1379,9 +2129,21 @@ fn lazy_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
                     amount: fill,
                 }
                 .invoke()?;
-                #[cfg(not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate")))))]
+                #[cfg(not(any(
+                    feature = "cu-pinocchio-probe",
+                    all(
+                        feature = "native-integrated",
+                        any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                    )
+                )))]
                 super::transfer_tokens(taker_base, base, taker, token, fill, None)?;
-                #[cfg(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))]
+                #[cfg(any(
+                    feature = "cu-pinocchio-probe",
+                    all(
+                        feature = "native-integrated",
+                        any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                    )
+                ))]
                 Transfer {
                     from: quote,
                     to: taker_quote,
@@ -1389,7 +2151,13 @@ fn lazy_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
                     amount: quote_in,
                 }
                 .invoke_signed(&[Signer::from(&seeds)])?;
-                #[cfg(not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate")))))]
+                #[cfg(not(any(
+                    feature = "cu-pinocchio-probe",
+                    all(
+                        feature = "native-integrated",
+                        any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                    )
+                )))]
                 super::transfer_tokens(
                     quote,
                     taker_quote,
@@ -1399,7 +2167,13 @@ fn lazy_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
                     Some(&seeds),
                 )?;
             } else {
-                #[cfg(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))]
+                #[cfg(any(
+                    feature = "cu-pinocchio-probe",
+                    all(
+                        feature = "native-integrated",
+                        any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                    )
+                ))]
                 Transfer {
                     from: taker_quote,
                     to: quote,
@@ -1407,9 +2181,21 @@ fn lazy_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
                     amount: quote_in,
                 }
                 .invoke()?;
-                #[cfg(not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate")))))]
+                #[cfg(not(any(
+                    feature = "cu-pinocchio-probe",
+                    all(
+                        feature = "native-integrated",
+                        any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                    )
+                )))]
                 super::transfer_tokens(taker_quote, quote, taker, token, quote_in, None)?;
-                #[cfg(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))]
+                #[cfg(any(
+                    feature = "cu-pinocchio-probe",
+                    all(
+                        feature = "native-integrated",
+                        any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                    )
+                ))]
                 Transfer {
                     from: base,
                     to: taker_base,
@@ -1417,13 +2203,31 @@ fn lazy_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
                     amount: fill,
                 }
                 .invoke_signed(&[Signer::from(&seeds)])?;
-                #[cfg(not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate")))))]
+                #[cfg(not(any(
+                    feature = "cu-pinocchio-probe",
+                    all(
+                        feature = "native-integrated",
+                        any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                    )
+                )))]
                 super::transfer_tokens(base, taker_base, authority, token, fill, Some(&seeds))?;
             }
         }
         #[cfg(all(
-            not(any(feature = "cu-hot-compact-cpi", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate")))),
-            any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate")))
+            not(any(
+                feature = "cu-hot-compact-cpi",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            )),
+            any(
+                feature = "cu-pinocchio-probe",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            )
         ))]
         return Err(ProgramError::InvalidInstructionData);
     }
@@ -1431,8 +2235,20 @@ fn lazy_trade(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
 }
 
 #[cfg(any(
-    any(feature = "cu-hot-lazy", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))),
-    not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))
+    any(
+        feature = "cu-hot-lazy",
+        all(
+            feature = "native-integrated",
+            any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+        )
+    ),
+    not(any(
+        feature = "cu-pinocchio-probe",
+        all(
+            feature = "native-integrated",
+            any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+        )
+    ))
 ))]
 fn collateral_distinct(keys: [&[u8; 32]; 7], mint: Option<&[u8; 32]>) -> bool {
     // Exact all-pairs identity test, with fixed bounds. The optional
@@ -1470,8 +2286,20 @@ fn collateral_distinct(keys: [&[u8; 32]; 7], mint: Option<&[u8; 32]>) -> bool {
 }
 
 #[cfg(any(
-    any(feature = "cu-hot-lazy", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))),
-    not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))
+    any(
+        feature = "cu-hot-lazy",
+        all(
+            feature = "native-integrated",
+            any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+        )
+    ),
+    not(any(
+        feature = "cu-pinocchio-probe",
+        all(
+            feature = "native-integrated",
+            any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+        )
+    ))
 ))]
 fn lazy_collateral(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> ProgramResult {
     if data.len() != 20 || !matches!(data[0], 13 | 14 | 52) || data[1] > 1 {
@@ -1480,8 +2308,20 @@ fn lazy_collateral(program_id: &Address, accounts: &[AccountView], data: &[u8]) 
     let (market, maker, base, quote, destination, mint, authority, token) = match accounts {
         [m, k, b, q, d, mi, a, t] => (m, k, b, q, d, Some(mi), a, t),
         #[cfg(any(
-            any(feature = "cu-hot-compact-cpi", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))),
-            not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))
+            any(
+                feature = "cu-hot-compact-cpi",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            ),
+            not(any(
+                feature = "cu-pinocchio-probe",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            ))
         ))]
         [m, k, b, q, d, a, t] if data[0] != 13 => (m, k, b, q, d, None, a, t),
         _ => return Err(ProgramError::NotEnoughAccountKeys),
@@ -1614,13 +2454,25 @@ fn lazy_collateral(program_id: &Address, accounts: &[AccountView], data: &[u8]) 
         (bump, decimals, floors, payout)
     };
     let bump_seed = [bump];
-    #[cfg(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))]
+    #[cfg(any(
+        feature = "cu-pinocchio-probe",
+        all(
+            feature = "native-integrated",
+            any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+        )
+    ))]
     let seeds = [
         Seed::from(b"vault-authority".as_slice()),
         Seed::from(market.address().as_array().as_slice()),
         Seed::from(bump_seed.as_slice()),
     ];
-    #[cfg(not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate")))))]
+    #[cfg(not(any(
+        feature = "cu-pinocchio-probe",
+        all(
+            feature = "native-integrated",
+            any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+        )
+    )))]
     let seeds = [
         b"vault-authority".as_slice(),
         market.address().as_array().as_slice(),
@@ -1628,7 +2480,13 @@ fn lazy_collateral(program_id: &Address, accounts: &[AccountView], data: &[u8]) 
     ];
     if let Some(mint) = mint {
         if deposit {
-            #[cfg(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))]
+            #[cfg(any(
+                feature = "cu-pinocchio-probe",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            ))]
             TransferChecked {
                 from: destination,
                 mint,
@@ -1638,7 +2496,13 @@ fn lazy_collateral(program_id: &Address, accounts: &[AccountView], data: &[u8]) 
                 decimals,
             }
             .invoke()?;
-            #[cfg(not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate")))))]
+            #[cfg(not(any(
+                feature = "cu-pinocchio-probe",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            )))]
             super::transfer_checked(
                 destination,
                 mint,
@@ -1649,7 +2513,13 @@ fn lazy_collateral(program_id: &Address, accounts: &[AccountView], data: &[u8]) 
                 None,
             )?;
         } else {
-            #[cfg(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))]
+            #[cfg(any(
+                feature = "cu-pinocchio-probe",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            ))]
             TransferChecked {
                 from: vault,
                 mint,
@@ -1659,7 +2529,13 @@ fn lazy_collateral(program_id: &Address, accounts: &[AccountView], data: &[u8]) 
                 decimals,
             }
             .invoke_signed(&[Signer::from(&seeds)])?;
-            #[cfg(not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate")))))]
+            #[cfg(not(any(
+                feature = "cu-pinocchio-probe",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            )))]
             super::transfer_checked(
                 vault,
                 mint,
@@ -1672,10 +2548,28 @@ fn lazy_collateral(program_id: &Address, accounts: &[AccountView], data: &[u8]) 
         }
     } else {
         #[cfg(any(
-            any(feature = "cu-hot-compact-cpi", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))),
-            not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))
+            any(
+                feature = "cu-hot-compact-cpi",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            ),
+            not(any(
+                feature = "cu-pinocchio-probe",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            ))
         ))]
-        #[cfg(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))]
+        #[cfg(any(
+            feature = "cu-pinocchio-probe",
+            all(
+                feature = "native-integrated",
+                any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+            )
+        ))]
         Transfer {
             from: vault,
             to: destination,
@@ -1683,7 +2577,13 @@ fn lazy_collateral(program_id: &Address, accounts: &[AccountView], data: &[u8]) 
             amount: amount_out,
         }
         .invoke_signed(&[Signer::from(&seeds)])?;
-        #[cfg(not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate")))))]
+        #[cfg(not(any(
+            feature = "cu-pinocchio-probe",
+            all(
+                feature = "native-integrated",
+                any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+            )
+        )))]
         super::transfer_tokens(
             vault,
             destination,
@@ -1693,8 +2593,20 @@ fn lazy_collateral(program_id: &Address, accounts: &[AccountView], data: &[u8]) 
             Some(&seeds),
         )?;
         #[cfg(all(
-            not(any(feature = "cu-hot-compact-cpi", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate")))),
-            any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate")))
+            not(any(
+                feature = "cu-hot-compact-cpi",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            )),
+            any(
+                feature = "cu-pinocchio-probe",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            )
         ))]
         return Err(ProgramError::InvalidInstructionData);
     }
@@ -1717,8 +2629,20 @@ fn lazy_collateral(program_id: &Address, accounts: &[AccountView], data: &[u8]) 
 // is the explicit research packet/fanout experiment; native capacity
 // remains eight. The original opcode 52 is unchanged.
 #[cfg(any(
-    any(feature = "cu-hot-batch-claim", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))),
-    not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))
+    any(
+        feature = "cu-hot-batch-claim",
+        all(
+            feature = "native-integrated",
+            any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+        )
+    ),
+    not(any(
+        feature = "cu-pinocchio-probe",
+        all(
+            feature = "native-integrated",
+            any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+        )
+    ))
 ))]
 fn batch_claim(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> ProgramResult {
     use hybrid_state::hot_market_probe::HotBatchClaim;
@@ -1817,20 +2741,38 @@ fn batch_claim(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> P
         (bump, payouts)
     };
     let bump_seed = [bump];
-    #[cfg(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))]
+    #[cfg(any(
+        feature = "cu-pinocchio-probe",
+        all(
+            feature = "native-integrated",
+            any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+        )
+    ))]
     let seeds = [
         Seed::from(b"vault-authority".as_slice()),
         Seed::from(market.address().as_array().as_slice()),
         Seed::from(bump_seed.as_slice()),
     ];
-    #[cfg(not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate")))))]
+    #[cfg(not(any(
+        feature = "cu-pinocchio-probe",
+        all(
+            feature = "native-integrated",
+            any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+        )
+    )))]
     let seeds = [
         b"vault-authority".as_slice(),
         market.address().as_array().as_slice(),
         bump_seed.as_slice(),
     ];
     for (i, p) in payouts.iter().enumerate() {
-        #[cfg(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))]
+        #[cfg(any(
+            feature = "cu-pinocchio-probe",
+            all(
+                feature = "native-integrated",
+                any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+            )
+        ))]
         Transfer {
             from: vaults[usize::from(p.asset)],
             to: &accounts[6 + 2 * i],
@@ -1838,7 +2780,13 @@ fn batch_claim(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> P
             amount: p.amount,
         }
         .invoke_signed(&[Signer::from(&seeds)])?;
-        #[cfg(not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate")))))]
+        #[cfg(not(any(
+            feature = "cu-pinocchio-probe",
+            all(
+                feature = "native-integrated",
+                any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+            )
+        )))]
         super::transfer_tokens(
             vaults[usize::from(p.asset)],
             &accounts[6 + 2 * i],
@@ -1873,40 +2821,124 @@ pub(super) fn execute(
         Some(6..=9) => return order(program_id, accounts, data),
         Some(48 | 49) => return trade(program_id, accounts, data),
         #[cfg(any(
-            any(feature = "cu-hot-lazy", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))),
-            not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))
+            any(
+                feature = "cu-hot-lazy",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            ),
+            not(any(
+                feature = "cu-pinocchio-probe",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            ))
         ))]
         Some(50 | 51) => return lazy_trade(program_id, accounts, data),
         #[cfg(any(
-            any(feature = "cu-hot-lazy", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))),
-            not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))
+            any(
+                feature = "cu-hot-lazy",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            ),
+            not(any(
+                feature = "cu-pinocchio-probe",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            ))
         ))]
         Some(52) => return lazy_collateral(program_id, accounts, data),
         #[cfg(any(
-            any(feature = "cu-hot-passive", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))),
-            not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))
+            any(
+                feature = "cu-hot-passive",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            ),
+            not(any(
+                feature = "cu-pinocchio-probe",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            ))
         ))]
         Some(53 | 54) => return range_lifecycle(program_id, accounts, data),
         #[cfg(any(
-            any(feature = "cu-hot-passive", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))),
-            not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))
+            any(
+                feature = "cu-hot-passive",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            ),
+            not(any(
+                feature = "cu-pinocchio-probe",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            ))
         ))]
         Some(55 | 56) => return passive_trade(program_id, accounts, data),
         #[cfg(any(
-            any(feature = "cu-hot-mixed", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))),
-            not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))
+            any(
+                feature = "cu-hot-mixed",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            ),
+            not(any(
+                feature = "cu-pinocchio-probe",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            ))
         ))]
         Some(57 | 58) => return passive_trade(program_id, accounts, data),
         #[cfg(any(
-            any(feature = "cu-hot-batch-claim", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))),
-            not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))
+            any(
+                feature = "cu-hot-batch-claim",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            ),
+            not(any(
+                feature = "cu-pinocchio-probe",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            ))
         ))]
         Some(59) => return batch_claim(program_id, accounts, data),
         _ => {}
     }
     #[cfg(any(
-        any(feature = "cu-hot-lazy", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))),
-        not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))
+        any(
+            feature = "cu-hot-lazy",
+            all(
+                feature = "native-integrated",
+                any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+            )
+        ),
+        not(any(
+            feature = "cu-pinocchio-probe",
+            all(
+                feature = "native-integrated",
+                any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+            )
+        ))
     ))]
     if matches!(data.first(), Some(13 | 14)) {
         let market = accounts.first().ok_or(ProgramError::NotEnoughAccountKeys)?;
@@ -1924,8 +2956,20 @@ pub(super) fn execute(
     let (market, maker, base, quote, destination, mint, authority, token) = match accounts {
         [m, k, b, q, d, mi, a, t] => (m, k, b, q, d, Some(mi), a, t),
         #[cfg(any(
-            any(feature = "cu-hot-compact-cpi", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))),
-            not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))
+            any(
+                feature = "cu-hot-compact-cpi",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            ),
+            not(any(
+                feature = "cu-pinocchio-probe",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            ))
         ))]
         [m, k, b, q, d, a, t] if data[0] == 14 => (m, k, b, q, d, None, a, t),
         _ => return Err(ProgramError::NotEnoughAccountKeys),
@@ -2038,13 +3082,25 @@ pub(super) fn execute(
         (bump, decimals, floors)
     };
     let bump_seed = [bump];
-    #[cfg(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))]
+    #[cfg(any(
+        feature = "cu-pinocchio-probe",
+        all(
+            feature = "native-integrated",
+            any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+        )
+    ))]
     let seeds = [
         Seed::from(b"vault-authority".as_slice()),
         Seed::from(market.address().as_array().as_slice()),
         Seed::from(bump_seed.as_slice()),
     ];
-    #[cfg(not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate")))))]
+    #[cfg(not(any(
+        feature = "cu-pinocchio-probe",
+        all(
+            feature = "native-integrated",
+            any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+        )
+    )))]
     let seeds = [
         b"vault-authority".as_slice(),
         market.address().as_array().as_slice(),
@@ -2052,7 +3108,13 @@ pub(super) fn execute(
     ];
     if let Some(mint) = mint {
         if deposit {
-            #[cfg(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))]
+            #[cfg(any(
+                feature = "cu-pinocchio-probe",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            ))]
             TransferChecked {
                 from: destination,
                 mint,
@@ -2062,7 +3124,13 @@ pub(super) fn execute(
                 decimals,
             }
             .invoke()?;
-            #[cfg(not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate")))))]
+            #[cfg(not(any(
+                feature = "cu-pinocchio-probe",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            )))]
             super::transfer_checked(
                 destination,
                 mint,
@@ -2073,7 +3141,13 @@ pub(super) fn execute(
                 None,
             )?;
         } else {
-            #[cfg(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))]
+            #[cfg(any(
+                feature = "cu-pinocchio-probe",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            ))]
             TransferChecked {
                 from: vault,
                 mint,
@@ -2083,7 +3157,13 @@ pub(super) fn execute(
                 decimals,
             }
             .invoke_signed(&[Signer::from(&seeds)])?;
-            #[cfg(not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate")))))]
+            #[cfg(not(any(
+                feature = "cu-pinocchio-probe",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            )))]
             super::transfer_checked(
                 vault,
                 mint,
@@ -2096,10 +3176,28 @@ pub(super) fn execute(
         }
     } else {
         #[cfg(any(
-            any(feature = "cu-hot-compact-cpi", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))),
-            not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))
+            any(
+                feature = "cu-hot-compact-cpi",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            ),
+            not(any(
+                feature = "cu-pinocchio-probe",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            ))
         ))]
-        #[cfg(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate"))))]
+        #[cfg(any(
+            feature = "cu-pinocchio-probe",
+            all(
+                feature = "native-integrated",
+                any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+            )
+        ))]
         Transfer {
             from: vault,
             to: destination,
@@ -2107,7 +3205,13 @@ pub(super) fn execute(
             amount: amount_out,
         }
         .invoke_signed(&[Signer::from(&seeds)])?;
-        #[cfg(not(any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate")))))]
+        #[cfg(not(any(
+            feature = "cu-pinocchio-probe",
+            all(
+                feature = "native-integrated",
+                any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+            )
+        )))]
         super::transfer_tokens(
             vault,
             destination,
@@ -2117,8 +3221,20 @@ pub(super) fn execute(
             Some(&seeds),
         )?;
         #[cfg(all(
-            not(any(feature = "cu-hot-compact-cpi", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate")))),
-            any(feature = "cu-pinocchio-probe", all(feature = "native-integrated", any(target_os = "solana", feature = "integrated-pinocchio-candidate")))
+            not(any(
+                feature = "cu-hot-compact-cpi",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            )),
+            any(
+                feature = "cu-pinocchio-probe",
+                all(
+                    feature = "native-integrated",
+                    any(target_os = "solana", feature = "integrated-pinocchio-candidate")
+                )
+            )
         ))]
         return Err(ProgramError::InvalidInstructionData);
     }
