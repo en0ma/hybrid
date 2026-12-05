@@ -66,12 +66,12 @@ jobs:
           test "$(git -C "$MANIFEST_REPO" rev-parse HEAD)" = d04b7aa90b098ba64ebcdf398e9a24d89a9114d8
           mkdir -p "$RUNNER_TEMP/m84-deploy"
           case "${{ matrix.mode }}" in
-            profile) features=(-- --features cu-profile) ;;
-            cached-pda) features=(-- --features cu-cached-pda) ;;
-            inplace-book) features=(-- --features cu-inplace-book) ;;
-            classic-cpi) features=(-- --features cu-classic-cpi) ;;
-            inplace-withdraw) features=(-- --features cu-inplace-withdraw) ;;
-            combined) features=(-- --features cu-cached-pda,cu-inplace-book,cu-inplace-withdraw) ;;
+            profile) features=(-- --no-default-features --features cu-profile) ;;
+            cached-pda) features=(-- --no-default-features --features cu-cached-pda) ;;
+            inplace-book) features=(-- --no-default-features --features cu-inplace-book) ;;
+            classic-cpi) features=(-- --no-default-features --features cu-classic-cpi) ;;
+            inplace-withdraw) features=(-- --no-default-features --features cu-inplace-withdraw) ;;
+            combined) features=(-- --no-default-features --features cu-cached-pda,cu-inplace-book,cu-inplace-withdraw) ;;
             control) features=() ;;
             *) exit 1 ;;
           esac

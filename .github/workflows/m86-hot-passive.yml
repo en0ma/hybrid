@@ -68,12 +68,12 @@ jobs:
           test "$(git rev-parse HEAD)" = "$HYBRID_BENCHMARK_COMMIT"
           mkdir -p "$RUNNER_TEMP/m84-deploy"
           features=()
-          features=(-- --features cu-hot-market-probe)
+          features=(-- --no-default-features --features cu-hot-market-probe)
           if [ "$M86_HOT_TRADE_MODE" = speed-fast ]; then
-            features=(-- --features cu-hot-passive)
+            features=(-- --no-default-features --features cu-hot-passive)
           fi
           if [ "$M86_HOT_TRADE_MODE" = speed-compact ]; then
-            features=(-- --features cu-hot-passive,cu-hot-compact-cpi)
+            features=(-- --no-default-features --features cu-hot-passive,cu-hot-compact-cpi)
           fi
           if [ "$M86_HOT_TRADE_MODE" != size ]; then
             sed -i 's/opt-level = "z"/opt-level = 3/g' Cargo.toml

@@ -82,9 +82,9 @@ jobs:
           git clone --filter=blob:none https://github.com/Bonasa-Tech/manifest.git "$MANIFEST_REPO"
           git -C "$MANIFEST_REPO" checkout --detach d04b7aa90b098ba64ebcdf398e9a24d89a9114d8
           test "$(git -C "$MANIFEST_REPO" rev-parse HEAD)" = d04b7aa90b098ba64ebcdf398e9a24d89a9114d8
-          features=(-- --features cu-hot-compact-cpi)
+          features=(-- --no-default-features --features cu-hot-compact-cpi)
           if [ "$M86_HOT_TRADE_MODE" != narrow ]; then
-            features=(-- --features cu-hot-batch-claim)
+            features=(-- --no-default-features --features cu-hot-batch-claim)
           fi
           sed -i 's/opt-level = "z"/opt-level = 3/g' Cargo.toml
           git diff -- Cargo.toml
