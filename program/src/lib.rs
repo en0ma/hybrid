@@ -69,6 +69,7 @@ fn process_integrated_pinocchio_candidate(
         Some(17 | 18 | 25 | 26) => legacy_native_sell::execute(program_id, accounts, data),
         Some(19) => legacy_native_custody::initialize_pool(program_id, accounts, data),
         Some(20 | 21) => legacy_native_custody::passive_position(program_id, accounts, data),
+        Some(28) => legacy_native_page::recreate_tail(program_id, accounts, data),
         _ => Err(ProgramError::InvalidInstructionData),
     }
 }
@@ -169,6 +170,11 @@ mod legacy_native_buy;
     not(feature = "no-entrypoint")
 ))]
 mod legacy_native_custody;
+#[cfg(all(
+    feature = "integrated-pinocchio-candidate",
+    not(feature = "no-entrypoint")
+))]
+mod legacy_native_page;
 #[cfg(all(
     feature = "integrated-pinocchio-candidate",
     not(feature = "no-entrypoint")

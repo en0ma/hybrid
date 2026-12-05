@@ -349,7 +349,7 @@ fn process_validate_linked_book(
     Ok(())
 }
 
-fn load_active_ask_page(account: &AccountView) -> Result<Box<hybrid_state::AskPage>, ProgramError> {
+pub(super) fn load_active_ask_page(account: &AccountView) -> Result<Box<hybrid_state::AskPage>, ProgramError> {
     let data = account.try_borrow()?;
     let mut page = Box::new(hybrid_state::AskPage::default());
     hybrid_state::AskPage::decode_into(&data, &mut page)
@@ -357,7 +357,7 @@ fn load_active_ask_page(account: &AccountView) -> Result<Box<hybrid_state::AskPa
     Ok(page)
 }
 
-fn load_active_bid_page(account: &AccountView) -> Result<Box<hybrid_state::BidPage>, ProgramError> {
+pub(super) fn load_active_bid_page(account: &AccountView) -> Result<Box<hybrid_state::BidPage>, ProgramError> {
     let data = account.try_borrow()?;
     let mut page = Box::new(hybrid_state::BidPage::default());
     hybrid_state::BidPage::decode_into(&data, &mut page)
@@ -365,7 +365,7 @@ fn load_active_bid_page(account: &AccountView) -> Result<Box<hybrid_state::BidPa
     Ok(page)
 }
 
-fn load_owner_page_box(
+pub(super) fn load_owner_page_box(
     account: &AccountView,
 ) -> Result<Box<hybrid_state::AskOwnerPage>, ProgramError> {
     let data = account.try_borrow()?;
@@ -375,7 +375,7 @@ fn load_owner_page_box(
     Ok(page)
 }
 
-fn owner_tag(key: &Address) -> [u8; 16] {
+pub(super) fn owner_tag(key: &Address) -> [u8; 16] {
     let mut tag = [0u8; 16];
     tag.copy_from_slice(&key.as_array()[..16]);
     tag

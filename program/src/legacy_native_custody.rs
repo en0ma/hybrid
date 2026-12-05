@@ -70,7 +70,7 @@ pub(super) fn load_custody(
     Ok(state)
 }
 
-fn create_pda(
+pub(super) fn create_pda(
     program_id: &Address,
     payer: &AccountView,
     target: &AccountView,
