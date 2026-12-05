@@ -182,7 +182,7 @@ async function main(){
   const custody=pda("custody"),balance=pda("maker-balance",bytes(owner)),authority=pda("vault-authority");
   const ask=pda("ask-page",u32(0)),bid=pda("bid-page",u32(0));
   const bv=key().publicKey,qv=key().publicKey,bs=key().publicKey,qs=key().publicKey;
-  for(const mint of [baseMint,quoteMint]){const data=classicMintBytes(f.payer.publicKey);data.writeBigUInt64LE(2000n,36);await seed(mint,T,data);}
+  for(const mint of [baseMint,quoteMint]){const data=classicMintBytes(f.payer.publicKey);data.writeBigUInt64LE(2100n,36);await seed(mint,T,data);}
   await seed(mk,H,Buffer.alloc(marketBytes(askOwner,bidOwner).length));
   for(const [address,mint,who,value] of [[bv,baseMint,authority,0n],[qv,quoteMint,authority,0n],[bs,baseMint,owner,1000n],[qs,quoteMint,owner,1000n]])await seed(address,T,classicTokenBytes(mint,who,value));
   const evidence={receipts:[]};
@@ -281,9 +281,7 @@ async function main(){
   }
   // Two equal-weight makers: independently reconstruct both leaves and sibling proofs.
   const second=f.makers[1],owner2=second.publicKey,balance2=pda("maker-balance",bytes(owner2)),bs2=key().publicKey,qs2=key().publicKey;
-  // Transfer fixture supply from the first maker rather than minting additional atoms.
-  await seed(bs,T,classicTokenBytes(baseMint,owner,900n));
-  await seed(qs,T,classicTokenBytes(quoteMint,owner,900n));
+  // The initial mint supply includes the second maker’s 100 atoms per asset.
   await seed(bs2,T,classicTokenBytes(baseMint,owner2,100n));
   await seed(qs2,T,classicTokenBytes(quoteMint,owner2,100n));
   await run("legacy-second-maker",[meta(mk),meta(custody),meta(balance2,true),meta(owner2,false,true),meta(f.payer.publicKey,true,true),meta(SYS)],Buffer.from([12]),[second]);
@@ -302,13 +300,12 @@ async function main(){
    await run("legacy-two-maker-preflight",[meta(mk),meta(twoEpoch),meta(bal),meta(who,false,true)],Buffer.concat([Buffer.from([38]),payload]),[signer]);
    await run("legacy-two-maker-payout",[meta(mk),meta(twoEpoch,true),meta(bal,true),meta(who,false,true),meta(custody),meta(reserve,true),meta(qv,true),meta(wallet,true),meta(quoteMint),meta(authority),meta(T),...guard],Buffer.concat([Buffer.from([40]),payload]),[signer]);
   }
-  fail(await amount(bv,baseMint,authority)===0n&&await amount(qv,quoteMint,authority)===0n&&await amount(bs,baseMint,owner)===890n&&await amount(qs,quoteMint,owner)===910n&&await amount(bs2,baseMint,owner2)===90n&&await amount(qs2,quoteMint,owner2)===110n&&await amount(tb,baseMint,taker)===1020n&&await amount(tq,quoteMint,taker)===980n,"Legacy two-maker payout conservation failed");
+  fail(await amount(bv,baseMint,authority)===0n&&await amount(qv,quoteMint,authority)===0n&&await amount(bs,baseMint,owner)===990n&&await amount(qs,quoteMint,owner)===1010n&&await amount(bs2,baseMint,owner2)===90n&&await amount(qs2,quoteMint,owner2)===110n&&await amount(tb,baseMint,taker)===1020n&&await amount(tq,quoteMint,taker)===980n,"Legacy two-maker payout conservation failed");
   evidence.pageLifecycle=[];
   for(const side of [0,1]){
    const label=side?"bid":"ask",head=side?bid:ask,headOwner=side?bidOwner:askOwner;
    const tail=pda(label+"-page",u32(1)),tailOwner=pda(label+"-owner-page",u32(1));
    const keys=[meta(mk,true,true),meta(head,true),meta(headOwner,true),meta(tail,true),meta(tailOwner,true)];
-   const before=await rpc.getAccountInfo(mk,"finalized");
    await run("legacy-page-recreate",[...keys,meta(f.payer.publicKey,true,true),meta(SYS)],Buffer.from([28,side]),[legacy]);
    await run("legacy-page-attach",keys,Buffer.from([29,side]),[legacy]);
    const vault=side?qv:bv,wallet=side?qs:bs,mint=side?quoteMint:baseMint;
