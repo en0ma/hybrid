@@ -66,7 +66,9 @@ fn process_integrated_pinocchio_candidate(
                         return legacy_native_custody::collateral(program_id, accounts, data);
                     }
                     if data.first() == Some(&11) {
-                        return legacy_native_custody::initialize_custody(program_id, accounts, data);
+                        return legacy_native_custody::initialize_custody(
+                            program_id, accounts, data,
+                        );
                     }
                     if data.first() == Some(&12) {
                         return legacy_native_custody::initialize_balance(program_id, accounts);
