@@ -248,7 +248,9 @@ async function main(){
    const {receipt}=await submitAndReconcileOnce({signature,sendOnce:()=>rpc.sendRawTransaction(wire,{maxRetries:0,skipPreflight:true}),reconcile:sig=>waitForFinalized(rpc,sig,{expectedError:sim.value.err})});
    const proof=auditExecutedReceipt(receipt,{signature,wire,programId:H,market:mk,bs58,expectedError:sim.value.err});
    fail(JSON.stringify(before)===JSON.stringify(await lpSnapshot(extra)),"Legacy rejection changed state "+name);
-   results.push({name,error:sim.value.err,...proof,rollbackSha256:hash(Buffer.from(JSON.stringify(before)))});
+   const successfulTokenCpis=(receipt.meta.logMessages??[]).filter(l=>l==="Program "+pk(T)+" success").length;
+   if(name==="hybrid-late-input-limit")fail(successfulTokenCpis===4,"Hybrid rejection did not execute both settlement legs");
+   results.push({name,error:sim.value.err,...proof,successfulTokenCpis,rollbackSha256:hash(Buffer.from(JSON.stringify(before)))});
   };
   await rejectLP("closed-position-replay",closeKeys,Buffer.concat([Buffer.from([21]),nonce,u64(2n),u128(500n)]),maker);
   const wrongOwnerKeys=closeKeys.slice();wrongOwnerKeys[4]=meta(taker,true,true);
