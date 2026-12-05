@@ -451,8 +451,11 @@ async function main(){
    fail((await rpc.getAccountInfo(bid,"finalized")).data.readUInt16LE(0)===0,"Legacy hybrid BID fill missing");
    evidence.hybridSellRoute={received:String(sellReceived),spent:String(sellSpent)};
    // Withdraw active proceeds first; the remaining vault balances belong to the LP.
+   const makerState=(await rpc.getAccountInfo(balance,"finalized")).data;
+   fail(makerState.readBigUInt64LE(88)===0n&&makerState.readBigUInt64LE(104)===0n,"Hybrid maker collateral still locked");
    for(const [asset,vault,dest,mint] of [[0,bv,bs,baseMint],[1,qv,qs,quoteMint]]){
-    const qty=asset===0?10n:10n;
+    const qty=makerState.readBigUInt64LE(asset===0?80:96);
+    fail(qty>=10n,"Hybrid maker proceeds missing");
     await run("legacy-hybrid-maker-withdraw",[meta(mk),meta(custody,true),meta(balance,true),meta(owner,false,true),meta(vault,true),meta(dest,true),meta(mint),meta(authority),meta(T),...guard],Buffer.concat([Buffer.from([14,asset]),u64(qty)]),[maker]);
    }
    const redeemKeys=[meta(mk),meta(custody),meta(pool,true),meta(pos,true),meta(owner,true,true),meta(bv,true),meta(qv,true),meta(bs,true),meta(qs,true),meta(baseMint),meta(quoteMint),meta(authority),meta(T),...guard];
@@ -463,6 +466,11 @@ async function main(){
    const paidBase=(await amount(bs,baseMint,owner))-lpBase,paidQuote=(await amount(qs,quoteMint,owner))-lpQuote;
    fail(paidBase>0n&&paidQuote>0n&&paidBase+(await amount(bv,baseMint,authority))===vaultBase&&paidQuote+(await amount(qv,quoteMint,authority))===vaultQuote,"Post-trade LP payout conservation failed");
    evidence.hybridRedemption={paidBase:String(paidBase),paidQuote:String(paidQuote),remainingBase:String(await amount(bv,baseMint,authority)),remainingQuote:String(await amount(qv,quoteMint,authority))};
+   const finalPool=(await rpc.getAccountInfo(pool,"finalized")).data;
+   fail(finalPool.subarray(48,96).every(x=>x===0),"Residual passive liabilities after final LP redemption");
+   for(const bal of [balance,balance2])fail((await rpc.getAccountInfo(bal,"finalized")).data.subarray(80,112).every(x=>x===0),"Residual maker liabilities");
+   fail(evidence.hybridRedemption.remainingBase==="0"&&evidence.hybridRedemption.remainingQuote==="0","Unreconciled hybrid vault residual");
+   evidence.hybridRedemption.zeroLiabilities=true;
   }
   evidence.complete=true;
   await checkpoint();
