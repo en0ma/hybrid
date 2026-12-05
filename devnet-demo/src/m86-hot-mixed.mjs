@@ -252,7 +252,9 @@ async function main(){
   await rejectLP("wrong-position-owner",wrongOwnerKeys,Buffer.concat([Buffer.from([21]),nonce]),f.taker);
   const genesis=Buffer.alloc(32,7);
   await run("legacy-reserve-init",[meta(mk,false,true),meta(custody),meta(reserve,true),meta(f.payer.publicKey,true,true),meta(SYS)],Buffer.concat([Buffer.from([39]),genesis]),[legacy]);
-  const epoch=pda("frozen-epoch",u64(1n));
+  const reserveState=await rpc.getAccountInfo(reserve,"finalized");
+  fail(reserveState?.owner.equals(H)&&reserveState.data.readBigUInt64LE(80)===0n,"Legacy initial epoch counter mismatch");
+  const epoch=pda("frozen-epoch",u64(reserveState.data.readBigUInt64LE(80)));
   await run("legacy-epoch-deposit",[meta(mk),meta(custody,true),meta(balance,true),meta(owner,false,true),meta(bs,true),meta(bv,true),meta(baseMint),meta(T),...guard],Buffer.concat([Buffer.from([13,0]),u64(10n)]),[maker]);
   await run("legacy-epoch-place",orderKeys(0),Buffer.concat([Buffer.from([6]),u128(Q),u128(Q),u64(10n)]),[maker]);
   await run("legacy-epoch-seal",[meta(mk,true),meta(custody,true),meta(reserve,true),meta(epoch,true),meta(ask,true),meta(askOwner,true),meta(taker,false,true),meta(tq,true),meta(tb,true),meta(qv,true),meta(bv,true),meta(quoteMint),meta(baseMint),meta(authority),meta(T),meta(f.payer.publicKey,true,true),meta(SYS),...guard],Buffer.concat([Buffer.from([41]),u64(10n),u64(10n)]),[f.taker]);
