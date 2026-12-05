@@ -612,3 +612,182 @@ pub(super) fn execute(
     dispatch(inner)?;
     verify_aggregate_coverage(program_id, market, custody, guard)
 }
+
+/// Opcode 46: one atomic, same-direction route of up to eight legs.
+/// Each 21-byte leg uses the passive ABI or an active exact-in/out opcode
+/// (23..26), side, amount, limit, zero fee, and page count.
+/// Prefix: normal passive accounts and LP roster, canonical lazy reserve,
+/// then page/owner pairs and maker balances. Header: 46, legs, LPs, pages.
+/// The initial snapshot follows the legs; each leg observes live state.
+#[inline(never)]
+pub fn process_hybrid(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> ProgramResult {
+    if data.len() < 4
+        || !(1..=8).contains(&data[1])
+        || !(1..=8).contains(&data[2])
+        || !(1..=8).contains(&data[3])
+    {
+        return Err(ProgramError::InvalidInstructionData);
+    }
+    let n = usize::from(data[2]);
+    let pages = usize::from(data[3]);
+    let end = 4 + usize::from(data[1]) * 21;
+    let fixed = 12 + n;
+    if data.len() != end + 40 + 8 * n || accounts.len() <= fixed + 2 * pages + 1 {
+        return Err(ProgramError::InvalidInstructionData);
+    }
+    let market = &accounts[0];
+    // Unlike the generic guard, hybrid execution requires both ledgers.
+    if !accounts[2].owned_by(program_id) || !accounts[fixed].owned_by(program_id) {
+        return Err(ProgramError::IncorrectProgramId);
+    }
+    let guard = [&accounts[2], &accounts[fixed], &accounts[6], &accounts[7]];
+    let book = &accounts[fixed + 1..fixed + 1 + 2 * pages];
+    let makers = &accounts[fixed + 1 + 2 * pages..];
+    let side = data[5];
+    if side > 1 {
+        return Err(ProgramError::InvalidInstructionData);
+    }
+    let buy = side == 0;
+    let limits = end + 24 + 8 * n;
+    let max_input = u64::from_le_bytes(data[limits..limits + 8].try_into().unwrap());
+    let min_output = u64::from_le_bytes(data[limits + 8..].try_into().unwrap());
+    if max_input == 0 || min_output == 0 {
+        return Err(ProgramError::InvalidInstructionData);
+    }
+    let (input_account, output_account) = if buy {
+        (&accounts[5], &accounts[4])
+    } else {
+        (&accounts[4], &accounts[5])
+    };
+    let input_before = super::legacy_native_custody::checked_token_amount(input_account)?;
+    let output_before = super::legacy_native_custody::checked_token_amount(output_account)?;
+    // The signed roster remains fixed, but successful active fills may
+    // compact the book and detach a trailing suffix during this instruction.
+    let mut live_pages = pages;
+    let snapshot = &data[end..];
+    let header = hybrid_state::MarketHeader::decode_from(&market.try_borrow()?)
+        .map_err(|_| ProgramError::InvalidAccountData)?;
+    if header.sqrt_price_x64 != u128::from_le_bytes(snapshot[..16].try_into().unwrap())
+        || header.next_sequence != u64::from_le_bytes(snapshot[16..24].try_into().unwrap())
+    {
+        return Err(ProgramError::InvalidInstructionData);
+    }
+    for (i, account) in accounts[12..fixed].iter().enumerate() {
+        let state = PositionAccount::decode_from(&account.try_borrow()?)
+            .map_err(|_| ProgramError::InvalidAccountData)?;
+        if state.revision
+            != u64::from_le_bytes(snapshot[24 + i * 8..32 + i * 8].try_into().unwrap())
+        {
+            return Err(ProgramError::InvalidInstructionData);
+        }
+    }
+    let mut active = Vec::new();
+    let indices = if buy {
+        [0, 1, 3, 5, 4, 7, 6, 10, 11]
+    } else {
+        [0, 1, 3, 4, 5, 6, 7, 10, 11]
+    };
+    active.extend(indices.iter().map(|&i| accounts[i].clone()));
+    let mut passive = Vec::with_capacity(fixed + pages);
+    let mut buy_scratch = super::legacy_native_buy::BuyScratch::default();
+    let mut sell_scratch = super::legacy_native_sell::SellScratch::default();
+    active.reserve_exact(2 * pages + makers.len());
+    // Authenticate all fixed ledger and vault identities before any CPI.
+    // Subsequent legs cannot replace these accounts: active and passive
+    // handlers write only settlement state and use the canonical SPL
+    // transfer instructions. Re-read live liabilities after each leg.
+    super::legacy_native_custody::verify_aggregate_coverage(program_id, market, &accounts[1], guard)?;
+    for leg in data[4..end].as_chunks::<21>().0 {
+        let live_book = &book[..2 * live_pages];
+        if leg[1] != side {
+            return Err(ProgramError::InvalidInstructionData);
+        }
+        if matches!(leg[0], 35 | 36) && usize::from(leg[20]) == n {
+            passive.clear();
+            passive.extend(accounts[..fixed].iter().cloned());
+            passive.extend(live_book.iter().step_by(2).cloned());
+            process_segment(program_id, &passive, leg, None)?;
+        } else if matches!((buy, leg[0]), (true, 23 | 24) | (false, 25 | 26))
+            && leg[18..20] == [0, 0]
+            && usize::from(leg[20]) == pages
+        {
+            let h = hybrid_state::MarketHeader::decode_from(&market.try_borrow()?)
+                .map_err(|_| ProgramError::InvalidAccountData)?;
+            // The bounded handler authenticates the full chain and checks
+            // the best order and every fill against this live price. Avoid
+            // decoding all the same pages a second time on the bump heap.
+            let edge = h.sqrt_price_x64;
+            let mut instruction = [0u8; 18];
+            instruction[0] = leg[0];
+            instruction[1] = live_pages as u8;
+            instruction[2..].copy_from_slice(&leg[2..18]);
+            active.truncate(9);
+            active.extend(live_book.iter().cloned());
+            active.extend(makers.iter().cloned());
+            // The existing active handler authenticates owners and all makers.
+            live_pages = if buy {
+                super::legacy_native_buy::process_multipage_buy_bounded(
+                    program_id,
+                    &active,
+                    &instruction,
+                    Some(edge),
+                    &mut buy_scratch,
+                )?
+            } else {
+                super::legacy_native_sell::process_multipage_sell_bounded(
+                    program_id,
+                    &active,
+                    &instruction,
+                    Some(edge),
+                    &mut sell_scratch,
+                )?
+            };
+            // Both handlers authenticate the complete live chain, validate
+            // compacted pages and sidecars, and write detached empty suffixes
+            // before returning the exact surviving count.
+        } else {
+            return Err(ProgramError::InvalidInstructionData);
+        }
+        verify_hybrid_live_coverage(&accounts[1], guard)?;
+    }
+    let spent = input_before
+        .checked_sub(super::legacy_native_custody::checked_token_amount(input_account)?)
+        .ok_or(ProgramError::InvalidAccountData)?;
+    let received = super::legacy_native_custody::checked_token_amount(output_account)?
+        .checked_sub(output_before)
+        .ok_or(ProgramError::InvalidAccountData)?;
+    if spent == 0 || spent > max_input || received < min_output {
+        return Err(ProgramError::InvalidInstructionData);
+    }
+    Ok(())
+}
+
+/// Only called after the fixed accounts pass canonical aggregate
+/// authentication in this instruction. No route leg can change their
+/// identities, and the reserve is not writable by any leg handler.
+/// Decode all three liability classes afresh and enforce the combined
+/// floor before allowing another leg or returning success.
+#[inline(never)]
+fn verify_hybrid_live_coverage(
+    custody_account: &AccountView,
+    guard: [&AccountView; 4],
+) -> ProgramResult {
+    let custody = hybrid_state::CustodyState::decode_from(&custody_account.try_borrow()?)
+        .map_err(|_| ProgramError::InvalidAccountData)?;
+    let pool = PoolAccount::decode_from(&guard[0].try_borrow()?)
+        .map_err(|_| ProgramError::InvalidAccountData)?;
+    let reserve = hybrid_state::lazy_reserve::LazyReserve::decode(&guard[1].try_borrow()?)
+        .map_err(|_| ProgramError::InvalidAccountData)?;
+    let (base, quote) = reserve
+        .vault_floor(custody.total_base, custody.total_quote)
+        .map_err(|_| ProgramError::InvalidAccountData)?;
+    pool.pool
+        .verify_vault_coverage(
+            base,
+            quote,
+            super::legacy_native_custody::checked_token_amount(guard[2])?,
+            super::legacy_native_custody::checked_token_amount(guard[3])?,
+        )
+        .map_err(|_| ProgramError::InsufficientFunds)
+}
+

@@ -533,7 +533,7 @@ pub(super) fn load_lazy_reserve(
     Ok(state)
 }
 
-fn checked_token_amount(account: &AccountView) -> Result<u64, ProgramError> {
+pub(super) fn checked_token_amount(account: &AccountView) -> Result<u64, ProgramError> {
     token_account_fields(account)?;
     let data = account.try_borrow()?;
     Ok(u64::from_le_bytes(
