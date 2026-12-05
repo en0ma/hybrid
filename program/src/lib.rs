@@ -36,66 +36,37 @@ fn process_integrated_pinocchio_candidate(
     data: &[u8],
 ) -> pinocchio::ProgramResult {
     use pinocchio::error::ProgramError;
-    // Preserve integrated-market rejection before dispatching legacy
-    // diagnostics and read-only quote/plan instructions.
-    if matches!(data.first(), Some(0..=5 | 10 | 22)) {
-        if let Some(market) = accounts.first() {
-            if market.owned_by(program_id) && market.data_len() >= integrated_abi::MAGIC.len() {
-                let bytes = market.try_borrow()?;
-                match integrated_abi::integrated_header(&bytes) {
-                    Ok(false) => (),
-                    Ok(true) => return Err(ProgramError::InvalidInstructionData),
-                    Err(()) => return Err(ProgramError::InvalidAccountData),
-                }
-            }
+    // Classify once, before any mutation. Never fall back after execution.
+    let integrated = if integrated_abi::new_market_request(data) {
+        true
+    } else if let Some(market) = accounts.first() {
+        if market.owned_by(program_id) && market.data_len() >= integrated_abi::MAGIC.len() {
+            integrated_abi::integrated_header(&market.try_borrow()?)
+                .map_err(|_| ProgramError::InvalidAccountData)?
+        } else {
+            false
         }
-        if matches!(data.first(), Some(4 | 5 | 10 | 22)) {
-            return legacy_native_readonly::execute(program_id, accounts, data);
+    } else {
+        false
+    };
+    if integrated {
+        if !integrated_abi::allowed_instruction(data) {
+            return Err(ProgramError::InvalidInstructionData);
         }
-        return legacy_diagnostics::execute(data).map_err(|_| ProgramError::InvalidInstructionData);
+        return research_hot_market::execute(program_id, accounts, data);
     }
-    if matches!(data.first(), Some(6..=9 | 11..=14)) {
-        if let Some(market) = accounts.first() {
-            if market.owned_by(program_id) {
-                let bytes = market.try_borrow()?;
-                let integrated = integrated_abi::integrated_header(&bytes)
-                    .map_err(|_| ProgramError::InvalidAccountData)?;
-                drop(bytes);
-                if !integrated {
-                    if matches!(data.first(), Some(13 | 14)) {
-                        return legacy_native_custody::collateral(program_id, accounts, data);
-                    }
-                    if data.first() == Some(&11) {
-                        return legacy_native_custody::initialize_custody(
-                            program_id, accounts, data,
-                        );
-                    }
-                    if data.first() == Some(&12) {
-                        return legacy_native_custody::initialize_balance(program_id, accounts);
-                    }
-                    return if matches!(data.first(), Some(6 | 7)) {
-                        legacy_native_ask::execute(program_id, accounts, data)
-                    } else {
-                        legacy_native_ask::execute_bid(program_id, accounts, data)
-                    };
-                }
-            }
+    match data.first() {
+        Some(0..=3) => {
+            legacy_diagnostics::execute(data).map_err(|_| ProgramError::InvalidInstructionData)
         }
+        Some(4 | 5 | 10 | 22) => legacy_native_readonly::execute(program_id, accounts, data),
+        Some(6 | 7) => legacy_native_ask::execute(program_id, accounts, data),
+        Some(8 | 9) => legacy_native_ask::execute_bid(program_id, accounts, data),
+        Some(11) => legacy_native_custody::initialize_custody(program_id, accounts, data),
+        Some(12) => legacy_native_custody::initialize_balance(program_id, accounts),
+        Some(13 | 14) => legacy_native_custody::collateral(program_id, accounts, data),
+        _ => Err(ProgramError::InvalidInstructionData),
     }
-    if !integrated_abi::allowed_instruction(data) {
-        return Err(ProgramError::InvalidInstructionData);
-    }
-    if !integrated_abi::new_market_request(data) {
-        let market = accounts.first().ok_or(ProgramError::NotEnoughAccountKeys)?;
-        if !market.owned_by(program_id) {
-            return Err(ProgramError::IncorrectProgramId);
-        }
-        let bytes = market.try_borrow()?;
-        if integrated_abi::integrated_header(&bytes) != Ok(true) {
-            return Err(ProgramError::InvalidAccountData);
-        }
-    }
-    research_hot_market::execute(program_id, accounts, data)
 }
 #[cfg(all(
     not(feature = "no-entrypoint"),
