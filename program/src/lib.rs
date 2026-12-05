@@ -76,6 +76,7 @@ fn process_integrated_pinocchio_candidate(
         Some(38) => legacy_native_claim::process_frozen_claim_preflight(program_id, accounts, data),
         Some(39) => legacy_native_claim::initialize_market_lazy_reserve(program_id, accounts, data),
         Some(40) => legacy_native_claim::payout(program_id, accounts, data),
+        Some(41) => legacy_native_ask_seal::execute(program_id, accounts, data),
         Some(43) => legacy_native_multilevel::preflight_multilevel_bid(program_id, accounts, data),
         _ => Err(ProgramError::InvalidInstructionData),
     }
@@ -162,6 +163,11 @@ mod lazy_multilevel_bid;
 mod lazy_multipage_bid_execute;
 mod lazy_reserve;
 mod legacy_diagnostics;
+#[cfg(all(
+    feature = "integrated-pinocchio-candidate",
+    not(feature = "no-entrypoint")
+))]
+mod legacy_native_ask_seal;
 #[cfg(all(
     feature = "integrated-pinocchio-candidate",
     not(feature = "no-entrypoint")
