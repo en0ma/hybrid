@@ -342,6 +342,38 @@ async function main(){
    fail(await amount(bv,baseMint,authority)===0n&&await amount(qv,quoteMint,authority)===0n,"Legacy page collateral not restored");
    evidence.pageLifecycle.push({side,tail:pk(tail),tailOwner:pk(tailOwner)});
   }
+  // Distinct maker per tick; independently derive both single-leaf epochs.
+  const tail=pda("ask-page",u32(1)),tailOwner=pda("ask-owner-page",u32(1));
+  const linked=[meta(mk,true,true),meta(ask,true),meta(askOwner,true),meta(tail,true),meta(tailOwner,true)];
+  await run("legacy-two-tick-recreate",[...linked,meta(f.payer.publicKey,true,true),meta(SYS)],Buffer.from([28,0]),[legacy]);
+  await run("legacy-two-tick-attach",linked,Buffer.from([29,0]),[legacy]);
+  const rows=[[owner,balance,bs,qs,maker,Q,10n],[owner2,balance2,bs2,qs2,second,2n*Q,40n]];
+  for(const [i,[who,bal,source,dest,signer,tick,quote]] of rows.entries()){
+   await run("legacy-two-tick-deposit",[meta(mk),meta(custody,true),meta(bal,true),meta(who,false,true),meta(source,true),meta(bv,true),meta(baseMint),meta(T),...guard],Buffer.concat([Buffer.from([13,0]),u64(10n)]),[signer]);
+   await run("legacy-two-tick-place",[meta(mk,true),...linked.slice(1),meta(bal,true),meta(who,false,true)],Buffer.concat([Buffer.from([30,0,i]),u128(tick*tick/Q),u128(tick),u64(10n)]),[signer]);
+  }
+  const nextId=(await rpc.getAccountInfo(reserve,"finalized")).data.readBigUInt64LE(80);
+  const epochs=[nextId,nextId+1n].map(id=>pda("frozen-epoch",u64(id)));
+  const sealKeys=[meta(mk,true),meta(custody,true),meta(reserve,true),...epochs.map(ep=>meta(ep,true)),...linked.slice(1),meta(taker,false,true),meta(tq,true),meta(tb,true),meta(qv,true),meta(bv,true),meta(quoteMint),meta(baseMint),meta(authority),meta(T),meta(f.payer.publicKey,true,true),meta(SYS),meta(balance),meta(balance2),...guard];
+  const baseBefore=await amount(tb,baseMint,taker),quoteBefore=await amount(tq,quoteMint,taker);
+  await run("legacy-two-tick-seal",sealKeys,Buffer.concat([Buffer.from([45]),u64(20n),u64(50n)]),[f.taker]);
+  fail(await amount(tb,baseMint,taker)===baseBefore+20n&&await amount(tq,quoteMint,taker)===quoteBefore-50n,"Two-tick taker conservation failed");
+  evidence.twoTickProof=[];
+  for(const i of [1,0]){
+   const [who,bal,source,dest,signer,tick,quote]=rows[i],ep=epochs[i],id=nextId+BigInt(i);
+   const amounts=[10n,0n,0n,quote,0n,0n];
+   const commitment=digest([Buffer.from("HYBRID_LAZY_PUBKEY_EPOCH_V1\0"),bytes(mk),bytes(H),genesis,u64(id),u128(tick),Buffer.from([0]),u32(1),u32(0),bytes(who),u64(10n),...amounts.map(u64)]);
+   const root=digest([Buffer.from("HYBRID_MAKER_PUBKEY_CLAIM_V1\0"),commitment,u32(0),bytes(who),u64(10n),...amounts.map(u64)]);
+   const sealed=await rpc.getAccountInfo(ep,"finalized");
+   fail(sealed?.data.subarray(168,200).equals(commitment)&&sealed.data.subarray(200,232).equals(root),"Two-tick independent proof mismatch");
+   const payload=Buffer.concat([genesis,u32(0),u64(10n),...amounts.map(u64),Buffer.from([0])]);
+   const before=await amount(dest,quoteMint,who);
+   await run("legacy-two-tick-preflight",[meta(mk),meta(ep),meta(bal),meta(who,false,true)],Buffer.concat([Buffer.from([38]),payload]),[signer]);
+   await run("legacy-two-tick-payout",[meta(mk),meta(ep,true),meta(bal,true),meta(who,false,true),meta(custody),meta(reserve,true),meta(qv,true),meta(dest,true),meta(quoteMint),meta(authority),meta(T),...guard],Buffer.concat([Buffer.from([40]),payload]),[signer]);
+   fail(await amount(dest,quoteMint,who)===before+quote,"Two-tick maker payout mismatch");
+   evidence.twoTickProof.push({epoch:pk(ep),root:root.toString("hex")});
+  }
+  fail(await amount(bv,baseMint,authority)===0n&&await amount(qv,quoteMint,authority)===0n,"Two-tick vault conservation failed");
   evidence.complete=true;
   await checkpoint();
  }
