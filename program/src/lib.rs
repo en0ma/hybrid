@@ -54,6 +54,19 @@ fn process_integrated_pinocchio_candidate(
         }
         return legacy_diagnostics::execute(data).map_err(|_| ProgramError::InvalidInstructionData);
     }
+    if matches!(data.first(), Some(6 | 7)) {
+        if let Some(market) = accounts.first() {
+            if market.owned_by(program_id) {
+                let bytes = market.try_borrow()?;
+                let integrated = integrated_abi::integrated_header(&bytes)
+                    .map_err(|_| ProgramError::InvalidAccountData)?;
+                drop(bytes);
+                if !integrated {
+                    return legacy_native_ask::execute(program_id, accounts, data);
+                }
+            }
+        }
+    }
     if !integrated_abi::allowed_instruction(data) {
         return Err(ProgramError::InvalidInstructionData);
     }
@@ -151,6 +164,11 @@ mod lazy_multilevel_bid;
 mod lazy_multipage_bid_execute;
 mod lazy_reserve;
 mod legacy_diagnostics;
+#[cfg(all(
+    feature = "integrated-pinocchio-candidate",
+    not(feature = "no-entrypoint")
+))]
+mod legacy_native_ask;
 #[cfg(all(
     feature = "integrated-pinocchio-candidate",
     not(feature = "no-entrypoint")
