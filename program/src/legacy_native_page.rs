@@ -1,5 +1,7 @@
 use super::legacy_native_custody::create_pda;
-use super::legacy_native_readonly::{load_active_ask_page, load_active_bid_page, load_owner_page_box, owner_tag};
+use super::legacy_native_readonly::{
+    load_active_ask_page, load_active_bid_page, load_owner_page_box, owner_tag,
+};
 use pinocchio::{account::AccountView, address::Address, error::ProgramError, ProgramResult};
 use solana_program::pubkey::Pubkey;
 
@@ -30,7 +32,11 @@ fn canonical(
     )
 }
 #[inline(never)]
-pub(super) fn recreate_tail(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> ProgramResult {
+pub(super) fn recreate_tail(
+    program_id: &Address,
+    accounts: &[AccountView],
+    data: &[u8],
+) -> ProgramResult {
     if data.len() != 2 || data[1] > 1 || accounts.len() != 7 {
         return Err(ProgramError::InvalidInstructionData);
     }
@@ -66,10 +72,21 @@ pub(super) fn recreate_tail(program_id: &Address, accounts: &[AccountView], data
     if !header.collateralized_active() {
         return Err(ProgramError::InvalidAccountData);
     }
-    let ((expected_head, _), _) = canonical(&Pubkey::new_from_array(*program_id.as_array()), &Pubkey::new_from_array(*market.address().as_array()), side, 0);
-    let ((expected_tail, page_bump), (expected_owner, owner_bump)) =
-        canonical(&Pubkey::new_from_array(*program_id.as_array()), &Pubkey::new_from_array(*market.address().as_array()), side, 1);
-    if head.address().as_array() != &expected_head.to_bytes() || tail.address().as_array() != &expected_tail.to_bytes() || tail_owner.address().as_array() != &expected_owner.to_bytes()
+    let ((expected_head, _), _) = canonical(
+        &Pubkey::new_from_array(*program_id.as_array()),
+        &Pubkey::new_from_array(*market.address().as_array()),
+        side,
+        0,
+    );
+    let ((expected_tail, page_bump), (expected_owner, owner_bump)) = canonical(
+        &Pubkey::new_from_array(*program_id.as_array()),
+        &Pubkey::new_from_array(*market.address().as_array()),
+        side,
+        1,
+    );
+    if head.address().as_array() != &expected_head.to_bytes()
+        || tail.address().as_array() != &expected_tail.to_bytes()
+        || tail_owner.address().as_array() != &expected_owner.to_bytes()
     {
         return Err(ProgramError::InvalidSeeds);
     }

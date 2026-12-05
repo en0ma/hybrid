@@ -349,7 +349,9 @@ fn process_validate_linked_book(
     Ok(())
 }
 
-pub(super) fn load_active_ask_page(account: &AccountView) -> Result<Box<hybrid_state::AskPage>, ProgramError> {
+pub(super) fn load_active_ask_page(
+    account: &AccountView,
+) -> Result<Box<hybrid_state::AskPage>, ProgramError> {
     let data = account.try_borrow()?;
     let mut page = Box::new(hybrid_state::AskPage::default());
     hybrid_state::AskPage::decode_into(&data, &mut page)
@@ -357,7 +359,9 @@ pub(super) fn load_active_ask_page(account: &AccountView) -> Result<Box<hybrid_s
     Ok(page)
 }
 
-pub(super) fn load_active_bid_page(account: &AccountView) -> Result<Box<hybrid_state::BidPage>, ProgramError> {
+pub(super) fn load_active_bid_page(
+    account: &AccountView,
+) -> Result<Box<hybrid_state::BidPage>, ProgramError> {
     let data = account.try_borrow()?;
     let mut page = Box::new(hybrid_state::BidPage::default());
     hybrid_state::BidPage::decode_into(&data, &mut page)

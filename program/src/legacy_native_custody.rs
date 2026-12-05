@@ -666,7 +666,6 @@ pub(super) fn initialize_pool(
         .map_err(|_| ProgramError::InvalidAccountData)
 }
 
-
 fn check_passive_vault_coverage(
     custody: &hybrid_state::CustodyState,
     pool: &hybrid_state::passive::PassivePool,
@@ -711,9 +710,8 @@ fn process_open_passive_position(
         return Err(ProgramError::IncorrectProgramId);
     }
     let custody = load_custody(program_id, market, custody_account)?;
-    let mut pool =
-        hybrid_state::passive::PoolAccount::decode_from(&pool_account.try_borrow()?)
-            .map_err(|_| ProgramError::InvalidAccountData)?;
+    let mut pool = hybrid_state::passive::PoolAccount::decode_from(&pool_account.try_borrow()?)
+        .map_err(|_| ProgramError::InvalidAccountData)?;
     let (expected_pool, pool_bump) = Pubkey::find_program_address(
         &[b"passive-pool", market.address().as_array()],
         &Pubkey::new_from_array(*program_id.as_array()),
@@ -914,9 +912,8 @@ fn process_close_passive_position(
         return Err(ProgramError::IncorrectProgramId);
     }
     let custody = load_custody(program_id, market, custody_account)?;
-    let mut pool =
-        hybrid_state::passive::PoolAccount::decode_from(&pool_account.try_borrow()?)
-            .map_err(|_| ProgramError::InvalidAccountData)?;
+    let mut pool = hybrid_state::passive::PoolAccount::decode_from(&pool_account.try_borrow()?)
+        .map_err(|_| ProgramError::InvalidAccountData)?;
     let mut state =
         hybrid_state::passive::PositionAccount::decode_from(&position_account.try_borrow()?)
             .map_err(|_| ProgramError::InvalidAccountData)?;
