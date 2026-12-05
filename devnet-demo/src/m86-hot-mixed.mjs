@@ -225,6 +225,17 @@ async function main(){
   }
   await transfer(14,0,100n);await transfer(14,1,100n);
   for(const [address,mint,who,value] of [[bv,baseMint,authority,0n],[qv,quoteMint,authority,0n],[bs,baseMint,owner,1000n],[qs,quoteMint,owner,1000n]])fail(await amount(address,mint,who)===value,"Legacy settlement conservation failed");
+  const pool=pda("passive-pool"),reserve=pda("lazy-reserve"),nonce=u64(1n),position=pda("passive-position",bytes(owner),nonce);
+  await run("legacy-pool-init",[meta(mk,true),meta(custody),meta(pool,true),meta(f.payer.publicKey,true,true),meta(SYS)],Buffer.from([19]));
+  const guard=[meta(pool),meta(reserve),meta(bv),meta(qv)];
+  const lpPrefix=[meta(mk),meta(custody),meta(pool,true),meta(position,true),meta(owner,true,true)];
+  await run("legacy-lp-open",[...lpPrefix,meta(bs,true),meta(qs,true),meta(bv,true),meta(qv,true),meta(baseMint),meta(quoteMint),meta(T),meta(SYS),...guard],Buffer.concat([Buffer.from([20]),nonce,u128(Q/2n),u128(2n*Q),u128(1000n),u64(500n),u64(500n)]),[maker]);
+  fail(await amount(bv,baseMint,authority)===500n&&await amount(qv,quoteMint,authority)===500n,"Legacy LP funding mismatch");
+  const closeKeys=[...lpPrefix,meta(bv,true),meta(qv,true),meta(bs,true),meta(qs,true),meta(baseMint),meta(quoteMint),meta(authority),meta(T),...guard];
+  await run("legacy-lp-partial",closeKeys,Buffer.concat([Buffer.from([21]),nonce,u64(1n),u128(500n)]),[maker]);
+  fail(await amount(bv,baseMint,authority)===250n&&await amount(qv,quoteMint,authority)===250n,"Legacy partial redemption mismatch");
+  await run("legacy-lp-close",closeKeys,Buffer.concat([Buffer.from([21]),nonce,u64(2n),u128(500n)]),[maker]);
+  fail(await amount(bv,baseMint,authority)===0n&&await amount(qv,quoteMint,authority)===0n&&await amount(bs,baseMint,owner)===1000n&&await amount(qs,quoteMint,owner)===1000n,"Legacy LP redemption conservation failed");
   evidence.complete=true;
   await checkpoint();
  }
