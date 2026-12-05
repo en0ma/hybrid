@@ -408,6 +408,29 @@ async function main(){
   }
   fail(await amount(bv,baseMint,authority)===0n&&await amount(qv,quoteMint,authority)===0n,"Two-tick vault conservation failed");
   }
+  // Active BUY at the live edge, followed by a passive exact-in BUY.
+  {
+   const tail=pda("ask-page",u32(1)),tailOwner=pda("ask-owner-page",u32(1));
+   const linked=[meta(mk,true,true),meta(ask,true),meta(askOwner,true),meta(tail,true),meta(tailOwner,true)];
+   const headState=await rpc.getAccountInfo(ask,"finalized");
+   if(headState.data.readUInt32LE(10)===1)await run("legacy-hybrid-detach",linked,Buffer.from([32,0]),[legacy]);
+   const nonce2=u64(2n),pos=pda("passive-position",bytes(owner),nonce2);
+   await run("legacy-hybrid-lp-open",[meta(mk),meta(custody),meta(pool,true),meta(pos,true),meta(owner,true,true),meta(bs,true),meta(qs,true),meta(bv,true),meta(qv,true),meta(baseMint),meta(quoteMint),meta(T),meta(SYS),...guard],Buffer.concat([Buffer.from([20]),nonce2,u128(Q/2n),u128(2n*Q),u128(1000n),u64(500n),u64(500n)]),[maker]);
+   await run("legacy-hybrid-deposit",[meta(mk),meta(custody,true),meta(balance,true),meta(owner,false,true),meta(bs,true),meta(bv,true),meta(baseMint),meta(T),...guard],Buffer.concat([Buffer.from([13,0]),u64(10n)]),[maker]);
+   await run("legacy-hybrid-place",[meta(mk,true),meta(ask,true),meta(askOwner,true),meta(balance,true),meta(owner,false,true)],Buffer.concat([Buffer.from([6]),u128(Q),u128(Q),u64(10n)]),[maker]);
+   const header=(await rpc.getAccountInfo(mk,"finalized")).data;
+   const keys=[meta(mk,true),meta(custody,true),meta(pool,true),meta(taker,false,true),meta(tb,true),meta(tq,true),meta(bv,true),meta(qv,true),meta(baseMint),meta(quoteMint),meta(authority),meta(T),meta(pos,true),meta(reserve),meta(ask,true),meta(askOwner,true),meta(balance,true)];
+   const legs=Buffer.concat([Buffer.from([23,0]),u64(10n),u64(10n),Buffer.from([0,0,1]),Buffer.from([35,0]),u64(20n),u64(1n),Buffer.from([100,0,1])]);
+   const route=(limit)=>Buffer.concat([Buffer.from([46,2,1,1]),legs,header.subarray(48,64),header.subarray(32,40),u64(1n),u64(limit),u64(11n)]);
+   evidence.hybridRejections=[];
+   await rejectLP("hybrid-late-input-limit",keys,route(1n),f.taker,[pos,reserve],evidence.hybridRejections);
+   const beforeBase=await amount(tb,baseMint,taker),beforeQuote=await amount(tq,quoteMint,taker);
+   await run("legacy-hybrid-buy",keys,route(30n),[f.taker]);
+   const received=(await amount(tb,baseMint,taker))-beforeBase,spent=beforeQuote-(await amount(tq,quoteMint,taker));
+   fail(received>10n&&spent>10n&&spent<=30n,"Legacy hybrid did not execute both legs");
+   fail((await rpc.getAccountInfo(ask,"finalized")).data.readUInt16LE(0)===0,"Legacy hybrid active fill missing");
+   evidence.hybridRoute={received:String(received),spent:String(spent)};
+  }
   evidence.complete=true;
   await checkpoint();
  }
