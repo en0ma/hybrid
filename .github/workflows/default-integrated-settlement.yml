@@ -21,7 +21,7 @@ jobs:
       matrix:
         variant: [serial, batch3, batch6]
         makers: [1, 8]
-        trial: ${{ fromJSON(inputs.sample == 'full' && '[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19]' || '[0,1]') }}
+        trial: ${{ fromJSON((github.event_name == 'push' || inputs.sample == 'full') && '[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19]' || '[0,1]') }}
     env:
       M86_HOT_TRADE_MODE: integrated-lazy
       M86_BATCH_CLAIM: ${{ matrix.variant != 'serial' && '1' || '0' }}
@@ -134,7 +134,7 @@ jobs:
         run: |
           set -euo pipefail
           node --test devnet-demo/src/m86-batch-trial-stats.test.mjs
-          node devnet-demo/src/m86-audit-batch-trials.mjs runtime-evidence "${{ github.run_id }}" "${{ github.sha }}" "${{ inputs.sample == 'full' && '20' || '2' }}" | tee m86-batch-comparison.json
+          node devnet-demo/src/m86-audit-batch-trials.mjs runtime-evidence "${{ github.run_id }}" "${{ github.sha }}" "${{ (github.event_name == 'push' || inputs.sample == 'full') && '20' || '2' }}" | tee m86-batch-comparison.json
           test -s m86-batch-comparison.json
       - uses: actions/upload-artifact@v4
         with:
