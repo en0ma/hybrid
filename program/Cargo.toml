@@ -8,7 +8,7 @@ license.workspace = true
 crate-type = ["cdylib", "lib"]
 
 [features]
-default = ["optimized-integrated"]
+default = ["native-integrated", "optimized-integrated"]
 # Default entrypoint retains legacy dispatch and adds the integrated layout-6 ABI.
 optimized-integrated = ["hybrid-state/hot-ask-prefix-fast"]
 # Native integrated and legacy entrypoint, independent of research flags.
