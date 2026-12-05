@@ -171,6 +171,47 @@ async function main(){
   }
   await checkpoint();
  }
+
+ // Separate legacy fixture: seed only the pre-custody book and SPL accounts.
+ // Every custody/order mutation below is a signed, finalized program instruction.
+ if(process.env.M86_NATIVE_LEGACY_SMOKE==="1"){
+  const legacy=key(),mk=legacy.publicKey,maker=f.makers[0],owner=maker.publicKey;
+  const askOwner=key().publicKey,bidOwner=key().publicKey;
+  const pda=(label,...parts)=>PublicKey.findProgramAddressSync([Buffer.from(label),bytes(mk),...parts],H)[0];
+  const custody=pda("custody"),balance=pda("maker-balance",bytes(owner)),authority=pda("vault-authority");
+  const ask=pda("ask-page",u32(0)),bid=pda("bid-page",u32(0));
+  const bv=key().publicKey,qv=key().publicKey,bs=key().publicKey,qs=key().publicKey;
+  await seed(mk,H,marketBytes(askOwner,bidOwner));
+  for(const [address,sidecar] of [[ask,false],[bid,false],[askOwner,true],[bidOwner,true]])await seed(address,H,detachedBookPage(0,sidecar));
+  for(const [address,mint,who,value] of [[bv,f.baseMint,authority,0n],[qv,f.quoteMint,authority,0n],[bs,f.baseMint,owner,1000n],[qs,f.quoteMint,owner,1000n]])await seed(address,T,classicTokenBytes(mint,who,value));
+  const evidence={receipts:[]};
+  report.legacyLifecycle=evidence;
+  const run=(stage,keys,data,signers=[])=>send(evidence,stage,mk,H,[ix(H,keys,data)],f.payer,signers);
+  await run("legacy-custody",[meta(mk,true,true),meta(custody,true),meta(f.payer.publicKey,true,true),meta(f.baseMint),meta(f.quoteMint),meta(bv),meta(qv),meta(SYS),meta(T)],Buffer.from([11,6,6]),[legacy]);
+  await run("legacy-maker",[meta(mk),meta(custody),meta(balance,true),meta(owner,false,true),meta(f.payer.publicKey,true,true),meta(SYS)],Buffer.from([12]),[maker]);
+  const transfer=async(op,asset,value)=>{
+   const vault=asset?qv:bv, wallet=asset?qs:bs,mint=asset?f.quoteMint:f.baseMint;
+   const keys=[meta(mk),meta(custody,true),meta(balance,true),meta(owner,false,true)];
+   keys.push(...(op===13?[meta(wallet,true),meta(vault,true),meta(mint),meta(T)]:[meta(vault,true),meta(wallet,true),meta(mint),meta(authority),meta(T)]));
+   await run("legacy-collateral",keys,Buffer.concat([Buffer.from([op,asset]),u64(value)]),[maker]);
+  };
+  const snapshot=async()=>Promise.all([mk,custody,balance,ask,askOwner,bid,bidOwner,bv,qv,bs,qs].map(async k=>hash((await rpc.getAccountInfo(k,"finalized")).data)));
+  await transfer(13,0,100n);await transfer(13,1,100n);
+  const before=await snapshot();
+  const orderKeys=(side)=>[meta(mk,true),meta(side?bid:ask,true),meta(side?bidOwner:askOwner,true),meta(balance,true),meta(owner,false,true)];
+  for(const side of [0,1]){
+   await run("legacy-place",orderKeys(side),Buffer.concat([Buffer.from([side?8:6]),u128(Q),u128(Q),u64(10n)]),[maker]);
+   const page=await rpc.getAccountInfo(side?bid:ask,"finalized");
+   fail(page.data.readUInt16LE(0)===1,"Legacy order missing");
+   await run("legacy-cancel",orderKeys(side),Buffer.concat([Buffer.from([side?9:7]),u64(BigInt(side+1))]),[maker]);
+  }
+  const after=await snapshot();
+  fail(before.slice(1).every((v,i)=>v===after[i+1]),"Legacy cancellation did not restore collateral and pages");
+  await transfer(14,0,100n);await transfer(14,1,100n);
+  for(const [address,mint,who,value] of [[bv,f.baseMint,authority,0n],[qv,f.quoteMint,authority,0n],[bs,f.baseMint,owner,1000n],[qs,f.quoteMint,owner,1000n]])fail(await amount(address,mint,who)===value,"Legacy wallet conservation failed");
+  evidence.complete=true;
+  await checkpoint();
+ }
  const accounts=await externalAccounts(f),market=key(),mk=market.publicKey,baseSigner=key(),quoteSigner=key(),baseVault=baseSigner.publicKey,quoteVault=quoteSigner.publicKey;
  const [authority,bump]=PublicKey.findProgramAddressSync([Buffer.from("vault-authority"),bytes(mk)],H);
  const frozenBase=key().publicKey,frozenQuote=key().publicKey,frozenMaker=key().publicKey;
