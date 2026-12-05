@@ -332,7 +332,10 @@ async function main(){
    await run("legacy-page-fill",fillKeys,Buffer.concat([Buffer.from([side?25:23,2]),u64(20n),u64(20n)]),[f.taker]);
    fail(await amount(tb,baseMint,taker)===takerBaseBefore+(side?-20n:20n)&&await amount(tq,quoteMint,taker)===takerQuoteBefore+(side?20n:-20n),"Legacy multipage fill wallet mismatch");
    for(const address of [head,tail])fail((await rpc.getAccountInfo(address,"finalized")).data.readUInt16LE(0)===0,"Legacy multipage fill left orders");
-   await run("legacy-page-post-fill-detach",keys,Buffer.from([32,side]),[legacy]);
+   // ASK compaction preserves two linked pages; BID compaction retires the tail.
+   const headState=await rpc.getAccountInfo(head,"finalized");
+   fail(headState.data.readUInt32LE(10)===(side?0xffffffff:1),"Unexpected post-fill page links");
+   if(!side)await run("legacy-page-post-fill-detach",keys,Buffer.from([32,side]),[legacy]);
    await run("legacy-page-close",[meta(mk,true),meta(tail,true),meta(tailOwner,true)],Buffer.concat([Buffer.from([27,side]),u32(1)]));
    fail(!(await rpc.getAccountInfo(tail,"finalized"))&&!(await rpc.getAccountInfo(tailOwner,"finalized")),"Legacy tail rent reclamation failed");
    await run("legacy-page-withdraw",[meta(mk),meta(custody,true),meta(balance,true),meta(owner,false,true),meta(side?bv:qv,true),meta(side?bs:qs,true),meta(side?baseMint:quoteMint),meta(authority),meta(T),...guard],Buffer.concat([Buffer.from([14,1-side]),u64(20n)]),[maker]);
