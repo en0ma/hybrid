@@ -470,6 +470,14 @@ async function main(){
    fail(finalPool.subarray(48,96).every(x=>x===0),"Residual passive liabilities after final LP redemption");
    for(const bal of [balance,balance2])fail((await rpc.getAccountInfo(bal,"finalized")).data.subarray(80,112).every(x=>x===0),"Residual maker liabilities");
    fail(evidence.hybridRedemption.remainingBase==="0"&&evidence.hybridRedemption.remainingQuote==="0","Unreconciled hybrid vault residual");
+   const finalCustody=(await rpc.getAccountInfo(custody,"finalized")).data;
+   const finalReserve=(await rpc.getAccountInfo(reserve,"finalized")).data;
+   fail(finalCustody.subarray(176,192).every(x=>x===0),"Residual aggregate active custody");
+   fail(finalReserve.subarray(88,136).every(x=>x===0),"Residual lazy epoch liabilities or protocol fees");
+   fail(finalReserve.readBigUInt64LE(80)===7n,"Unexpected lazy epoch sequence");
+   const finalWallets=await Promise.all([[bs,baseMint,owner],[bs2,baseMint,owner2],[tb,baseMint,taker],[qs,quoteMint,owner],[qs2,quoteMint,owner2],[tq,quoteMint,taker]].map(([account,mint,who])=>amount(account,mint,who)));
+   fail(finalWallets.slice(0,3).reduce((a,b)=>a+b,0n)===2100n&&finalWallets.slice(3).reduce((a,b)=>a+b,0n)===2100n,"Final wallet supply conservation failed");
+   evidence.hybridRedemption.finalWallets=finalWallets.map(String);
    evidence.hybridRedemption.zeroLiabilities=true;
   }
   evidence.complete=true;
