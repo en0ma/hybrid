@@ -79,6 +79,7 @@ fn process_integrated_pinocchio_candidate(
         Some(41) => legacy_native_ask_seal::execute(program_id, accounts, data),
         Some(42) => legacy_native_bid_seal::execute(program_id, accounts, data),
         Some(43) => legacy_native_multilevel::preflight_multilevel_bid(program_id, accounts, data),
+        Some(44 | 45) => legacy_native_multipage_seal::execute(program_id, accounts, data),
         _ => Err(ProgramError::InvalidInstructionData),
     }
 }
@@ -204,6 +205,11 @@ mod legacy_native_linked;
     not(feature = "no-entrypoint")
 ))]
 mod legacy_native_multilevel;
+#[cfg(all(
+    feature = "integrated-pinocchio-candidate",
+    not(feature = "no-entrypoint")
+))]
+mod legacy_native_multipage_seal;
 #[cfg(all(
     feature = "integrated-pinocchio-candidate",
     not(feature = "no-entrypoint")

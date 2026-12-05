@@ -6,7 +6,7 @@ use super::PASSIVE_FEE_BPS;
 use pinocchio::{account::AccountView, address::Address, error::ProgramError, ProgramResult};
 use solana_program::pubkey::Pubkey;
 const MAX_LAZY_SEATS: usize = 16;
-fn load_maker_balance_for_owner(
+pub(super) fn load_maker_balance_for_owner(
     program_id: &Address,
     market: &AccountView,
     balance: &AccountView,
