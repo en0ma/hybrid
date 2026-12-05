@@ -1,6 +1,8 @@
 use super::legacy_native_ask::store_maker_balance;
 use super::legacy_native_buy::{load_maker_balance_checked, transfer_tokens};
-use super::legacy_native_custody::{load_custody, store_custody, token_account_fields, verify_aggregate_coverage};
+use super::legacy_native_custody::{
+    load_custody, store_custody, token_account_fields, verify_aggregate_coverage,
+};
 use super::MAX_SWAP_MAKER_ACCOUNTS;
 use pinocchio::{account::AccountView, address::Address, error::ProgramError, ProgramResult};
 use solana_program::pubkey::Pubkey;
@@ -134,7 +136,11 @@ pub(super) fn process_multipage_sell_bounded(
         }
         let index_bytes = (index as u32).to_le_bytes();
         let (expected_page, _) = Pubkey::find_program_address(
-            &[b"bid-page", market_account.address().as_array(), &index_bytes],
+            &[
+                b"bid-page",
+                market_account.address().as_array(),
+                &index_bytes,
+            ],
             &Pubkey::new_from_array(*program_id.as_array()),
         );
         // Head sidecar is authenticated by the market header. Every later
@@ -144,7 +150,11 @@ pub(super) fn process_multipage_sell_bounded(
             market.bid_owner_tag() == owner_tag(owner_account.address())
         } else {
             let (expected_owner, _) = Pubkey::find_program_address(
-                &[b"bid-owner-page", market_account.address().as_array(), &index_bytes],
+                &[
+                    b"bid-owner-page",
+                    market_account.address().as_array(),
+                    &index_bytes,
+                ],
                 &Pubkey::new_from_array(*program_id.as_array()),
             );
             owner_account.address().as_array() == &expected_owner.to_bytes()
@@ -280,7 +290,11 @@ pub(super) fn process_multipage_sell_bounded(
         None,
     )?;
     let bump = [authority_bump];
-    let seeds: &[&[u8]] = &[b"vault-authority", market_account.address().as_array(), &bump];
+    let seeds: &[&[u8]] = &[
+        b"vault-authority",
+        market_account.address().as_array(),
+        &bump,
+    ];
     transfer_tokens(
         quote_vault,
         taker_quote,
@@ -404,7 +418,11 @@ fn owner_tag(key: &Address) -> [u8; 16] {
     tag
 }
 
-pub(super) fn execute(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> ProgramResult {
+pub(super) fn execute(
+    program_id: &Address,
+    accounts: &[AccountView],
+    data: &[u8],
+) -> ProgramResult {
     let market = accounts.first().ok_or(ProgramError::NotEnoughAccountKeys)?;
     if !market.owned_by(program_id) {
         return Err(ProgramError::IncorrectProgramId);
@@ -417,7 +435,11 @@ pub(super) fn execute(program_id: &Address, accounts: &[AccountView], data: &[u8
                 return Err(ProgramError::InvalidInstructionData);
             }
             let mut mapped = Vec::with_capacity(inner.len());
-            mapped.extend([0, 1, 4, 5, 6, 7, 8, 9, 10, 2, 3].iter().map(|&i| inner[i].clone()));
+            mapped.extend(
+                [0, 1, 4, 5, 6, 7, 8, 9, 10, 2, 3]
+                    .iter()
+                    .map(|&i| inner[i].clone()),
+            );
             mapped.extend(inner[11..].iter().cloned());
             let mut instruction = [0u8; 18];
             instruction[0] = data[0] + 8;
@@ -431,7 +453,10 @@ pub(super) fn execute(program_id: &Address, accounts: &[AccountView], data: &[u8
     if header.flags & super::MARKET_FLAG_AGGREGATE_GUARD == 0 {
         return dispatch(accounts);
     }
-    let split = accounts.len().checked_sub(4).ok_or(ProgramError::NotEnoughAccountKeys)?;
+    let split = accounts
+        .len()
+        .checked_sub(4)
+        .ok_or(ProgramError::NotEnoughAccountKeys)?;
     let (inner, tail) = accounts.split_at(split);
     let custody = inner.get(1).ok_or(ProgramError::NotEnoughAccountKeys)?;
     let guard = [&tail[0], &tail[1], &tail[2], &tail[3]];

@@ -162,7 +162,7 @@ mod legacy_native_ask;
     feature = "integrated-pinocchio-candidate",
     not(feature = "no-entrypoint")
 ))]
-mod legacy_native_sell;
+mod legacy_native_readonly;
 #[cfg(all(
     feature = "integrated-pinocchio-candidate",
     not(feature = "no-entrypoint")
@@ -177,7 +177,7 @@ mod legacy_native_custody;
     feature = "integrated-pinocchio-candidate",
     not(feature = "no-entrypoint")
 ))]
-mod legacy_native_readonly;
+mod legacy_native_sell;
 mod linked_maker;
 mod market_init;
 mod multipage_buy;
