@@ -303,6 +303,31 @@ async function main(){
    await run("legacy-two-maker-payout",[meta(mk),meta(twoEpoch,true),meta(bal,true),meta(who,false,true),meta(custody),meta(reserve,true),meta(qv,true),meta(wallet,true),meta(quoteMint),meta(authority),meta(T),...guard],Buffer.concat([Buffer.from([40]),payload]),[signer]);
   }
   fail(await amount(bv,baseMint,authority)===0n&&await amount(qv,quoteMint,authority)===0n&&await amount(bs,baseMint,owner)===890n&&await amount(qs,quoteMint,owner)===910n&&await amount(bs2,baseMint,owner2)===90n&&await amount(qs2,quoteMint,owner2)===110n&&await amount(tb,baseMint,taker)===1020n&&await amount(tq,quoteMint,taker)===980n,"Legacy two-maker payout conservation failed");
+  evidence.pageLifecycle=[];
+  for(const side of [0,1]){
+   const label=side?"bid":"ask",head=side?bid:ask,headOwner=side?bidOwner:askOwner;
+   const tail=pda(label+"-page",u32(1)),tailOwner=pda(label+"-owner-page",u32(1));
+   const keys=[meta(mk,true,true),meta(head,true),meta(headOwner,true),meta(tail,true),meta(tailOwner,true)];
+   const before=await rpc.getAccountInfo(mk,"finalized");
+   await run("legacy-page-recreate",[...keys,meta(f.payer.publicKey,true,true),meta(SYS)],Buffer.from([28,side]),[legacy]);
+   await run("legacy-page-attach",keys,Buffer.from([29,side]),[legacy]);
+   const vault=side?qv:bv,wallet=side?qs:bs,mint=side?quoteMint:baseMint;
+   await run("legacy-page-deposit",[meta(mk),meta(custody,true),meta(balance,true),meta(owner,false,true),meta(wallet,true),meta(vault,true),meta(mint),meta(T),...guard],Buffer.concat([Buffer.from([13,side]),u64(20n)]),[maker]);
+   const makerKeys=[meta(mk,true),...keys.slice(1),meta(balance,true),meta(owner,false,true)];
+   for(const page of [0,1])await run("legacy-page-place",makerKeys,Buffer.concat([Buffer.from([30,side,page]),u128(Q),u128(Q),u64(10n)]),[maker]);
+   for(const address of [head,tail])fail((await rpc.getAccountInfo(address,"finalized")).data.readUInt16LE(0)===1,"Legacy linked order missing");
+   for(const [page,address] of [[1,tail],[0,head]]){
+    const state=await rpc.getAccountInfo(address,"finalized");
+    const sequence=state.data.readBigUInt64LE(16+40);
+    await run("legacy-page-cancel",makerKeys,Buffer.concat([Buffer.from([31,side,page]),u64(sequence)]),[maker]);
+   }
+   await run("legacy-page-detach",keys,Buffer.from([32,side]),[legacy]);
+   await run("legacy-page-close",[meta(mk,true),meta(tail,true),meta(tailOwner,true)],Buffer.concat([Buffer.from([27,side]),u32(1)]));
+   fail(!(await rpc.getAccountInfo(tail,"finalized"))&&!(await rpc.getAccountInfo(tailOwner,"finalized")),"Legacy tail rent reclamation failed");
+   await run("legacy-page-withdraw",[meta(mk),meta(custody,true),meta(balance,true),meta(owner,false,true),meta(vault,true),meta(wallet,true),meta(mint),meta(authority),meta(T),...guard],Buffer.concat([Buffer.from([14,side]),u64(20n)]),[maker]);
+   fail(await amount(vault,mint,authority)===0n,"Legacy page collateral not restored");
+   evidence.pageLifecycle.push({side,tail:pk(tail),tailOwner:pk(tailOwner)});
+  }
   evidence.complete=true;
   await checkpoint();
  }
