@@ -252,7 +252,7 @@ fn load_active_ask_page(account: &AccountView) -> Result<Box<hybrid_state::AskPa
     Ok(page)
 }
 
-fn load_maker_balance(
+pub(super) fn load_maker_balance(
     program_id: &Address,
     market: &AccountView,
     balance: &AccountView,
@@ -281,7 +281,7 @@ fn load_maker_balance(
     Ok(state)
 }
 
-fn store_maker_balance(
+pub(super) fn store_maker_balance(
     account: &AccountView,
     balance: &hybrid_state::MakerBalance,
 ) -> ProgramResult {

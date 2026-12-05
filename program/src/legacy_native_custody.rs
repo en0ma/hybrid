@@ -7,6 +7,7 @@ use pinocchio::{
     instruction::{InstructionAccount, InstructionView},
     ProgramResult,
 };
+use super::legacy_native_ask::{load_maker_balance, store_maker_balance};
 use solana_program::{pubkey::Pubkey, rent::Rent, sysvar::Sysvar};
 
 pub(super) fn initialize_balance(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
@@ -283,4 +284,307 @@ fn store_custody(account: &AccountView, custody: &hybrid_state::CustodyState) ->
     custody
         .encode_into(&mut data)
         .map_err(|_| ProgramError::InvalidAccountData)
+}
+
+fn process_deposit(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> ProgramResult {
+    if accounts.len() != 8 {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    }
+    let (asset, amount) = parse_asset_amount(data, 13)?;
+    let market = &accounts[0];
+    let custody_account = &accounts[1];
+    let balance_account = &accounts[2];
+    let maker = &accounts[3];
+    let source = &accounts[4];
+    let vault = &accounts[5];
+    let mint = &accounts[6];
+    let token_program = &accounts[7];
+    if !maker.is_signer() {
+        return Err(ProgramError::MissingRequiredSignature);
+    }
+
+    let mut custody = load_custody(program_id, market, custody_account)?;
+    let mut balance = load_maker_balance(program_id, market, balance_account, maker)?;
+    let (source_mint, source_owner) = token_account_fields(source)?;
+    if source_owner != *maker.address().as_array() {
+        return Err(ProgramError::InvalidAccountData);
+    }
+
+    let (expected_mint, expected_vault, decimals) = if asset == 0 {
+        (custody.base_mint, custody.base_vault, custody.base_decimals)
+    } else {
+        (
+            custody.quote_mint,
+            custody.quote_vault,
+            custody.quote_decimals,
+        )
+    };
+    if *mint.address().as_array() != expected_mint
+        || *vault.address().as_array() != expected_vault
+        || source_mint != expected_mint
+    {
+        return Err(ProgramError::InvalidAccountData);
+    }
+
+    transfer_checked(
+        source,
+        mint,
+        vault,
+        maker,
+        token_program,
+        (amount, decimals),
+        None,
+    )?;
+    if asset == 0 {
+        balance.free_base = balance
+            .free_base
+            .checked_add(amount)
+            .ok_or(ProgramError::InvalidAccountData)?;
+        custody.total_base = custody
+            .total_base
+            .checked_add(amount)
+            .ok_or(ProgramError::InvalidAccountData)?;
+    } else {
+        balance.free_quote = balance
+            .free_quote
+            .checked_add(amount)
+            .ok_or(ProgramError::InvalidAccountData)?;
+        custody.total_quote = custody
+            .total_quote
+            .checked_add(amount)
+            .ok_or(ProgramError::InvalidAccountData)?;
+    }
+    store_maker_balance(balance_account, &balance)?;
+    store_custody(custody_account, &custody)
+}
+
+fn process_withdraw(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> ProgramResult {
+    if accounts.len() != 9 {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    }
+    let (asset, amount) = parse_asset_amount(data, 14)?;
+    let market = &accounts[0];
+    let custody_account = &accounts[1];
+    let balance_account = &accounts[2];
+    let maker = &accounts[3];
+    let vault = &accounts[4];
+    let destination = &accounts[5];
+    let mint = &accounts[6];
+    let vault_authority = &accounts[7];
+    let token_program = &accounts[8];
+    if !maker.is_signer() {
+        return Err(ProgramError::MissingRequiredSignature);
+    }
+
+    let mut custody = load_custody(program_id, market, custody_account)?;
+    let mut balance = load_maker_balance(program_id, market, balance_account, maker)?;
+    let (destination_mint, destination_owner) = token_account_fields(destination)?;
+    if destination_owner != *maker.address().as_array() {
+        return Err(ProgramError::InvalidAccountData);
+    }
+    let (expected_authority, authority_bump) =
+        Pubkey::find_program_address(&[b"vault-authority", market.address().as_array()], &Pubkey::new_from_array(*program_id.as_array()));
+    if vault_authority.address().as_array() != &expected_authority.to_bytes() {
+        return Err(ProgramError::InvalidSeeds);
+    }
+
+    let (expected_mint, expected_vault, decimals) = if asset == 0 {
+        (custody.base_mint, custody.base_vault, custody.base_decimals)
+    } else {
+        (
+            custody.quote_mint,
+            custody.quote_vault,
+            custody.quote_decimals,
+        )
+    };
+    if *mint.address().as_array() != expected_mint
+        || *vault.address().as_array() != expected_vault
+        || destination_mint != expected_mint
+    {
+        return Err(ProgramError::InvalidAccountData);
+    }
+
+    if asset == 0 {
+        balance.free_base = balance
+            .free_base
+            .checked_sub(amount)
+            .ok_or(ProgramError::InsufficientFunds)?;
+        custody.total_base = custody
+            .total_base
+            .checked_sub(amount)
+            .ok_or(ProgramError::InvalidAccountData)?;
+    } else {
+        balance.free_quote = balance
+            .free_quote
+            .checked_sub(amount)
+            .ok_or(ProgramError::InsufficientFunds)?;
+        custody.total_quote = custody
+            .total_quote
+            .checked_sub(amount)
+            .ok_or(ProgramError::InvalidAccountData)?;
+    }
+
+    let bump = [authority_bump];
+    let seeds: &[&[u8]] = &[b"vault-authority", market.address().as_array(), &bump];
+    transfer_checked(
+        vault,
+        mint,
+        destination,
+        vault_authority,
+        token_program,
+        (amount, decimals),
+        Some(seeds),
+    )?;
+    store_maker_balance(balance_account, &balance)?;
+    store_custody(custody_account, &custody)
+}
+
+fn verify_aggregate_coverage(
+    program_id: &Address,
+    market: &AccountView,
+    custody_account: &AccountView,
+    guard: [&AccountView; 4],
+) -> ProgramResult {
+    let custody = load_custody(program_id, market, custody_account)?;
+    let (pool_key, bump) =
+        Pubkey::find_program_address(&[b"passive-pool", market.address().as_array()], &Pubkey::new_from_array(*program_id.as_array()));
+    let (reserve_key, _) =
+        Pubkey::find_program_address(&[b"lazy-reserve", market.address().as_array()], &Pubkey::new_from_array(*program_id.as_array()));
+    if guard[0].address().as_array() != &pool_key.to_bytes()
+        || guard[1].address().as_array() != &reserve_key.to_bytes()
+        || *guard[2].address().as_array() != custody.base_vault
+        || *guard[3].address().as_array() != custody.quote_vault
+    {
+        return Err(ProgramError::InvalidSeeds);
+    }
+    let pool = if guard[0].owned_by(program_id) {
+        let state = hybrid_state::passive::PoolAccount::decode_from(&guard[0].try_borrow()?)
+            .map_err(|_| ProgramError::InvalidAccountData)?;
+        if state.market != *market.address().as_array() || state.bump != bump {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        state.pool
+    } else if guard[0].owned_by(&Address::new_from_array([0; 32])) && guard[0].data_len() == 0 {
+        hybrid_state::passive::PassivePool::default()
+    } else {
+        return Err(ProgramError::InvalidAccountData);
+    };
+    let (base, quote) = if guard[1].owned_by(program_id) {
+        load_lazy_reserve(program_id, market, guard[1])?
+            .vault_floor(custody.total_base, custody.total_quote)
+            .map_err(|_| ProgramError::InvalidAccountData)?
+    } else if guard[1].owned_by(&Address::new_from_array([0; 32])) && guard[1].data_len() == 0 {
+        (custody.total_base, custody.total_quote)
+    } else {
+        return Err(ProgramError::InvalidAccountData);
+    };
+    let (authority, _) =
+        Pubkey::find_program_address(&[b"vault-authority", market.address().as_array()], &Pubkey::new_from_array(*program_id.as_array()));
+    if token_account_fields(guard[2])? != (custody.base_mint, authority.to_bytes())
+        || token_account_fields(guard[3])? != (custody.quote_mint, authority.to_bytes())
+    {
+        return Err(ProgramError::InvalidAccountData);
+    }
+    pool.verify_vault_coverage(
+        base,
+        quote,
+        checked_token_amount(guard[2])?,
+        checked_token_amount(guard[3])?,
+    )
+    .map_err(|_| ProgramError::InsufficientFunds)
+}
+
+fn load_lazy_reserve(
+    program_id: &Address,
+    market: &AccountView,
+    account: &AccountView,
+) -> Result<hybrid_state::lazy_reserve::LazyReserve, ProgramError> {
+    if !account.owned_by(program_id) {
+        return Err(ProgramError::IncorrectProgramId);
+    }
+    let (expected, bump) =
+        Pubkey::find_program_address(&[b"lazy-reserve", market.address().as_array()], &Pubkey::new_from_array(*program_id.as_array()));
+    if account.address().as_array() != &expected.to_bytes() {
+        return Err(ProgramError::InvalidSeeds);
+    }
+    let state = hybrid_state::lazy_reserve::LazyReserve::decode(&account.try_borrow()?)
+        .map_err(|_| ProgramError::InvalidAccountData)?;
+    if state.market != *market.address().as_array() || state.bump != bump {
+        return Err(ProgramError::InvalidAccountData);
+    }
+    Ok(state)
+}
+
+fn checked_token_amount(account: &AccountView) -> Result<u64, ProgramError> {
+    token_account_fields(account)?;
+    let data = account.try_borrow()?;
+    Ok(u64::from_le_bytes(
+        data[64..72]
+            .try_into()
+            .map_err(|_| ProgramError::InvalidAccountData)?,
+    ))
+}
+
+fn parse_asset_amount(data: &[u8], opcode: u8) -> Result<(u8, u64), ProgramError> {
+    if data.len() != 10 || data[0] != opcode || data[1] > 1 {
+        return Err(ProgramError::InvalidInstructionData);
+    }
+    let amount = u64::from_le_bytes(
+        data[2..10]
+            .try_into()
+            .map_err(|_| ProgramError::InvalidInstructionData)?,
+    );
+    if amount == 0 {
+        return Err(ProgramError::InvalidInstructionData);
+    }
+    Ok((data[1], amount))
+}
+ 
+pub(super) fn collateral(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> ProgramResult {
+    let market = accounts.first().ok_or(ProgramError::NotEnoughAccountKeys)?;
+    let header = hybrid_state::MarketHeader::decode_from(&market.try_borrow()?)
+        .map_err(|_| ProgramError::InvalidAccountData)?;
+    let dispatch = |inner: &[AccountView]| match data.first() {
+        Some(13) => process_deposit(program_id, inner, data),
+        Some(14) => process_withdraw(program_id, inner, data),
+        _ => Err(ProgramError::InvalidInstructionData),
+    };
+    if header.flags & super::MARKET_FLAG_AGGREGATE_GUARD == 0 {
+        return dispatch(accounts);
+    }
+    let split = accounts.len().checked_sub(4).ok_or(ProgramError::NotEnoughAccountKeys)?;
+    let (inner, tail) = accounts.split_at(split);
+    let custody = inner.get(1).ok_or(ProgramError::NotEnoughAccountKeys)?;
+    let guard = [&tail[0], &tail[1], &tail[2], &tail[3]];
+    verify_aggregate_coverage(program_id, market, custody, guard)?;
+    dispatch(inner)?;
+    verify_aggregate_coverage(program_id, market, custody, guard)
+}
+
+fn transfer_checked(
+    source: &AccountView,
+    mint: &AccountView,
+    destination: &AccountView,
+    authority: &AccountView,
+    token_program: &AccountView,
+    amount_and_decimals: (u64, u8),
+    signer_seeds: Option<&[&[u8]]>,
+) -> ProgramResult {
+    if token_program.address() != &pinocchio_token::ID {
+        return Err(ProgramError::IncorrectProgramId);
+    }
+    let transfer = pinocchio_token::instructions::TransferChecked {
+        from: source,
+        mint,
+        to: destination,
+        authority,
+        amount: amount_and_decimals.0,
+        decimals: amount_and_decimals.1,
+    };
+    if let Some(seeds) = signer_seeds {
+        let seeds: Vec<Seed> = seeds.iter().map(|seed| Seed::from(*seed)).collect();
+        transfer.invoke_signed(&[Signer::from(seeds.as_slice())])
+    } else {
+        transfer.invoke()
+    }
 }

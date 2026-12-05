@@ -54,7 +54,7 @@ fn process_integrated_pinocchio_candidate(
         }
         return legacy_diagnostics::execute(data).map_err(|_| ProgramError::InvalidInstructionData);
     }
-    if matches!(data.first(), Some(6..=9 | 11 | 12)) {
+    if matches!(data.first(), Some(6..=9 | 11..=14)) {
         if let Some(market) = accounts.first() {
             if market.owned_by(program_id) {
                 let bytes = market.try_borrow()?;
@@ -62,6 +62,9 @@ fn process_integrated_pinocchio_candidate(
                     .map_err(|_| ProgramError::InvalidAccountData)?;
                 drop(bytes);
                 if !integrated {
+                    if matches!(data.first(), Some(13 | 14)) {
+                        return legacy_native_custody::collateral(program_id, accounts, data);
+                    }
                     if data.first() == Some(&11) {
                         return legacy_native_custody::initialize_custody(program_id, accounts, data);
                     }
