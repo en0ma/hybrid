@@ -54,7 +54,7 @@ fn process_integrated_pinocchio_candidate(
         }
         return legacy_diagnostics::execute(data).map_err(|_| ProgramError::InvalidInstructionData);
     }
-    if matches!(data.first(), Some(6..=9)) {
+    if matches!(data.first(), Some(6..=9 | 12)) {
         if let Some(market) = accounts.first() {
             if market.owned_by(program_id) {
                 let bytes = market.try_borrow()?;
@@ -62,6 +62,9 @@ fn process_integrated_pinocchio_candidate(
                     .map_err(|_| ProgramError::InvalidAccountData)?;
                 drop(bytes);
                 if !integrated {
+                    if data.first() == Some(&12) {
+                        return legacy_native_custody::initialize_balance(program_id, accounts);
+                    }
                     return if matches!(data.first(), Some(6 | 7)) {
                         legacy_native_ask::execute(program_id, accounts, data)
                     } else {
@@ -173,6 +176,11 @@ mod legacy_diagnostics;
     not(feature = "no-entrypoint")
 ))]
 mod legacy_native_ask;
+#[cfg(all(
+    feature = "integrated-pinocchio-candidate",
+    not(feature = "no-entrypoint")
+))]
+mod legacy_native_custody;
 #[cfg(all(
     feature = "integrated-pinocchio-candidate",
     not(feature = "no-entrypoint")

@@ -262,7 +262,11 @@ fn load_maker_balance(
         return Err(ProgramError::IncorrectProgramId);
     }
     let (expected, _) = Pubkey::find_program_address(
-        &[b"maker-balance", market.address().as_array(), maker.address().as_array()],
+        &[
+            b"maker-balance",
+            market.address().as_array(),
+            maker.address().as_array(),
+        ],
         &Pubkey::new_from_array(*program_id.as_array()),
     );
     if balance.address().as_array() != &expected.to_bytes() {
