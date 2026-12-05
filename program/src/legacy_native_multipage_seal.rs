@@ -483,7 +483,7 @@ pub(super) fn execute_and_seal_multipage(
             let epoch_account = if index == 0 { epoch_0 } else { epoch_1 };
             // build_ask_epoch_header authenticates the epoch PDA seeds;
             // avoid deriving the same key twice in this hot SBF path.
-            if *epoch_account.owner != Pubkey::default() || !epoch_account.data_len() == 0 {
+            if !epoch_account.owned_by(&Address::new_from_array([0; 32])) || epoch_account.data_len() != 0 {
                 return Err(ProgramError::InvalidSeeds);
             }
             let totals = tick.totals();
