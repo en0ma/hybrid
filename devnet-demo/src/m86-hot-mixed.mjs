@@ -450,6 +450,19 @@ async function main(){
    fail(sellReceived>10n&&sellSpent>10n&&sellSpent<=30n,"Legacy hybrid SELL did not execute both legs");
    fail((await rpc.getAccountInfo(bid,"finalized")).data.readUInt16LE(0)===0,"Legacy hybrid BID fill missing");
    evidence.hybridSellRoute={received:String(sellReceived),spent:String(sellSpent)};
+   // Withdraw active proceeds first; the remaining vault balances belong to the LP.
+   for(const [asset,vault,dest,mint] of [[0,bv,bs,baseMint],[1,qv,qs,quoteMint]]){
+    const qty=asset===0?10n:10n;
+    await run("legacy-hybrid-maker-withdraw",[meta(mk),meta(custody,true),meta(balance,true),meta(owner,false,true),meta(vault,true),meta(dest,true),meta(mint),meta(authority),meta(T),...guard],Buffer.concat([Buffer.from([14,asset]),u64(qty)]),[maker]);
+   }
+   const redeemKeys=[meta(mk),meta(custody),meta(pool,true),meta(pos,true),meta(owner,true,true),meta(bv,true),meta(qv,true),meta(bs,true),meta(qs,true),meta(baseMint),meta(quoteMint),meta(authority),meta(T),...guard];
+   const lpBase=await amount(bs,baseMint,owner),lpQuote=await amount(qs,quoteMint,owner);
+   const vaultBase=await amount(bv,baseMint,authority),vaultQuote=await amount(qv,quoteMint,authority);
+   await run("legacy-hybrid-lp-redeem",redeemKeys,Buffer.concat([Buffer.from([21]),nonce2]),[maker]);
+   fail((await rpc.getAccountInfo(pos,"finalized")).data.every(x=>x===0),"Post-trade LP tombstone missing");
+   const paidBase=(await amount(bs,baseMint,owner))-lpBase,paidQuote=(await amount(qs,quoteMint,owner))-lpQuote;
+   fail(paidBase>0n&&paidQuote>0n&&paidBase+(await amount(bv,baseMint,authority))===vaultBase&&paidQuote+(await amount(qv,quoteMint,authority))===vaultQuote,"Post-trade LP payout conservation failed");
+   evidence.hybridRedemption={paidBase:String(paidBase),paidQuote:String(paidQuote),remainingBase:String(await amount(bv,baseMint,authority)),remainingQuote:String(await amount(qv,quoteMint,authority))};
   }
   evidence.complete=true;
   await checkpoint();
