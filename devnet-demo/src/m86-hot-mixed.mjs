@@ -262,6 +262,16 @@ async function main(){
   await run("legacy-claim-preflight",[meta(mk),meta(epoch),meta(balance),meta(owner,false,true)],Buffer.concat([Buffer.from([38]),claim]),[maker]);
   await run("legacy-claim-payout",[meta(mk),meta(epoch,true),meta(balance,true),meta(owner,false,true),meta(custody),meta(reserve,true),meta(qv,true),meta(qs,true),meta(quoteMint),meta(authority),meta(T),...guard],Buffer.concat([Buffer.from([40]),claim]),[maker]);
   fail(await amount(bv,baseMint,authority)===0n&&await amount(qv,quoteMint,authority)===0n&&await amount(bs,baseMint,owner)===990n&&await amount(qs,quoteMint,owner)===1010n&&await amount(tb,baseMint,taker)===1010n&&await amount(tq,quoteMint,taker)===990n,"Legacy epoch payout conservation failed");
+  const bidReserve=await rpc.getAccountInfo(reserve,"finalized");
+  fail(bidReserve.data.readBigUInt64LE(80)===1n,"Legacy epoch counter did not advance");
+  const bidEpoch=pda("frozen-epoch",u64(1n));
+  await run("legacy-bid-epoch-deposit",[meta(mk),meta(custody,true),meta(balance,true),meta(owner,false,true),meta(qs,true),meta(qv,true),meta(quoteMint),meta(T),...guard],Buffer.concat([Buffer.from([13,1]),u64(10n)]),[maker]);
+  await run("legacy-bid-epoch-place",orderKeys(1),Buffer.concat([Buffer.from([8]),u128(Q),u128(Q),u64(10n)]),[maker]);
+  await run("legacy-bid-epoch-seal",[meta(mk,true),meta(custody,true),meta(reserve,true),meta(bidEpoch,true),meta(bid,true),meta(bidOwner,true),meta(taker,false,true),meta(tq,true),meta(tb,true),meta(qv,true),meta(bv,true),meta(quoteMint),meta(baseMint),meta(authority),meta(T),meta(f.payer.publicKey,true,true),meta(SYS),meta(balance,true),...guard],Buffer.concat([Buffer.from([42]),u64(10n),u64(10n)]),[f.taker]);
+  const bidClaim=Buffer.concat([genesis,u32(0),u64(10n),...[0n,10n,10n,0n,0n,0n].map(u64),Buffer.from([0])]);
+  await run("legacy-bid-claim-preflight",[meta(mk),meta(bidEpoch),meta(balance),meta(owner,false,true)],Buffer.concat([Buffer.from([38]),bidClaim]),[maker]);
+  await run("legacy-bid-claim-payout",[meta(mk),meta(bidEpoch,true),meta(balance,true),meta(owner,false,true),meta(custody),meta(reserve,true),meta(bv,true),meta(bs,true),meta(baseMint),meta(authority),meta(T),...guard],Buffer.concat([Buffer.from([40]),bidClaim]),[maker]);
+  fail(await amount(bv,baseMint,authority)===0n&&await amount(qv,quoteMint,authority)===0n&&await amount(bs,baseMint,owner)===1000n&&await amount(qs,quoteMint,owner)===1000n&&await amount(tb,baseMint,taker)===1000n&&await amount(tq,quoteMint,taker)===1000n,"Legacy BID epoch payout conservation failed");
   evidence.complete=true;
   await checkpoint();
  }
