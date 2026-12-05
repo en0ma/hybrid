@@ -608,3 +608,55 @@ fn transfer_checked(
         transfer.invoke()
     }
 }
+
+pub(super) fn initialize_pool(
+    program_id: &Address,
+    accounts: &[AccountView],
+    data: &[u8],
+) -> ProgramResult {
+    if data != [19] || accounts.len() != 5 {
+        return Err(ProgramError::InvalidInstructionData);
+    }
+    let market = &accounts[0];
+    let custody = &accounts[1];
+    let pool_account = &accounts[2];
+    let payer = &accounts[3];
+    let system_program = &accounts[4];
+    if !market.owned_by(program_id) {
+        return Err(ProgramError::IncorrectProgramId);
+    }
+    load_custody(program_id, market, custody)?;
+    let mut market_state = hybrid_state::MarketHeader::decode_from(&market.try_borrow()?)
+        .map_err(|_| ProgramError::InvalidAccountData)?;
+    if !market.is_writable() || !market_state.collateralized_active() {
+        return Err(ProgramError::InvalidAccountData);
+    }
+    let (expected, bump) = Pubkey::find_program_address(
+        &[b"passive-pool", market.address().as_array()],
+        &Pubkey::new_from_array(*program_id.as_array()),
+    );
+    if pool_account.address().as_array() != &expected.to_bytes() {
+        return Err(ProgramError::InvalidSeeds);
+    }
+    create_pda(
+        program_id,
+        payer,
+        pool_account,
+        system_program,
+        &[b"passive-pool", market.address().as_array()],
+        bump,
+        hybrid_state::passive::PASSIVE_POOL_BYTES,
+    )?;
+    let state = hybrid_state::passive::PoolAccount {
+        bump,
+        market: *market.address().as_array(),
+        pool: hybrid_state::passive::PassivePool::default(),
+    };
+    state
+        .encode_into(&mut pool_account.try_borrow_mut()?)
+        .map_err(|_| ProgramError::InvalidAccountData)?;
+    market_state.flags |= super::MARKET_FLAG_AGGREGATE_GUARD;
+    market_state
+        .encode_into(&mut market.try_borrow_mut()?)
+        .map_err(|_| ProgramError::InvalidAccountData)
+}
