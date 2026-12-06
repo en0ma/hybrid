@@ -2652,9 +2652,26 @@ fn batch_claim(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> P
         return Err(ProgramError::InvalidInstructionData);
     }
     let n = usize::from(data[1]);
-    if n == 0 || n > MAX || data.len() != 2 + n * ROW {
+    if n == 0 || n > MAX {
         return Err(ProgramError::InvalidInstructionData);
     }
+    // Compact same-epoch form: shared asset and epoch, then index/generation.
+    // Normalize into the original rows so every authentication check is shared.
+    let mut expanded = [0u8; 2 + MAX * ROW];
+    let data = if data.len() == 2 + n * ROW {
+        data
+    } else if data.len() == 11 + n * 10 {
+        expanded[..2].copy_from_slice(&data[..2]);
+        for i in 0..n {
+            let start = 2 + i * ROW;
+            expanded[start..start + 9].copy_from_slice(&data[2..11]);
+            expanded[start + 9..start + ROW]
+                .copy_from_slice(&data[11 + i * 10..21 + i * 10]);
+        }
+        &expanded[..2 + n * ROW]
+    } else {
+        return Err(ProgramError::InvalidInstructionData);
+    };
     if accounts.len() != 5 + 2 * n {
         return Err(ProgramError::NotEnoughAccountKeys);
     }
