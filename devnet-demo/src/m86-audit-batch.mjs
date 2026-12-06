@@ -7,6 +7,8 @@ const files=d=>readdirSync(d,{withFileTypes:true}).flatMap(e=>e.isDirectory()?fi
 const trial=Number(trialArg??"0");
 fail(Number.isSafeInteger(trial)&&trial>=0&&trial<20,"Invalid trial");
 const suffix=trialArg===undefined?"":"-t"+trial;
+const budget=Number(process.env.M86_ELF_BUDGET_BYTES??"458752");
+fail(Number.isSafeInteger(budget)&&budget>0,"Invalid ELF budget");
 const results=[];
 let toolchain,builds;
 for(const n of [1,8]){
@@ -30,7 +32,7 @@ for(const n of [1,8]){
   const identity=[row.makerOwners,row.taker,row.baseMint,row.quoteMint,h.walletKeys,m.walletKeys,h.finalWallets,m.finalWallets,h.finalVaults,m.finalVaults,h.footprint.lamports,m.footprint.lamports,r.hybridBuild.elfSha256,r.manifestBuild.elfSha256];
   if(!serial)serial=identity;else fail(eq(serial,identity),"Serial/batch fixture/economic/ELF mismatch");
   const costs=p=>({settlementCU:p.metrics.settlementComputeUnits,lifecycleCU:p.metrics.allComputeUnits,settlementPacketBytes:p.metrics.settlementPacketBytesTotal,settlementPacketMax:p.metrics.settlementPacketBytesMax,settlementFees:p.metrics.settlementFeeLamports,lifecyclePacketBytes:p.receipts.reduce((a,x)=>a+x.packetBytes,0),lifecycleFees:p.receipts.reduce((a,x)=>a+x.feeLamports,0),rentLamports:p.footprint.lamports,footprintBytes:p.footprint.bytes});
-  results.push({makers:n,variant,batchSize:batch?batchSize:null,fixtureIdentity:[...row.makerOwners,row.taker,row.baseMint,row.quoteMint],receiptSignatures:all.map(x=>x.signature),costs:{hybrid:costs(h),manifest:costs(m)},tradeRejectionCU:h.rejections.reduce((a,x)=>a+x.computeUnits,0),batchRejectionCU:(h.batchRejections??[]).reduce((a,x)=>a+x.computeUnits,0),hybrid:h.metrics,manifest:m.metrics,hybridElf:r.hybridBuild,manifestElf:r.manifestBuild,finalLamports:{hybrid:h.footprint.lamports,manifest:m.footprint.lamports},batchRejections:h.batchRejections??[],withinElfBudget:r.hybridBuild.elfBytes<=458752});
+  results.push({makers:n,variant,batchSize:batch?batchSize:null,fixtureIdentity:[...row.makerOwners,row.taker,row.baseMint,row.quoteMint],receiptSignatures:all.map(x=>x.signature),costs:{hybrid:costs(h),manifest:costs(m)},tradeRejectionCU:h.rejections.reduce((a,x)=>a+x.computeUnits,0),batchRejectionCU:(h.batchRejections??[]).reduce((a,x)=>a+x.computeUnits,0),hybrid:h.metrics,manifest:m.metrics,hybridElf:r.hybridBuild,manifestElf:r.manifestBuild,finalLamports:{hybrid:h.footprint.lamports,manifest:m.footprint.lamports},batchRejections:h.batchRejections??[],withinElfBudget:r.hybridBuild.elfBytes<=budget});
  }
 }
 console.log(JSON.stringify({scope:"Additive signed compact batch claim diagnostic; individual settlement preserved; not M86 acceptance",head,run,trial,toolchain,results,unmeasured:["20 trials","mixed asset/epoch and live LP signed batches","independent review"]},null,2));

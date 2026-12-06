@@ -134,6 +134,7 @@ jobs:
         run: |
           set -euo pipefail
           node --test devnet-demo/src/m86-batch-trial-stats.test.mjs
+          export M86_ELF_BUDGET_BYTES="$(node -p 'require(\"./ci/bytecode-budgets.json\")[\"hybrid_program.so\"]')"
           node devnet-demo/src/m86-audit-batch-trials.mjs runtime-evidence "${{ github.run_id }}" "${{ github.sha }}" "${{ (github.event_name == 'push' || inputs.sample == 'full') && '20' || '2' }}" | tee m86-batch-comparison.json
           test -s m86-batch-comparison.json
       - uses: actions/upload-artifact@v4
