@@ -1881,11 +1881,6 @@ impl<'a> HotLazyMarket<'a> {
         if count != self.count || prefix != self.prefix {
             return Err(StateError::Corrupt);
         }
-        let mut reusable = 0u8;
-        let mut credits = [0u64; 2];
-        let mut debits = [0u64; 2];
-        let mut pending = [[0u64; 2]; MULTI_ORDER_MAX_SEATS];
-        let mut ids = [0u64; HOT_LAZY_EPOCHS];
         let next_id = get_u64(self.data, 304);
         let next_sequence = get_u64(self.data, 288);
         let epoch_bytes = HOT_LAZY_EPOCH_HEADER + count * HOT_LAZY_ROW;
@@ -1927,6 +1922,11 @@ impl<'a> HotLazyMarket<'a> {
                 next_sequence,
             );
         }
+        let mut reusable = 0u8;
+        let mut credits = [0u64; 2];
+        let mut debits = [0u64; 2];
+        let mut pending = [[0u64; 2]; MULTI_ORDER_MAX_SEATS];
+        let mut ids = [0u64; HOT_LAZY_EPOCHS];
         for slot in 0..HOT_LAZY_EPOCHS {
             let epoch = &epochs[slot * epoch_bytes..(slot + 1) * epoch_bytes];
             let id = get_u64(epoch, 0);
