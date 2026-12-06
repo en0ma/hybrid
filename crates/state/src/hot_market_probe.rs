@@ -3462,6 +3462,10 @@ impl<'a> HotPassiveMarket<'a> {
 }
 
 #[cfg(test)]
+#[path = "hot_market_compact_research.rs"]
+mod compact_epoch_research;
+
+#[cfg(test)]
 mod tests {
     #[test]
     fn hot_integer_sqrt_validation_matches_reference() {
@@ -4033,6 +4037,7 @@ mod tests {
         let (sell, f) = m.swap_passive(false, 101, 1, v).unwrap();
         assert_eq!(sell.fee, 2);
         v = f;
+        super::compact_epoch_research::assert_round_trip(m.data);
         let before = m.data.to_vec();
         let reusable = m.reusable;
         let suffix = m.data[m.prefix..].to_vec();
@@ -4132,6 +4137,7 @@ mod tests {
             }]
         );
         assert_eq!(m.data, serial.data);
+        super::compact_epoch_research::assert_round_trip(m.data);
         let mut m = HotPassiveMarket::load(m.data, &[1; 32]).unwrap();
         assert_eq!(
             m.redeem(3, 1, &[10; 32], floors).unwrap(),
