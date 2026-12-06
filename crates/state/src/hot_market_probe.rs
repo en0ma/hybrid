@@ -2509,10 +2509,15 @@ impl<'a> HotLazyMarket<'a> {
         // exact epoch-header slice and a single exact row slice rather
         // than repeatedly adding absolute offsets to the full account.
         // Keep the original slot search order (including reused epochs).
-        let e = (0..HOT_LAZY_EPOCHS)
-            .map(|s| self.epoch(s))
-            .find(|e| get_u64(self.data, *e) == id)
-            .ok_or(StateError::NotFound)?;
+        let first = self.epoch(0);
+        let e = if get_u64(self.data, first) == id {
+            first
+        } else {
+            (1..HOT_LAZY_EPOCHS)
+                .map(|s| self.epoch(s))
+                .find(|e| get_u64(self.data, *e) == id)
+                .ok_or(StateError::NotFound)?
+        };
         let header = &self.data[e..e + HOT_LAZY_EPOCH_HEADER];
         let r = self.row(e, i);
         let row = &self.data[r..r + HOT_LAZY_ROW];
