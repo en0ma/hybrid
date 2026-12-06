@@ -1,7 +1,7 @@
 name: M86 integrated funded trade research
 on:
   push:
-    branches: [research/m86-hot-market, research/m86-hot-bid-funded, research/m86-hot-bid-funded-multi-order]
+    branches: [research/m86-hot-market, research/m86-hot-bid-funded, research/m86-hot-bid-funded-multi-order, feat/default-integrated-settlement]
   workflow_dispatch:
 permissions:
   contents: read
@@ -73,7 +73,10 @@ jobs:
           if [ "$M86_HOT_TRADE_MODE" = speed-compact ]; then
             features=(-- --no-default-features --features cu-hot-compact-cpi)
           fi
-          if [ "$M86_HOT_TRADE_MODE" != size ]; then
+          if [ "$M86_HOT_TRADE_MODE" = size ]; then
+            sed -i 's/opt-level = 3/opt-level = "z"/g' Cargo.toml
+            git diff -- Cargo.toml
+          else
             sed -i 's/opt-level = "z"/opt-level = 3/g' Cargo.toml
             git diff -- Cargo.toml
           fi
@@ -81,12 +84,12 @@ jobs:
           cargo build-sbf --manifest-path "$MANIFEST_REPO/programs/manifest/Cargo.toml" --sbf-out-dir "$RUNNER_TEMP/m84-deploy"
           sha256sum "$HYBRID_SBF_PATH" "$MANIFEST_SBF_PATH" Cargo.toml Cargo.lock
           wc -c "$HYBRID_SBF_PATH"
-          cargo tree --manifest-path program/Cargo.toml --features cu-pinocchio-probe | grep -E 'pinocchio|solana-account-view|solana-instruction-view' || true
+          cargo tree --manifest-path program/Cargo.toml --no-default-features --features cu-pinocchio-probe | grep -E 'pinocchio|solana-account-view|solana-instruction-view' || true
       - name: Test integrated codec and liability invariants
         run: cargo test -p hybrid-state --features hot-ask-prefix-fast hot_market_probe
       - name: Install fixture runtime
         working-directory: devnet-demo
-        run: npm install --no-save --no-audit --no-fund
+        run: npm install --omit=dev --no-save --no-audit --no-fund
       - name: Start disposable offline Surfpool
         working-directory: devnet-demo
         run: |
