@@ -2665,8 +2665,7 @@ fn batch_claim(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> P
         for i in 0..n {
             let start = 2 + i * ROW;
             expanded[start..start + 9].copy_from_slice(&data[2..11]);
-            expanded[start + 9..start + ROW]
-                .copy_from_slice(&data[11 + i * 10..21 + i * 10]);
+            expanded[start + 9..start + ROW].copy_from_slice(&data[11 + i * 10..21 + i * 10]);
         }
         &expanded[..2 + n * ROW]
     } else {
