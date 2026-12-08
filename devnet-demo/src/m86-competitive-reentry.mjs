@@ -25,6 +25,9 @@ failMode();
 function failMode(){if(!["narrow","integrated-eager","integrated-lazy"].includes(mode))throw Error("Invalid hot trade mode");}
 const compact=true,layout=mode==="narrow"?1:mode==="integrated-eager"?4:6;
 const batch=process.env.M86_BATCH_CLAIM==="1";
+const codecProfile=process.env.M87_CODEC_SBF_PATH;
+const codecProgram=new PublicKey(Buffer.alloc(32,0x87));
+if(codecProfile&&(layout!==6||batch))throw Error("Codec profile requires serial layout-6");
 const bundledSetup=process.env.M87_BUNDLED_SETUP==="1";
 const seededVaults=process.env.M87_SEEDED_VAULTS==="1";
 if(seededVaults&&!bundledSetup)throw Error("Seeded-vault diagnostic requires bundled maker setup");
@@ -204,11 +207,31 @@ async function hybrid(f,accounts,result){
  expected.write("HYBHOTP2");expected[8]=2;expected[9]=bump;expected[10]=6;expected[11]=6;expected.writeUInt16LE(n,12);
  [mk,f.baseMint,f.quoteMint,baseVault,quoteVault].forEach((k,i)=>bytes(k).copy(expected,16+i*32));
  bytes(authority).copy(expected,224);expected.writeBigUInt64LE(1n,288);expected[296]=layout;if(layout===6){expected.writeBigUInt64LE(1n,304);expected.writeBigUInt64LE(1n,lazyEnd+8);}
+ const profile=async(label)=>{
+  if(!codecProfile)return;
+  const before=await rpc.getAccountInfo(mk,"finalized");
+  const {blockhash}=await rpc.getLatestBlockhash("confirmed");
+  const message=new TransactionMessage({payerKey:f.payer.publicKey,recentBlockhash:blockhash,instructions:[ComputeBudgetProgram.setComputeUnitLimit({units:400000}),ix(codecProgram,[meta(mk)],Buffer.from([0]))]}).compileToV0Message();
+  const tx=new VersionedTransaction(message);tx.sign([f.payer]);
+  const wire=Buffer.from(tx.serialize()),signature=bs58.encode(tx.signatures[0]);
+  const sim=await rpc.simulateTransaction(tx,{sigVerify:true,replaceRecentBlockhash:false,commitment:"confirmed"});
+  fail(sim.value.err===null,"Codec profile failed "+label+" "+JSON.stringify(sim.value.err));
+  const {receipt}=await submitAndReconcileOnce({signature,sendOnce:()=>rpc.sendRawTransaction(wire,{maxRetries:0,skipPreflight:false}),reconcile:sig=>waitForFinalized(rpc,sig)});
+  const proof=auditExecutedReceipt(receipt,{signature,wire,programId:codecProgram,market:mk,bs58});
+  const logs=receipt.meta.logMessages??[],find=tag=>logs.findIndex(x=>x==="Program log: "+tag);
+  const remaining=tag=>{const i=find(tag);const match=logs[i+1]?.match(/([0-9]+) units remaining/);fail(i>=0&&match,"Missing CU marker "+tag);return Number(match[1]);};
+  const encodeCU=remaining("M87_CODEC_ENCODE")-remaining("M87_CODEC_DECODE"),decodeCU=remaining("M87_CODEC_DECODE")-remaining("M87_CODEC_COMPARE");
+  const sizes=logs.find(x=>x.startsWith("Program log: M87_CODEC_BYTES "))?.match(/M87_CODEC_BYTES (\d+) (\d+) (\d+)$/);
+  fail(sizes&&Number(sizes[1])===before.data.length&&Number(sizes[3])===before.data.length*2+14&&encodeCU>0&&decodeCU>0,"Invalid codec profile");
+  const after=await rpc.getAccountInfo(mk,"finalized");fail(after?.owner.equals(before.owner)&&after.lamports===before.lamports&&after.data.equals(before.data),"Read-only codec changed market");
+  const row={label,...proof,fixedBytes:Number(sizes[1]),compactBytes:Number(sizes[2]),workspaceBytes:Number(sizes[3]),encodeCU,decodeCU,marketSha256:hash(before.data)};
+  (result.codecProfiles??=[]).push(row);console.log(JSON.stringify({codecProfile:row}));await checkpoint();
+ };
  const check=async label=>{
   const a=await rpc.getAccountInfo(mk,"finalized");
   fail(a?.owner.equals(H)&&a.lamports===rent&&a.data.equals(expected),"Integrated ledger bytes mismatch: "+label);
  };
- await check("init");
+ await check("init");await profile("empty");
  const seat=i=>320+i*72,order=i=>320+n*72+i*(layout===1?48:96);
  const collateral=(op,i,asset,atoms)=>{const data=Buffer.alloc(20);data[0]=op;data[1]=asset;data.writeBigUInt64LE(atoms,2);data.writeUInt16LE(i,10);data.writeBigUInt64LE(1n,12);
   return ix(H,[meta(mk,true),meta(f.makers[i].publicKey,false,true),meta(baseVault,asset===0),meta(quoteVault,asset===1),
@@ -251,6 +274,7 @@ async function hybrid(f,accounts,result){
   await check("place");
  }
  result.preTradeFootprint=await footprint([mk,baseVault,quoteVault]);
+ await profile("resting");
  const start=await walletState(accounts,f),taker=accounts.at(-1);
  fail(start.every((a,i)=>a.base===(i<n?FUND-ORDER:FUND)&&a.quote===FUND)&&await amount(baseVault,f.baseMint,authority)===fill&&await amount(quoteVault,f.quoteMint,authority)===0n,"Pretrade conservation");
  const trade=(limit,dest=taker.base,swapVaults=false)=>ix(H,[meta(mk,true),meta(f.taker.publicKey,false,true),
@@ -300,7 +324,7 @@ async function hybrid(f,accounts,result){
   if(layout===6){const r=prefix+n*16+64+i*80;bytes(f.makers[i].publicKey).copy(expected,r);[1n,BigInt(i+1),ORDER,ORDER,ORDER,ORDER/100n].forEach((v,j)=>expected.writeBigUInt64LE(v,r+32+j*8));expected.writeBigUInt64LE(ORDER,prefix+i*16);}
   expected.fill(0,order(i),order(i)+48);
  }
- await check("execute");
+ await check("execute");await profile("pending");
  fail(await amount(baseVault,f.baseMint,authority)===0n&&await amount(quoteVault,f.quoteMint,authority)===fill+fee,"Post-trade vaults");
  const recordClaim=i=>{
   expected.writeBigUInt64LE(0n,seat(i)+56);
@@ -357,6 +381,7 @@ async function hybrid(f,accounts,result){
    recordClaim(i);await check("payout");
   }
  }
+ await profile("paid");
  result.footprint=await footprint([mk,baseVault,quoteVault]);
  await verifyPayout(result,f,accounts,{base:await amount(baseVault,f.baseMint,authority),quote:await amount(quoteVault,f.quoteMint,authority)},fee,start);
  return result;
@@ -454,7 +479,7 @@ async function main(){
  fail(selected.every(m=>[1,8].includes(m)),"Unknown benchmark case selection");
  const trial=Number(process.env.M86_FIXTURE_TRIAL??"0");
  fail(Number.isSafeInteger(trial)&&trial>=0&&trial<20,"Invalid fixture trial");
- const report={schemaVersion:1,kind:seededVaults?"m87-seeded-vaults":bundledSetup?"m87-bundled-setup":batch?"m86-batch-claim":"m86-competitive-reentry",mode,network:"offline-surfpool",selectedMakers:selected,
+ const report={schemaVersion:1,kind:codecProfile?"m87-compact-profile":seededVaults?"m87-seeded-vaults":bundledSetup?"m87-bundled-setup":batch?"m86-batch-claim":"m86-competitive-reentry",mode,network:"offline-surfpool",selectedMakers:selected,
   fixtureScheme:FIXTURE_SCHEME,fixtureTrial:trial,
   hybridCommit,manifestCommit,genesis:pk(genesis),...(process.env.M86_PROFILE_ONLY==="1"?{instrumented:true}:{}),toolchain:{node:process.version,
    solana:execFileSync("solana",["--version"],{encoding:"utf8"}).trim(),
@@ -473,6 +498,7 @@ async function main(){
  await checkpoint();
  try{
   report.hybridBuild=await deploy(H,process.env.HYBRID_SBF_PATH);
+  if(codecProfile)report.codecBuild=await deploy(codecProgram,codecProfile);
   report.manifestBuild=await deploy(M,process.env.MANIFEST_SBF_PATH);
   await checkpoint();
   for(const selection of selected){
@@ -507,6 +533,7 @@ async function main(){
    if(batch)validateBatchFullFillPair(row,batchSize);else validateFullFillPair(row);
    await checkpoint();
   }
+  if(codecProfile)fail(report.cases.every(c=>c.hybrid.codecProfiles?.map(x=>x.label).join(",")==="empty,resting,pending,paid"),"Missing codec profiles");
   report.complete=true;
  }catch(error){report.error=error.message;throw error;}
  finally{await checkpoint();}

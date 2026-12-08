@@ -3461,6 +3461,10 @@ impl<'a> HotPassiveMarket<'a> {
     }
 }
 
+#[cfg(any(test, feature = "compact-storage-probe"))]
+#[path = "hot_market_compact_bounded.rs"]
+pub mod compact_storage;
+
 #[cfg(test)]
 #[path = "hot_market_compact_research.rs"]
 mod compact_epoch_research;

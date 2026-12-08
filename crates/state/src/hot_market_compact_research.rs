@@ -424,6 +424,18 @@ fn whole_market_unpack(data: &[u8]) -> Result<Vec<u8>, StateError> {
 fn assert_whole_market_round_trip(data: &[u8]) {
     let packed = whole_market_pack(data).unwrap();
     assert_eq!(whole_market_unpack(&packed).unwrap(), data);
+    let market: [u8; 32] = data[16..48].try_into().unwrap();
+    let mut fixed = data.to_vec();
+    let mut output = vec![0; fixed.len() + 14];
+    let n = compact_storage::encode(&mut fixed, &market, &mut output).unwrap();
+    assert_eq!(&output[..n], packed);
+    compact_storage::decode(&output[..n], &market, &mut fixed).unwrap();
+    assert_eq!(fixed, data);
+    assert!(compact_storage::decode(&output[..n], &[99; 32], &mut fixed).is_err());
+    assert!(compact_storage::decode(&output[..n - 1], &market, &mut fixed).is_err());
+    assert!(compact_storage::decode(&output[..n + 1], &market, &mut fixed).is_err());
+    fixed.copy_from_slice(data);
+    assert!(compact_storage::encode(&mut fixed, &market, &mut output[..n - 1]).is_err());
     let mut unsupported = packed.clone();
     let market: [u8; 32] = data[16..48].try_into().unwrap();
     assert!(HotPassiveMarket::load(&mut unsupported, &market).is_err());
