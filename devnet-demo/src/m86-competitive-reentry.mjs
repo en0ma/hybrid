@@ -26,6 +26,8 @@ function failMode(){if(!["narrow","integrated-eager","integrated-lazy"].includes
 const compact=true,layout=mode==="narrow"?1:mode==="integrated-eager"?4:6;
 const batch=process.env.M86_BATCH_CLAIM==="1";
 const bundledSetup=process.env.M87_BUNDLED_SETUP==="1";
+const seededVaults=process.env.M87_SEEDED_VAULTS==="1";
+if(seededVaults&&!bundledSetup)throw Error("Seeded-vault diagnostic requires bundled maker setup");
 if(bundledSetup&&(layout!==6||batch))throw Error("Bundled setup requires layout-6 serial payouts");
 const batchSize=Number(process.env.M86_BATCH_SIZE??"3");
 if(![3,6].includes(batchSize))throw Error("Unsupported batch size");
@@ -90,7 +92,7 @@ async function send(result,stage,market,program,instructions,payer,others=[],sim
   }
  });
  const proof=auditExecutedReceipt(receipt,{signature,wire,programId:program,market,bs58,allowBatchSignatures:batch&&program.equals(H)&&instructions[0].data[0]===59,...(stage==="maker-setup"?{makerSetup:{owner:payer.publicKey,opcodes:program.equals(H)?[12,13,6]:[1,2,6]}}:{})});
- result.receipts.push({stage,...proof,simulationComputeUnits:sim.value.unitsConsumed,...(proof.opcode===59&&program.equals(H)?{batchDataHex:Buffer.from(instructions[0].data).toString("hex"),signerCount:message.header.numRequiredSignatures}: {})});
+ result.receipts.push({stage,...proof,simulationComputeUnits:sim.value.unitsConsumed,...(stage==="initialize"&&program.equals(T)?{vaultAddress:pk(market),feePayer:pk(payer.publicKey),signerCount:message.header.numRequiredSignatures}:{}),...(proof.opcode===59&&program.equals(H)?{batchDataHex:Buffer.from(instructions[0].data).toString("hex"),signerCount:message.header.numRequiredSignatures}: {})});
  if(process.env.M86_PROFILE_ONLY==="1"&&program.equals(H)&&[14,48].includes(proof.opcode)){
   const profile=parseCuProfile(receipt.meta.logMessages,{opcode:proof.opcode,totalCU:proof.computeUnits});
   (result.cuProfiles??=[]).push({signature,market:pk(market),opcode:proof.opcode,...profile});
@@ -171,7 +173,11 @@ async function verifyPayout(result,f,accounts,vaults,fee,start){
 // Research-only integrated market, signed setup and complete external payouts.
 async function hybrid(f,accounts,result){
  Object.assign(result,{programId:pk(H),receipts:[],rejections:[],verified:false,initialization:"signed integrated market and vaults",walletKeys:accounts.map(a=>({owner:pk(a.owner.publicKey),base:pk(a.base),quote:pk(a.quote)}))});
- const market=key(),mk=market.publicKey,baseSigner=key(),quoteSigner=key(),baseVault=baseSigner.publicKey,quoteVault=quoteSigner.publicKey;
+ const market=key(),mk=market.publicKey,baseSigner=key(),quoteSigner=key();
+ const vaultSeeds=["m87-base-"+hash(bytes(mk)).slice(0,20),"m87-quote-"+hash(bytes(mk)).slice(0,20)];
+ const baseVault=seededVaults?await PublicKey.createWithSeed(f.payer.publicKey,vaultSeeds[0],T):baseSigner.publicKey;
+ const quoteVault=seededVaults?await PublicKey.createWithSeed(f.payer.publicKey,vaultSeeds[1],T):quoteSigner.publicKey;
+ if(seededVaults)result.seededVaultSetup={base:pk(f.payer.publicKey),seeds:vaultSeeds,addresses:[pk(baseVault),pk(quoteVault)]};
  const [authority,bump]=PublicKey.findProgramAddressSync([Buffer.from("vault-authority"),bytes(mk)],H);
  const n=f.makers.length,fill=ORDER*BigInt(n),fee=fill/100n;
  const prefix=320+n*(72+4*48),lazyEnd=prefix+n*16+4*(64+n*80);
@@ -181,13 +187,15 @@ async function hybrid(f,accounts,result){
  result.market=pk(mk);result.priceAtoms="1";
  // Two signed classic SPL vault creations. Audit target is the actual vault
  // and SPL program, not a fabricated Hybrid instruction.
- for(const [v,mint] of [[baseSigner,f.baseMint],[quoteSigner,f.quoteMint]]){
+ for(const [i,[v,mint,address]] of [[baseSigner,f.baseMint,baseVault],[quoteSigner,f.quoteMint,quoteVault]].entries()){
   const rent=await rpc.getMinimumBalanceForRentExemption(165);
-  await send(result,"initialize",v.publicKey,T,[
-   SystemProgram.createAccount({fromPubkey:f.payer.publicKey,newAccountPubkey:v.publicKey,lamports:rent,space:165,programId:T}),
-   ix(T,[meta(v.publicKey,true),meta(mint)],Buffer.concat([Buffer.from([18]),bytes(authority)]))
-  ],f.payer,[v]);
-  fail(await amount(v.publicKey,mint,authority)===0n,"Nonempty signed vault");
+  const create=seededVaults
+   ?SystemProgram.createAccountWithSeed({fromPubkey:f.payer.publicKey,basePubkey:f.payer.publicKey,seed:vaultSeeds[i],newAccountPubkey:address,lamports:rent,space:165,programId:T})
+   :SystemProgram.createAccount({fromPubkey:f.payer.publicKey,newAccountPubkey:address,lamports:rent,space:165,programId:T});
+  await send(result,"initialize",address,T,[create,
+   ix(T,[meta(address,true),meta(mint)],Buffer.concat([Buffer.from([18]),bytes(authority)]))
+  ],f.payer,seededVaults?[]:[v]);
+  fail(await amount(address,mint,authority)===0n,"Nonempty signed vault");
  }
  const rent=await rpc.getMinimumBalanceForRentExemption(space);
  await send(result,"initialize",mk,H,[SystemProgram.createAccount({fromPubkey:f.payer.publicKey,newAccountPubkey:mk,lamports:rent,space,programId:H}),
@@ -446,7 +454,7 @@ async function main(){
  fail(selected.every(m=>[1,8].includes(m)),"Unknown benchmark case selection");
  const trial=Number(process.env.M86_FIXTURE_TRIAL??"0");
  fail(Number.isSafeInteger(trial)&&trial>=0&&trial<20,"Invalid fixture trial");
- const report={schemaVersion:1,kind:bundledSetup?"m87-bundled-setup":batch?"m86-batch-claim":"m86-competitive-reentry",mode,network:"offline-surfpool",selectedMakers:selected,
+ const report={schemaVersion:1,kind:seededVaults?"m87-seeded-vaults":bundledSetup?"m87-bundled-setup":batch?"m86-batch-claim":"m86-competitive-reentry",mode,network:"offline-surfpool",selectedMakers:selected,
   fixtureScheme:FIXTURE_SCHEME,fixtureTrial:trial,
   hybridCommit,manifestCommit,genesis:pk(genesis),...(process.env.M86_PROFILE_ONLY==="1"?{instrumented:true}:{}),toolchain:{node:process.version,
    solana:execFileSync("solana",["--version"],{encoding:"utf8"}).trim(),

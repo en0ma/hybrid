@@ -20,3 +20,15 @@ test("maker bundle requires exact wire, order, market and one maker signer",()=>
  const summary=summarizeReceipts([{stage:"maker-setup",...proof},{stage:"execute",...proof,signature:"execution"},{stage:"payout",...proof,signature:"payout"}]);
  assert.equal(summary.allTransactionCount,3);assert.equal(summary.allComputeUnits,300);assert.equal(summary.settlementComputeUnits,200);
 });
+
+import {recordReceiptIdentity} from "./m87-setup-identity.mjs";
+test("deterministic signatures may repeat only across isolated variants of the same fixture",()=>{
+ const seen=new Map(),r={signature:"sig",stage:"initialize",opcode:18,packetBytes:600,accountKeys:5,instructionMetas:3,feeLamports:10000};
+ const d={n:8,trial:0,variant:"serial",protocol:"hybrid"};
+ recordReceiptIdentity(seen,r,d);
+ recordReceiptIdentity(seen,r,{...d,variant:"bundled"});
+ assert.throws(()=>recordReceiptIdentity(seen,r,d),/Reused/);
+ assert.throws(()=>recordReceiptIdentity(seen,r,{...d,trial:1,variant:"seeded"}),/Reused/);
+ assert.throws(()=>recordReceiptIdentity(seen,r,{...d,protocol:"manifest",variant:"seeded"}),/Reused/);
+ assert.throws(()=>recordReceiptIdentity(seen,{...r,feeLamports:5000},{...d,variant:"seeded"}),/Reused/);
+});

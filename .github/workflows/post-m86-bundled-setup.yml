@@ -19,12 +19,13 @@ jobs:
       max-parallel: 4
       matrix:
         makers: [1, 8]
-        setup: [serial, bundled]
+        setup: [serial, bundled, seeded]
         trial: [0, 1]
     env:
       M86_HOT_TRADE_MODE: integrated-lazy
       M86_BATCH_CLAIM: "0"
-      M87_BUNDLED_SETUP: ${{ matrix.setup == 'bundled' && '1' || '0' }}
+      M87_BUNDLED_SETUP: ${{ matrix.setup != 'serial' && '1' || '0' }}
+      M87_SEEDED_VAULTS: ${{ matrix.setup == 'seeded' && '1' || '0' }}
       M84_CASE_MAKERS: ${{ matrix.makers }}
       M86_FIXTURE_TRIAL: ${{ matrix.trial }}
       M84_OFFLINE_FIXTURE: "1"
