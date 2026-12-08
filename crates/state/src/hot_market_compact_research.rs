@@ -85,6 +85,7 @@ fn unpack(data: &[u8]) -> Result<Vec<u8>, StateError> {
 
 pub(super) fn assert_round_trip(data: &[u8]) {
     assert_sparse_round_trip(data);
+    assert_whole_market_round_trip(data);
     let packed = pack(data).unwrap();
     let count = usize::from(get_u16(data, 12));
     assert_eq!(data.len() - packed.len(), count * HOT_LAZY_EPOCHS * 32);
@@ -303,4 +304,202 @@ fn sparse_epoch_capacity_history_and_exact_footprint() {
     let mut restored = HotPassiveMarket::load(&mut restored, &[1; 32]).unwrap();
     assert!(restored.claim(1, 0, 1, &[7; 32], vaults).is_err());
     assert_eq!(HotPassiveMarket::floors(restored.data).unwrap(), vaults);
+}
+
+// Whole-market sparse representation. The original byte positions are
+// implicit in bounded occupancy bitmaps, not user-provided row indices.
+// Unlike the owner dictionary, no nonzero data is ever discarded.
+const WHOLE_MARKET_TAG: u8 = 0x88;
+
+fn encode_rows(out: &mut Vec<u8>, rows: &[u8], width: usize, count: usize) {
+    assert!(count <= 32 && rows.len() == count * width);
+    let mask_start = out.len();
+    out.resize(mask_start + count.div_ceil(8), 0);
+    for (i, row) in rows.chunks_exact(width).enumerate() {
+        if !hot_all_zero(row) {
+            out[mask_start + i / 8] |= 1 << (i % 8);
+            out.extend_from_slice(row);
+        }
+    }
+}
+
+fn decode_rows(
+    input: &mut &[u8],
+    out: &mut [u8],
+    width: usize,
+    count: usize,
+) -> Result<(), StateError> {
+    assert!(count <= 32 && out.len() == width * count);
+    let mask = take(input, count.div_ceil(8))?;
+    if count % 8 != 0 && mask[mask.len() - 1] >> (count % 8) != 0 {
+        return Err(StateError::Corrupt);
+    }
+    for (i, row) in out.chunks_exact_mut(width).enumerate() {
+        if mask[i / 8] & (1 << (i % 8)) != 0 {
+            let encoded = take(input, width)?;
+            if hot_all_zero(encoded) {
+                return Err(StateError::Corrupt);
+            }
+            row.copy_from_slice(encoded);
+        }
+    }
+    Ok(())
+}
+
+fn whole_market_pack(data: &[u8]) -> Result<Vec<u8>, StateError> {
+    let (count, epoch_start, _) = geometry(data, 6)?;
+    // Reuse the existing validated, lossless epoch encoder.
+    let epochs = sparse_pack(data)?;
+    let seat_end = HEADER + count * SEAT;
+    let order_end = seat_end + count * 2 * MULTI_ORDER_SLOTS * ORDER;
+    let suffix = hot_lazy_bytes(count)?;
+    let passive_bytes = 16 + count * HOT_PASSIVE_ROW;
+    let epoch_stream = &epochs[epoch_start..epochs.len() - passive_bytes];
+    let mut out = data[..HEADER].to_vec();
+    out[296] = WHOLE_MARKET_TAG;
+    encode_rows(&mut out, &data[HEADER..seat_end], SEAT, count);
+    encode_rows(
+        &mut out,
+        &data[seat_end..order_end],
+        ORDER,
+        count * 2 * MULTI_ORDER_SLOTS,
+    );
+    encode_rows(&mut out, &data[order_end..epoch_start], 16, count);
+    let len = u16::try_from(epoch_stream.len()).map_err(|_| StateError::Corrupt)?;
+    out.extend_from_slice(&len.to_le_bytes());
+    out.extend_from_slice(epoch_stream);
+    // Always retain the current sqrt price, even with no LP positions.
+    out.extend_from_slice(&data[suffix..suffix + 16]);
+    encode_rows(
+        &mut out,
+        &data[suffix + 16..],
+        HOT_PASSIVE_ROW,
+        count,
+    );
+    Ok(out)
+}
+
+fn whole_market_unpack(data: &[u8]) -> Result<Vec<u8>, StateError> {
+    let (count, epoch_start, _) = geometry(data, WHOLE_MARKET_TAG)?;
+    let full_len = hot_passive_bytes(count)?;
+    // Seven bytes of row masks at eight seats, two length bytes, and
+    // at most five bytes of epoch masks. No unbounded allocations.
+    if data.len() > full_len + 14 {
+        return Err(StateError::Corrupt);
+    }
+    let seat_end = HEADER + count * SEAT;
+    let order_end = seat_end + count * 2 * MULTI_ORDER_SLOTS * ORDER;
+    let mut input = &data[HEADER..];
+    let mut sparse = vec![0; epoch_start];
+    sparse[..HEADER].copy_from_slice(&data[..HEADER]);
+    sparse[296] = SPARSE_TAG;
+    decode_rows(&mut input, &mut sparse[HEADER..seat_end], SEAT, count)?;
+    decode_rows(
+        &mut input,
+        &mut sparse[seat_end..order_end],
+        ORDER,
+        count * 2 * MULTI_ORDER_SLOTS,
+    )?;
+    decode_rows(&mut input, &mut sparse[order_end..], 16, count)?;
+    let epoch_len = usize::from(u16::from_le_bytes(take(&mut input, 2)?.try_into().unwrap()));
+    let max_epoch = HOT_LAZY_EPOCHS * (HOT_LAZY_EPOCH_HEADER + count * HOT_LAZY_ROW + 1) + 1;
+    if epoch_len == 0 || epoch_len > max_epoch {
+        return Err(StateError::Corrupt);
+    }
+    sparse.extend_from_slice(take(&mut input, epoch_len)?);
+    sparse.extend_from_slice(take(&mut input, 16)?);
+    let row_start = sparse.len();
+    sparse.resize(row_start + count * HOT_PASSIVE_ROW, 0);
+    decode_rows(&mut input, &mut sparse[row_start..], HOT_PASSIVE_ROW, count)?;
+    if !input.is_empty() {
+        return Err(StateError::Corrupt);
+    }
+    let decoded = sparse_unpack(&sparse)?;
+    if whole_market_pack(&decoded)? != data {
+        return Err(StateError::Corrupt);
+    }
+    Ok(decoded)
+}
+
+fn assert_whole_market_round_trip(data: &[u8]) {
+    let packed = whole_market_pack(data).unwrap();
+    assert_eq!(whole_market_unpack(&packed).unwrap(), data);
+    let mut unsupported = packed.clone();
+    let market: [u8; 32] = data[16..48].try_into().unwrap();
+    assert!(HotPassiveMarket::load(&mut unsupported, &market).is_err());
+    assert!(whole_market_unpack(&packed[..packed.len() - 1]).is_err());
+    let mut trailing = packed;
+    trailing.push(0);
+    assert!(whole_market_unpack(&trailing).is_err());
+}
+
+#[test]
+fn whole_market_sparse_eight_maker_lifecycle_both_sides() {
+    let q = hybrid_engine::Q64;
+    for bid in [false, true] {
+        let mut data = vec![0; hot_passive_bytes(8).unwrap()];
+        initialize_passive_market(
+            &mut data,
+            8,
+            [[1; 32], [2; 32], [3; 32], [4; 32], [5; 32], [6; 32]],
+            254,
+            [6, 6],
+            q,
+        )
+        .unwrap();
+        assert_eq!(whole_market_pack(&data).unwrap().len(), 346);
+        let mut m = HotPassiveMarket::load(&mut data, &[1; 32]).unwrap();
+        let mut vaults = [0u64; 2];
+        let asset = usize::from(bid);
+        for i in 0..8u16 {
+            let owner = [7 + i as u8; 32];
+            m.claim_seat(i, &owner).unwrap();
+            m.credit(asset as u8, i, 1, &owner, 100, vaults).unwrap();
+            vaults[asset] += 100;
+            m.place(bid, i, 1, &owner, 100, q, q).unwrap();
+        }
+        assert_eq!(whole_market_pack(m.data).unwrap().len(), 1306);
+        assert_whole_market_round_trip(m.data);
+        // Cancel and replace an order, preserving the original slot and
+        // monotonic sequence across compression.
+        m.cancel(bid, 0, 1, &[7; 32], 1).unwrap();
+        assert_whole_market_round_trip(m.data);
+        m.place(bid, 0, 1, &[7; 32], 100, q, q).unwrap();
+        assert_eq!(whole_market_pack(m.data).unwrap().len(), 1306);
+        let (_, floors, ids) = m
+            .execute_active(bid, 800, if bid { 800 } else { 808 }, vaults)
+            .unwrap();
+        assert_eq!(ids, vec![1]);
+        vaults = floors;
+        assert_eq!(whole_market_pack(m.data).unwrap().len(), 1755);
+        assert_whole_market_round_trip(m.data);
+        for i in 0..8u16 {
+            let (_, _, floors) = m.claim(1, i, 1, &[7 + i as u8; 32], vaults).unwrap();
+            vaults = floors;
+            assert_whole_market_round_trip(m.data);
+        }
+        assert_eq!(whole_market_pack(m.data).unwrap().len(), 1627);
+        let mut restored = whole_market_unpack(&whole_market_pack(m.data).unwrap()).unwrap();
+        let mut loaded = HotPassiveMarket::load(&mut restored, &[1; 32]).unwrap();
+        assert!(loaded.claim(1, 0, 1, &[7; 32], vaults).is_err());
+        assert_eq!(HotPassiveMarket::floors(loaded.data).unwrap(), vaults);
+    }
+}
+
+#[test]
+fn whole_market_row_masks_reject_noncanonical_inputs() {
+    let mut out = [0u8; 48];
+    assert!(decode_rows(&mut &[0x80][..], &mut out, 48, 1).is_err());
+    assert!(decode_rows(&mut &[1][..], &mut out, 48, 1).is_err());
+    let mut redundant = vec![1];
+    redundant.extend_from_slice(&[0; 48]);
+    assert!(decode_rows(&mut redundant.as_slice(), &mut out, 48, 1).is_err());
+    let mut row = [0; 48];
+    row[47] = 1;
+    let mut encoded = Vec::new();
+    encode_rows(&mut encoded, &row, 48, 1);
+    let mut input = encoded.as_slice();
+    decode_rows(&mut input, &mut out, 48, 1).unwrap();
+    assert_eq!(out, row);
+    assert!(input.is_empty());
 }
