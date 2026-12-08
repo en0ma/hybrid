@@ -23,6 +23,7 @@ jobs:
     env:
       M86_HOT_TRADE_MODE: integrated-lazy
       M86_BATCH_CLAIM: "0"
+      M87_RESIZE_PROFILE: "1"
       M84_CASE_MAKERS: ${{ matrix.makers }}
       M86_FIXTURE_TRIAL: ${{ matrix.trial }}
       M84_OFFLINE_FIXTURE: "1"

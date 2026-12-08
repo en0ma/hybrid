@@ -26,6 +26,8 @@ function failMode(){if(!["narrow","integrated-eager","integrated-lazy"].includes
 const compact=true,layout=mode==="narrow"?1:mode==="integrated-eager"?4:6;
 const batch=process.env.M86_BATCH_CLAIM==="1";
 const codecProfile=process.env.M87_CODEC_SBF_PATH;
+const resizeProfile=process.env.M87_RESIZE_PROFILE==="1";
+if(resizeProfile&&!codecProfile)throw Error("Resize profile requires isolated codec ELF");
 const codecProgram=new PublicKey(Buffer.alloc(32,0x87));
 if(codecProfile&&(layout!==6||batch))throw Error("Codec profile requires serial layout-6");
 const bundledSetup=process.env.M87_BUNDLED_SETUP==="1";
@@ -207,6 +209,54 @@ async function hybrid(f,accounts,result){
  expected.write("HYBHOTP2");expected[8]=2;expected[9]=bump;expected[10]=6;expected[11]=6;expected.writeUInt16LE(n,12);
  [mk,f.baseMint,f.quoteMint,baseVault,quoteVault].forEach((k,i)=>bytes(k).copy(expected,16+i*32));
  bytes(authority).copy(expected,224);expected.writeBigUInt64LE(1n,288);expected[296]=layout;if(layout===6){expected.writeBigUInt64LE(1n,304);expected.writeBigUInt64LE(1n,lazyEnd+8);}
+ const mirror=resizeProfile?key():null;
+ const profileResize=async(label,compactBytes)=>{
+  if(!resizeProfile)return;
+  const snap=async()=>{
+   const [s,m,p]=await rpc.getMultipleAccountsInfo([mk,mirror.publicKey,f.payer.publicKey],"finalized");
+   fail(s?.owner.equals(H)&&p?.owner.equals(SYS),"Resize snapshot account identity");
+   return {source:{bytes:s.data.toString("hex"),lamports:s.lamports},mirror:m?{owner:pk(m.owner),bytes:m.data.toString("hex"),lamports:m.lamports}:null,sponsor:p.lamports};
+  };
+  const initial=label==="empty",size=72+compactBytes,minimum=await rpc.getMinimumBalanceForRentExemption(size);
+  const initialRent=await rpc.getMinimumBalanceForRentExemption(72);
+  const one=async(name,op,cap,sponsor=f.payer,signSponsor=true,error=null,create=false)=>{
+   const feePayer=f.taker,before=await snap();
+   const sponsorBefore=await rpc.getBalance(sponsor.publicKey,"finalized");
+   const instruction=ix(codecProgram,[meta(mk),meta(mirror.publicKey,true,create),meta(sponsor.publicKey,true,signSponsor),meta(SYS)],Buffer.concat([Buffer.from([op]),u64(cap)]));
+   const {blockhash}=await rpc.getLatestBlockhash("confirmed");
+   const instructions=[ComputeBudgetProgram.setComputeUnitLimit({units:400000}),...(create?[SystemProgram.createAccount({fromPubkey:feePayer.publicKey,newAccountPubkey:mirror.publicKey,lamports:initialRent,space:72,programId:codecProgram})]:[]),instruction];
+   const message=new TransactionMessage({payerKey:feePayer.publicKey,recentBlockhash:blockhash,instructions}).compileToV0Message();
+   const tx=new VersionedTransaction(message);tx.sign([feePayer,...(create?[mirror]:[]),...(signSponsor?[sponsor]:[])]);
+   const wire=Buffer.from(tx.serialize()),signature=bs58.encode(tx.signatures[0]);
+   const sim=await rpc.simulateTransaction(tx,{sigVerify:true,replaceRecentBlockhash:false,commitment:"confirmed"});
+   fail(JSON.stringify(sim.value.err)===JSON.stringify(error),"Wrong resize simulation "+name+" "+JSON.stringify(sim.value.err));
+   const {receipt}=await submitAndReconcileOnce({signature,sendOnce:()=>rpc.sendRawTransaction(wire,{maxRetries:0,skipPreflight:error!==null}),reconcile:sig=>waitForFinalized(rpc,sig,{expectedError:error})});
+   const proof=auditExecutedReceipt(receipt,{signature,wire,programId:codecProgram,market:mirror.publicKey,bs58,expectedError:error});
+   const after=await snap(),sponsorAfter=await rpc.getBalance(sponsor.publicKey,"finalized");
+   fail(JSON.stringify(before.source)===JSON.stringify(after.source),"Mirror mutated live source");
+   if(error){
+    fail(JSON.stringify(before)===JSON.stringify(after)&&sponsorBefore===sponsorAfter,"Rejected resize changed state or rent");
+   }else{
+    const payload=Buffer.from(after.mirror.bytes,"hex");
+    fail(after.mirror.owner===pk(codecProgram)&&payload.length===size&&after.mirror.lamports===minimum&&payload.subarray(0,8).equals(Buffer.from("M87MIRR1"))&&payload.subarray(8,40).equals(bytes(mk))&&payload.subarray(40,72).equals(bytes(f.payer.publicKey)),"Invalid mirror bytes or rent");
+    const oldRent=create?initialRent:before.mirror.lamports;
+    fail(sponsorBefore-sponsorAfter===minimum-oldRent,"Wrong actual top-up or refund");
+   }
+   const observed={name,label,error,...proof,signerCount:message.header.numRequiredSignatures,mirrorBytes:after.mirror?after.mirror.bytes.length/2:0,mirrorLamports:after.mirror?.lamports??0,sponsorDelta:sponsorAfter-sponsorBefore,rollbackSha256:error?hash(Buffer.from(JSON.stringify(before))):null};
+   (result.resizeProfiles??=[]).push(observed);console.log(JSON.stringify({resizeProfile:observed}));await checkpoint();
+  };
+  if(initial){await one("initialize",1,100000000n,f.payer,true,null,true);return;}
+  if(label==="resting"){
+   await one("unsigned-growth",2,100000000n,f.payer,false,{InstructionError:[1,"MissingRequiredSignature"]});
+   await one("capped-growth",2,0n,f.payer,true,{InstructionError:[1,"InsufficientFunds"]});
+   await one("late-growth-rollback",3,100000000n,f.payer,true,{InstructionError:[1,{Custom:87}]});
+  }
+  if(label==="paid"){
+   await one("substituted-refund",2,0n,f.makers[0],false,{InstructionError:[1,"InvalidSeeds"]});
+   await one("late-shrink-rollback",3,0n,f.payer,false,{InstructionError:[1,{Custom:87}]});
+  }
+  await one(label,2,100000000n,f.payer,label!=="paid");
+ };
  const profile=async(label)=>{
   if(!codecProfile)return;
   const before=await rpc.getAccountInfo(mk,"finalized");
@@ -226,6 +276,7 @@ async function hybrid(f,accounts,result){
   const after=await rpc.getAccountInfo(mk,"finalized");fail(after?.owner.equals(before.owner)&&after.lamports===before.lamports&&after.data.equals(before.data),"Read-only codec changed market");
   const row={label,...proof,fixedBytes:Number(sizes[1]),compactBytes:Number(sizes[2]),workspaceBytes:Number(sizes[3]),encodeCU,decodeCU,marketSha256:hash(before.data)};
   (result.codecProfiles??=[]).push(row);console.log(JSON.stringify({codecProfile:row}));await checkpoint();
+  await profileResize(label,row.compactBytes);
  };
  const check=async label=>{
   const a=await rpc.getAccountInfo(mk,"finalized");
@@ -534,6 +585,7 @@ async function main(){
    await checkpoint();
   }
   if(codecProfile)fail(report.cases.every(c=>c.hybrid.codecProfiles?.map(x=>x.label).join(",")==="empty,resting,pending,paid"),"Missing codec profiles");
+  if(resizeProfile)fail(report.cases.every(c=>c.hybrid.resizeProfiles?.map(x=>x.name).join(",")==="initialize,unsigned-growth,capped-growth,late-growth-rollback,resting,pending,substituted-refund,late-shrink-rollback,paid"),"Missing funded resize evidence");
   report.complete=true;
  }catch(error){report.error=error.message;throw error;}
  finally{await checkpoint();}
