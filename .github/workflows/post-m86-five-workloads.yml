@@ -20,7 +20,7 @@ jobs:
       max-parallel: 4
       matrix:
         makers: [1, 8, 2, 4, 5]
-        trial: ${{ fromJSON(inputs.sample == 'full' && '[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19]' || '[0,1]') }}
+        trial: ${{ fromJSON((inputs.sample == 'full' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[m87-full]'))) && '[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19]' || '[0,1]') }}
     env:
       M86_HOT_TRADE_MODE: integrated-lazy
       M86_BATCH_CLAIM: "0"
@@ -141,7 +141,7 @@ jobs:
         run: |
           set -euo pipefail
           node --test devnet-demo/src/m87-distribution.test.mjs
-          node devnet-demo/src/m87-distribution.mjs runtime-evidence "${{ github.run_id }}" "${{ github.sha }}" "${{ inputs.sample == 'full' && '20' || '2' }}" | tee m87-five-workload-comparison.json
+          node devnet-demo/src/m87-distribution.mjs runtime-evidence "${{ github.run_id }}" "${{ github.sha }}" "${{ (inputs.sample == 'full' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[m87-full]'))) && '20' || '2' }}" | tee m87-five-workload-comparison.json
           test -s m87-five-workload-comparison.json
       - uses: actions/upload-artifact@v4
         with:
