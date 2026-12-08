@@ -25,6 +25,8 @@ failMode();
 function failMode(){if(!["narrow","integrated-eager","integrated-lazy"].includes(mode))throw Error("Invalid hot trade mode");}
 const compact=true,layout=mode==="narrow"?1:mode==="integrated-eager"?4:6;
 const batch=process.env.M86_BATCH_CLAIM==="1";
+const bundledSetup=process.env.M87_BUNDLED_SETUP==="1";
+if(bundledSetup&&(layout!==6||batch))throw Error("Bundled setup requires layout-6 serial payouts");
 const batchSize=Number(process.env.M86_BATCH_SIZE??"3");
 if(![3,6].includes(batchSize))throw Error("Unsupported batch size");
 if(batch&&layout!==6)throw Error("Batch diagnostic requires integrated lazy layout");
@@ -87,7 +89,7 @@ async function send(result,stage,market,program,instructions,payer,others=[],sim
    return waitForFinalized(rpc,sig);
   }
  });
- const proof=auditExecutedReceipt(receipt,{signature,wire,programId:program,market,bs58,allowBatchSignatures:batch&&program.equals(H)&&instructions[0].data[0]===59});
+ const proof=auditExecutedReceipt(receipt,{signature,wire,programId:program,market,bs58,allowBatchSignatures:batch&&program.equals(H)&&instructions[0].data[0]===59,...(stage==="maker-setup"?{makerSetup:{owner:payer.publicKey,opcodes:program.equals(H)?[12,13,6]:[1,2,6]}}:{})});
  result.receipts.push({stage,...proof,simulationComputeUnits:sim.value.unitsConsumed,...(proof.opcode===59&&program.equals(H)?{batchDataHex:Buffer.from(instructions[0].data).toString("hex"),signerCount:message.header.numRequiredSignatures}: {})});
  if(process.env.M86_PROFILE_ONLY==="1"&&program.equals(H)&&[14,48].includes(proof.opcode)){
   const profile=parseCuProfile(receipt.meta.logMessages,{opcode:proof.opcode,totalCU:proof.computeUnits});
@@ -207,13 +209,33 @@ async function hybrid(f,accounts,result){
   data.writeBigUInt64LE(1n,27);data.writeBigUInt64LE(1n,43);
   return ix(H,[meta(mk,true),meta(f.makers[i].publicKey,false,true)],data);};
  for(const [i,maker] of f.makers.entries()){
-  await send(result,"initialize",mk,H,[ix(H,[meta(mk,true),meta(maker.publicKey,false,true)],Buffer.from([12,i,0]))],maker);
+  const register=ix(H,[meta(mk,true),meta(maker.publicKey,false,true)],Buffer.from([12,i,0]));
+  const deposit=collateral(13,i,0,ORDER),orderIx=place(i);
+  if(bundledSetup&&i===0){
+   const watched=[mk,baseVault,quoteVault,accounts[i].base,accounts[i].quote];
+   const snapshot=async()=>{const a=await rpc.getMultipleAccountsInfo(watched,"finalized");fail(a.every(Boolean),"Missing setup rollback account");return a.map(x=>({owner:pk(x.owner),lamports:x.lamports,data:x.data.toString("hex")}));};
+   const before=await snapshot(),bad=ix(H,orderIx.keys,Buffer.from(orderIx.data));
+   bad.data.writeBigUInt64LE(2n,3);
+   const {blockhash}=await rpc.getLatestBlockhash("confirmed");
+   const message=new TransactionMessage({payerKey:maker.publicKey,recentBlockhash:blockhash,
+    instructions:[ComputeBudgetProgram.setComputeUnitLimit({units:400000}),register,deposit,bad]}).compileToV0Message();
+   const tx=new VersionedTransaction(message);tx.sign([maker]);
+   const wire=Buffer.from(tx.serialize()),signature=bs58.encode(tx.signatures[0]),error={InstructionError:[3,"InvalidSeeds"]};
+   const sim=await rpc.simulateTransaction(tx,{sigVerify:true,replaceRecentBlockhash:false,commitment:"confirmed"});
+   fail(JSON.stringify(sim.value.err)===JSON.stringify(error),"Unexpected setup rejection "+JSON.stringify(sim.value.err));
+   result.pendingAttempt={stage:"rejected-maker-setup",signature,status:"submission-attempted"};await checkpoint();
+   const {receipt}=await submitAndReconcileOnce({signature,sendOnce:()=>rpc.sendRawTransaction(wire,{maxRetries:0,skipPreflight:true}),reconcile:sig=>waitForFinalized(rpc,sig,{expectedError:error})});
+   const proof=auditExecutedReceipt(receipt,{signature,wire,programId:H,market:mk,bs58,expectedError:error,makerSetup:{owner:maker.publicKey,opcodes:[12,13,6]}});
+   fail(JSON.stringify(before)===JSON.stringify(await snapshot()),"Rejected maker setup changed market or SPL state");
+   result.setupRejection={...proof,error,rollbackSha256:hash(Buffer.from(JSON.stringify(before)))};
+   delete result.pendingAttempt;await checkpoint();
+  }
+  if(bundledSetup)await send(result,"maker-setup",mk,H,[register,deposit,orderIx],maker);
+  else await send(result,"initialize",mk,H,[register],maker);
   bytes(maker.publicKey).copy(expected,seat(i));expected.writeBigUInt64LE(1n,seat(i)+32);
-  await check("seat");
-  await send(result,"deposit",mk,H,[collateral(13,i,0,ORDER)],maker);
+  if(!bundledSetup){await check("seat");await send(result,"deposit",mk,H,[deposit],maker);}
   expected.writeBigUInt64LE(ORDER,seat(i)+40);expected.writeBigUInt64LE(ORDER*BigInt(i+1),176);
-  await check("deposit");
-  await send(result,"place",mk,H,[place(i)],maker);
+  if(!bundledSetup){await check("deposit");await send(result,"place",mk,H,[orderIx],maker);}
   expected.writeBigUInt64LE(0n,seat(i)+40);expected.writeBigUInt64LE(ORDER,seat(i)+48);
   expected.writeBigUInt64LE(1n,order(i)+8);expected.writeBigUInt64LE(1n,order(i)+24);
   expected.writeBigUInt64LE(ORDER,order(i)+32);expected.writeBigUInt64LE(BigInt(i+1),order(i)+40);
@@ -369,10 +391,11 @@ async function manifest(f,accounts,result){
   meta(tokenAccount,true),meta(vault,true),meta(T),meta(mint)],Buffer.concat([Buffer.from([op]),u64(quantity),Buffer.from([0])]));
  for(const [i,maker] of f.makers.entries()){
   const prefix=[meta(maker.publicKey,true,true),meta(mk,true),meta(SYS)];
-  await send(result,"initialize",mk,M,[ix(M,prefix,Buffer.from([1]))],maker);
-  await send(result,"deposit",mk,M,[balances(2,maker,accounts[i].base,baseVault,f.baseMint)],maker);
+  const register=ix(M,prefix,Buffer.from([1])),deposit=balances(2,maker,accounts[i].base,baseVault,f.baseMint);
   const data=Buffer.concat([Buffer.from([6,0]),u32(0),u32(1),u64(ORDER),u32(f.partial?i+(f.stress?2:1):Number(price)),Buffer.from([0,0]),u32(0),Buffer.from([0])]);
-  await send(result,"place",mk,M,[ix(M,prefix,data)],maker);
+  const orderIx=ix(M,prefix,data);
+  if(bundledSetup)await send(result,"maker-setup",mk,M,[register,deposit,orderIx],maker);
+  else{await send(result,"initialize",mk,M,[register],maker);await send(result,"deposit",mk,M,[deposit],maker);await send(result,"place",mk,M,[orderIx],maker);}
  }
  const readBook=async()=>{const a=await rpc.getAccountInfo(mk,"finalized");fail(a?.owner.equals(M),"Manifest market owner mismatch");
   return manifestBook(a.data,f,baseVault,quoteVault);};
@@ -423,7 +446,7 @@ async function main(){
  fail(selected.every(m=>[1,8].includes(m)),"Unknown benchmark case selection");
  const trial=Number(process.env.M86_FIXTURE_TRIAL??"0");
  fail(Number.isSafeInteger(trial)&&trial>=0&&trial<20,"Invalid fixture trial");
- const report={schemaVersion:1,kind:batch?"m86-batch-claim":"m86-competitive-reentry",mode,network:"offline-surfpool",selectedMakers:selected,
+ const report={schemaVersion:1,kind:bundledSetup?"m87-bundled-setup":batch?"m86-batch-claim":"m86-competitive-reentry",mode,network:"offline-surfpool",selectedMakers:selected,
   fixtureScheme:FIXTURE_SCHEME,fixtureTrial:trial,
   hybridCommit,manifestCommit,genesis:pk(genesis),...(process.env.M86_PROFILE_ONLY==="1"?{instrumented:true}:{}),toolchain:{node:process.version,
    solana:execFileSync("solana",["--version"],{encoding:"utf8"}).trim(),
