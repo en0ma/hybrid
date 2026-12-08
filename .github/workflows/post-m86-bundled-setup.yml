@@ -1,8 +1,10 @@
 name: Post-M86 paired bundled maker setup diagnostic
 on:
   push:
-    branches: [feat/post-m86-five-workload-evidence]
+    branches: [feat/post-m86-five-workload-evidence, feat/default-optimized-setup]
     paths:
+      - 'sdk/src/integrated-*.mjs'
+      - 'sdk/test/integrated-*.test.mjs'
       - 'devnet-demo/src/m87-setup*'
       - 'devnet-demo/src/m86-competitive-reentry.mjs'
       - 'devnet-demo/src/m84-metrics.mjs'

@@ -9,7 +9,7 @@ import {marketBytes,detachedBookPage,classicMintBytes,classicTokenBytes,surfpool
 import {PROGRAM_ID,TOKEN_PROGRAM_ID} from "./abi.js";
 import {programChunks} from "./deploy-surfpool.js";
 import {createSolanaSettlementAdapter} from "../../sdk/src/settlement-solana.mjs";
-import {initMakerBalance,transferMakerCollateral,placeOrder,cancelOrder,swap} from "../../sdk/src/instructions.mjs";
+import {initMakerBalance,transferMakerCollateral,placeOrder,cancelOrder,swap,integratedMarketBytes,planIntegratedMarketSetup,planIntegratedMakerSetup} from "../../sdk/src/instructions.mjs";
 import {authenticateSettlementCollateral,loadSettlementEpochs,decodeSettlementCustody} from "../../sdk/src/settlement-rpc.mjs";
 import {prepareSettlement} from "../../sdk/src/settlement-plan.mjs";
 import {buildSettlementClaim,recoverEpochProofs,reserveVaultFloor} from "../../sdk/src/settlement.mjs";
@@ -179,10 +179,13 @@ async function verifyPayout(result,f,accounts,vaults,fee,start){
 async function hybrid(f,accounts,result){
  Object.assign(result,{programId:pk(H),receipts:[],rejections:[],verified:false,initialization:"signed integrated market and vaults",walletKeys:accounts.map(a=>({owner:pk(a.owner.publicKey),base:pk(a.base),quote:pk(a.quote)}))});
  const market=key(),mk=market.publicKey,baseSigner=key(),quoteSigner=key();
- const vaultSeeds=["m87-base-"+hash(bytes(mk)).slice(0,20),"m87-quote-"+hash(bytes(mk)).slice(0,20)];
- const baseVault=seededVaults?await PublicKey.createWithSeed(f.payer.publicKey,vaultSeeds[0],T):baseSigner.publicKey;
- const quoteVault=seededVaults?await PublicKey.createWithSeed(f.payer.publicKey,vaultSeeds[1],T):quoteSigner.publicKey;
- if(seededVaults)result.seededVaultSetup={base:pk(f.payer.publicKey),seeds:vaultSeeds,addresses:[pk(baseVault),pk(quoteVault)]};
+ const setup=seededVaults?await planIntegratedMarketSetup(web3,H,{payer:f.payer.publicKey,market:mk,baseMint:f.baseMint,quoteMint:f.quoteMint},{
+  seats:f.makers.length,vaultRentLamports:await rpc.getMinimumBalanceForRentExemption(165),
+  marketRentLamports:await rpc.getMinimumBalanceForRentExemption(integratedMarketBytes(f.makers.length)),
+ }):null;
+ const baseVault=setup?setup.accounts.baseVault:baseSigner.publicKey;
+ const quoteVault=setup?setup.accounts.quoteVault:quoteSigner.publicKey;
+ if(setup)result.seededVaultSetup={base:pk(f.payer.publicKey),seeds:setup.seeds,addresses:[pk(baseVault),pk(quoteVault)]};
  const [authority,bump]=PublicKey.findProgramAddressSync([Buffer.from("vault-authority"),bytes(mk)],H);
  const n=f.makers.length,fill=ORDER*BigInt(n),fee=fill/100n;
  const prefix=320+n*(72+4*48),lazyEnd=prefix+n*16+4*(64+n*80);
@@ -194,16 +197,16 @@ async function hybrid(f,accounts,result){
  // and SPL program, not a fabricated Hybrid instruction.
  for(const [i,[v,mint,address]] of [[baseSigner,f.baseMint,baseVault],[quoteSigner,f.quoteMint,quoteVault]].entries()){
   const rent=await rpc.getMinimumBalanceForRentExemption(165);
-  const create=seededVaults
-   ?SystemProgram.createAccountWithSeed({fromPubkey:f.payer.publicKey,basePubkey:f.payer.publicKey,seed:vaultSeeds[i],newAccountPubkey:address,lamports:rent,space:165,programId:T})
-   :SystemProgram.createAccount({fromPubkey:f.payer.publicKey,newAccountPubkey:address,lamports:rent,space:165,programId:T});
-  await send(result,"initialize",address,T,[create,
+  const instructions=setup?setup.transactions[i].instructions:[
+   SystemProgram.createAccount({fromPubkey:f.payer.publicKey,newAccountPubkey:address,lamports:rent,space:165,programId:T}),
    ix(T,[meta(address,true),meta(mint)],Buffer.concat([Buffer.from([18]),bytes(authority)]))
-  ],f.payer,seededVaults?[]:[v]);
+  ];
+  await send(result,"initialize",address,T,instructions,f.payer,setup?[]:[v]);
   fail(await amount(address,mint,authority)===0n,"Nonempty signed vault");
  }
  const rent=await rpc.getMinimumBalanceForRentExemption(space);
- await send(result,"initialize",mk,H,[SystemProgram.createAccount({fromPubkey:f.payer.publicKey,newAccountPubkey:mk,lamports:rent,space,programId:H}),
+ if(setup)fail(setup.marketBytes===space&&setup.accounts.vaultAuthority.equals(authority),"SDK market setup layout mismatch");
+ await send(result,"initialize",mk,H,setup?setup.transactions[2].instructions:[SystemProgram.createAccount({fromPubkey:f.payer.publicKey,newAccountPubkey:mk,lamports:rent,space,programId:H}),
   ix(H,[meta(mk,true,true),meta(f.baseMint),meta(f.quoteMint),meta(baseVault),meta(quoteVault),meta(authority),meta(T)],(layout===6?Buffer.concat([Buffer.from([47,6,n]),u64(0n),u64(1n)]):Buffer.from([47,layout])))],f.payer,[market]);
  const expected=Buffer.alloc(space);
  expected.write("HYBHOTP2");expected[8]=2;expected[9]=bump;expected[10]=6;expected[11]=6;expected.writeUInt16LE(n,12);
@@ -291,8 +294,12 @@ async function hybrid(f,accounts,result){
   data.writeBigUInt64LE(1n,27);data.writeBigUInt64LE(1n,43);
   return ix(H,[meta(mk,true),meta(f.makers[i].publicKey,false,true)],data);};
  for(const [i,maker] of f.makers.entries()){
-  const register=ix(H,[meta(mk,true),meta(maker.publicKey,false,true)],Buffer.from([12,i,0]));
-  const deposit=collateral(13,i,0,ORDER),orderIx=place(i);
+  const sdkPlan=bundledSetup?planIntegratedMakerSetup(H,{market:mk,maker:maker.publicKey,baseVault,quoteVault,baseMint:f.baseMint,quoteMint:f.quoteMint,wallet:accounts[i].base,vaultAuthority:authority,tokenProgram:T},{
+   side:"ask",index:i,depositAmount:ORDER,baseQty:ORDER,priceX64:Q,sqrtPriceX64:Q,
+  }):null;
+  const [register,deposit,orderIx]=sdkPlan?sdkPlan.instructions:[
+   ix(H,[meta(mk,true),meta(maker.publicKey,false,true)],Buffer.from([12,i,0])),collateral(13,i,0,ORDER),place(i),
+  ];
   if(bundledSetup&&i===0){
    const watched=[mk,baseVault,quoteVault,accounts[i].base,accounts[i].quote];
    const snapshot=async()=>{const a=await rpc.getMultipleAccountsInfo(watched,"finalized");fail(a.every(Boolean),"Missing setup rollback account");return a.map(x=>({owner:pk(x.owner),lamports:x.lamports,data:x.data.toString("hex")}));};
