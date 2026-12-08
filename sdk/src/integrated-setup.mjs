@@ -1,6 +1,5 @@
 // Optimized transaction plans for NEW layout-6 markets and makers.
 // No transaction is submitted or signed by this module.
-import { createHash } from "node:crypto";
 import { initIntegratedMarket, integratedMarketBytes } from "./integrated-market.mjs";
 
 const CLASSIC_TOKEN = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
@@ -33,7 +32,8 @@ export async function planIntegratedMarketSetup(web3, programId, accounts, {
     [Buffer.from("vault-authority"), market.toBuffer()], program);
   // Keep the domain tested by the M87 funded diagnostic. The seed is
   // a label, not a secret or a custody authorization.
-  const digest = createHash("sha256").update(market.toBuffer()).digest("hex").slice(0, 20);
+  const digest = Buffer.from(await globalThis.crypto.subtle.digest("SHA-256", market.toBytes()))
+    .toString("hex").slice(0, 20);
   const seeds = ["m87-base-" + digest, "m87-quote-" + digest];
   const [baseVault, quoteVault] = await Promise.all(seeds.map(
     seed => PublicKey.createWithSeed(payer, seed, tokenProgram)));
