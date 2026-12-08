@@ -13,8 +13,13 @@ struct Writer<'a> {
 }
 impl Writer<'_> {
     fn push(&mut self, data: &[u8]) -> Result<(), StateError> {
-        let end = self.pos.checked_add(data.len()).ok_or(StateError::Corrupt)?;
-        self.bytes.get_mut(self.pos..end).ok_or(StateError::BufferSize)?
+        let end = self
+            .pos
+            .checked_add(data.len())
+            .ok_or(StateError::Corrupt)?;
+        self.bytes
+            .get_mut(self.pos..end)
+            .ok_or(StateError::BufferSize)?
             .copy_from_slice(data);
         self.pos = end;
         Ok(())
@@ -38,7 +43,12 @@ fn take<'a>(input: &mut &'a [u8], n: usize) -> Result<&'a [u8], StateError> {
     Ok(head)
 }
 
-fn read_rows(input: &mut &[u8], out: &mut [u8], width: usize, count: usize) -> Result<(), StateError> {
+fn read_rows(
+    input: &mut &[u8],
+    out: &mut [u8],
+    width: usize,
+    count: usize,
+) -> Result<(), StateError> {
     let mask = take(input, count.div_ceil(8))?;
     if count % 8 != 0 && mask[mask.len() - 1] >> (count % 8) != 0 {
         return Err(StateError::Corrupt);
@@ -78,7 +88,15 @@ fn geometry(data: &[u8], tag: u8) -> Result<Geometry, StateError> {
     let epoch_bytes = HOT_LAZY_EPOCH_HEADER + count * HOT_LAZY_ROW;
     let suffix = hot_lazy_bytes(count)?;
     let full = hot_passive_bytes(count)?;
-    Ok(Geometry { count, seat_end, order_end, epoch_start, epoch_bytes, suffix, full })
+    Ok(Geometry {
+        count,
+        seat_end,
+        order_end,
+        epoch_start,
+        epoch_bytes,
+        suffix,
+        full,
+    })
 }
 
 /// Source is the exclusive fixed-layout scratch, not live account data.
@@ -89,11 +107,18 @@ pub fn encode(fixed: &mut [u8], market: &[u8; 32], output: &mut [u8]) -> Result<
         return Err(StateError::BufferSize);
     }
     HotPassiveMarket::load(fixed, market)?;
-    let mut w = Writer { bytes: output, pos: 0 };
+    let mut w = Writer {
+        bytes: output,
+        pos: 0,
+    };
     w.push(&fixed[..HEADER])?;
     w.bytes[296] = TAG;
     w.rows(&fixed[HEADER..g.seat_end], SEAT, g.count)?;
-    w.rows(&fixed[g.seat_end..g.order_end], ORDER, g.count * 2 * MULTI_ORDER_SLOTS)?;
+    w.rows(
+        &fixed[g.seat_end..g.order_end],
+        ORDER,
+        g.count * 2 * MULTI_ORDER_SLOTS,
+    )?;
     w.rows(&fixed[g.order_end..g.epoch_start], 16, g.count)?;
     let length_pos = w.pos;
     w.push(&[0; 2])?;
@@ -128,8 +153,18 @@ pub fn decode(compact: &[u8], market: &[u8; 32], fixed: &mut [u8]) -> Result<(),
     fixed[296] = 6;
     let mut input = &compact[HEADER..];
     read_rows(&mut input, &mut fixed[HEADER..g.seat_end], SEAT, g.count)?;
-    read_rows(&mut input, &mut fixed[g.seat_end..g.order_end], ORDER, g.count * 2 * MULTI_ORDER_SLOTS)?;
-    read_rows(&mut input, &mut fixed[g.order_end..g.epoch_start], 16, g.count)?;
+    read_rows(
+        &mut input,
+        &mut fixed[g.seat_end..g.order_end],
+        ORDER,
+        g.count * 2 * MULTI_ORDER_SLOTS,
+    )?;
+    read_rows(
+        &mut input,
+        &mut fixed[g.order_end..g.epoch_start],
+        16,
+        g.count,
+    )?;
     let len = usize::from(u16::from_le_bytes(take(&mut input, 2)?.try_into().unwrap()));
     if len == 0 || len > HOT_LAZY_EPOCHS * (g.epoch_bytes + 1) + 1 {
         return Err(StateError::Corrupt);
@@ -147,14 +182,24 @@ pub fn decode(compact: &[u8], market: &[u8; 32], fixed: &mut [u8]) -> Result<(),
                 return Err(StateError::Corrupt);
             }
             fixed[offset..offset + HOT_LAZY_EPOCH_HEADER].copy_from_slice(header);
-            read_rows(&mut epochs, &mut fixed[offset + HOT_LAZY_EPOCH_HEADER..offset + g.epoch_bytes], HOT_LAZY_ROW, g.count)?;
+            read_rows(
+                &mut epochs,
+                &mut fixed[offset + HOT_LAZY_EPOCH_HEADER..offset + g.epoch_bytes],
+                HOT_LAZY_ROW,
+                g.count,
+            )?;
         }
     }
     if !epochs.is_empty() {
         return Err(StateError::Corrupt);
     }
     fixed[g.suffix..g.suffix + 16].copy_from_slice(take(&mut input, 16)?);
-    read_rows(&mut input, &mut fixed[g.suffix + 16..], HOT_PASSIVE_ROW, g.count)?;
+    read_rows(
+        &mut input,
+        &mut fixed[g.suffix + 16..],
+        HOT_PASSIVE_ROW,
+        g.count,
+    )?;
     if !input.is_empty() {
         return Err(StateError::Corrupt);
     }

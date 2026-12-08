@@ -275,8 +275,7 @@ fn sparse_epoch_capacity_history_and_exact_footprint() {
     }
     for epoch in 1..=4u64 {
         for i in 0..8u16 {
-            m.place(false, i, 1, &[7 + i as u8; 32], 100, q, q)
-                .unwrap();
+            m.place(false, i, 1, &[7 + i as u8; 32], 100, q, q).unwrap();
         }
         let (_, floors, ids) = m.execute_active(false, 800, 808, vaults).unwrap();
         vaults = floors;
@@ -370,12 +369,7 @@ fn whole_market_pack(data: &[u8]) -> Result<Vec<u8>, StateError> {
     out.extend_from_slice(epoch_stream);
     // Always retain the current sqrt price, even with no LP positions.
     out.extend_from_slice(&data[suffix..suffix + 16]);
-    encode_rows(
-        &mut out,
-        &data[suffix + 16..],
-        HOT_PASSIVE_ROW,
-        count,
-    );
+    encode_rows(&mut out, &data[suffix + 16..], HOT_PASSIVE_ROW, count);
     Ok(out)
 }
 
@@ -572,8 +566,7 @@ impl ResizableFixture {
         rent: FixtureRent,
         max_top_up: u64,
         observed_post_vaults: [u64; 2],
-        apply: impl FnOnce(&mut HotPassiveMarket<'_>, [u64; 2])
-            -> Result<[u64; 2], StateError>,
+        apply: impl FnOnce(&mut HotPassiveMarket<'_>, [u64; 2]) -> Result<[u64; 2], StateError>,
     ) -> Result<(), StateError> {
         let mut decoded = self.load_bound(market)?;
         if self.lamports != rent.minimum(self.compact.len())? {
@@ -645,15 +638,24 @@ fn resize_boundary_matches_fixed_layout_and_rolls_back() {
     let sponsor = [42; 32];
     // Derived from the pinned offline run's observed rent/size slope;
     // not a claim about rent on a live Solana cluster.
-    let rent = FixtureRent { per_byte: 5080, overhead: 128 };
+    let rent = FixtureRent {
+        per_byte: 5080,
+        overhead: 128,
+    };
     let mut fixed = vec![0; hot_passive_bytes(8).unwrap()];
     initialize_passive_market(
-        &mut fixed, 8, [[1; 32], [2; 32], [3; 32], [4; 32], [5; 32], [6; 32]],
-        254, [6, 6], q,
-    ).unwrap();
+        &mut fixed,
+        8,
+        [[1; 32], [2; 32], [3; 32], [4; 32], [5; 32], [6; 32]],
+        254,
+        [6, 6],
+        q,
+    )
+    .unwrap();
     let compact = whole_market_pack(&fixed).unwrap();
     let mut model = ResizableFixture {
-        market, sponsor,
+        market,
+        sponsor,
         lamports: rent.minimum(compact.len()).unwrap(),
         compact,
         sponsor_balance: 100_000_000,
@@ -669,19 +671,23 @@ fn resize_boundary_matches_fixed_layout_and_rolls_back() {
         (market, Some(&sponsor), 0, [0, 0]),
         (market, Some(&sponsor), u64::MAX, [1, 0]),
     ] {
-        assert!(model.transition(&key, payer, rent, cap, observed, |m, v| {
-            m.claim_seat(0, &[7; 32])?;
-            Ok(v)
-        }).is_err());
+        assert!(model
+            .transition(&key, payer, rent, cap, observed, |m, v| {
+                m.claim_seat(0, &[7; 32])?;
+                Ok(v)
+            })
+            .is_err());
         assert_eq!(model, before);
     }
     let mut poor = model.clone();
     poor.sponsor_balance = 0;
     let poor_before = poor.clone();
-    assert!(poor.transition(&market, Some(&sponsor), rent, u64::MAX, [0, 0], |m, v| {
-        m.claim_seat(0, &[7; 32])?;
-        Ok(v)
-    }).is_err());
+    assert!(poor
+        .transition(&market, Some(&sponsor), rent, u64::MAX, [0, 0], |m, v| {
+            m.claim_seat(0, &[7; 32])?;
+            Ok(v)
+        })
+        .is_err());
     assert_eq!(poor, poor_before);
 
     for i in 0..8u16 {
@@ -693,8 +699,14 @@ fn resize_boundary_matches_fixed_layout_and_rolls_back() {
             Ok([v[0] + 100, v[1]])
         };
         let old = model.vaults;
-        let post = action(&mut HotPassiveMarket::load(&mut fixed, &market).unwrap(), old).unwrap();
-        model.transition(&market, Some(&sponsor), rent, u64::MAX, post, action).unwrap();
+        let post = action(
+            &mut HotPassiveMarket::load(&mut fixed, &market).unwrap(),
+            old,
+        )
+        .unwrap();
+        model
+            .transition(&market, Some(&sponsor), rent, u64::MAX, post, action)
+            .unwrap();
         assert_eq!(model.load_bound(&market).unwrap(), fixed);
         assert_eq!(model.lamports + model.sponsor_balance, total);
     }
@@ -706,10 +718,18 @@ fn resize_boundary_matches_fixed_layout_and_rolls_back() {
         Ok(floors)
     };
     // An observed transfer mismatch must roll back the entire staged fill.
-    assert!(model.transition(&market, Some(&sponsor), rent, u64::MAX, [0, 807], trade).is_err());
+    assert!(model
+        .transition(&market, Some(&sponsor), rent, u64::MAX, [0, 807], trade)
+        .is_err());
     assert_eq!(model, before);
-    let post = trade(&mut HotPassiveMarket::load(&mut fixed, &market).unwrap(), model.vaults).unwrap();
-    model.transition(&market, Some(&sponsor), rent, u64::MAX, post, trade).unwrap();
+    let post = trade(
+        &mut HotPassiveMarket::load(&mut fixed, &market).unwrap(),
+        model.vaults,
+    )
+    .unwrap();
+    model
+        .transition(&market, Some(&sponsor), rent, u64::MAX, post, trade)
+        .unwrap();
     assert_eq!(model.load_bound(&market).unwrap(), fixed);
     assert_eq!(model.compact.len(), 1755);
     for i in 0..8u16 {
@@ -717,9 +737,15 @@ fn resize_boundary_matches_fixed_layout_and_rolls_back() {
             let (_, _, floors) = m.claim(1, i, 1, &[7 + i as u8; 32], v)?;
             Ok(floors)
         };
-        let post = action(&mut HotPassiveMarket::load(&mut fixed, &market).unwrap(), model.vaults).unwrap();
+        let post = action(
+            &mut HotPassiveMarket::load(&mut fixed, &market).unwrap(),
+            model.vaults,
+        )
+        .unwrap();
         let old_sponsor_balance = model.sponsor_balance;
-        model.transition(&market, None, rent, 0, post, action).unwrap();
+        model
+            .transition(&market, None, rent, 0, post, action)
+            .unwrap();
         assert_eq!(model.sponsor_balance - old_sponsor_balance, 16 * 5080);
         assert_eq!(model.load_bound(&market).unwrap(), fixed);
         assert_eq!(model.lamports + model.sponsor_balance, total);
@@ -727,9 +753,11 @@ fn resize_boundary_matches_fixed_layout_and_rolls_back() {
     assert_eq!(model.compact.len(), 1627);
     assert_eq!(model.vaults, [0, 8]);
     let before = model.clone();
-    assert!(model.transition(&market, Some(&sponsor), rent, 0, [0, 8], |m, v| {
-        let (_, _, floors) = m.claim(1, 0, 1, &[7; 32], v)?;
-        Ok(floors)
-    }).is_err());
+    assert!(model
+        .transition(&market, Some(&sponsor), rent, 0, [0, 8], |m, v| {
+            let (_, _, floors) = m.claim(1, 0, 1, &[7; 32], v)?;
+            Ok(floors)
+        })
+        .is_err());
     assert_eq!(model, before);
 }
