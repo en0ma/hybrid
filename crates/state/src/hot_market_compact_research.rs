@@ -330,7 +330,7 @@ fn decode_rows(
 ) -> Result<(), StateError> {
     assert!(count <= 32 && out.len() == width * count);
     let mask = take(input, count.div_ceil(8))?;
-    if count % 8 != 0 && mask[mask.len() - 1] >> (count % 8) != 0 {
+    if !count.is_multiple_of(8) && mask[mask.len() - 1] >> (count % 8) != 0 {
         return Err(StateError::Corrupt);
     }
     for (i, row) in out.chunks_exact_mut(width).enumerate() {
