@@ -503,3 +503,219 @@ fn whole_market_row_masks_reject_noncanonical_inputs() {
     assert_eq!(out, row);
     assert!(input.is_empty());
 }
+
+// Host-only model of a future versioned account boundary. No AccountView,
+// resize syscall, rent transfer, instruction dispatch or CPI is implemented.
+// The external market key and rent sponsor are inputs from the account
+// context, not values trusted from the compressed bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ResizableFixture {
+    market: [u8; 32],
+    sponsor: [u8; 32],
+    compact: Vec<u8>,
+    lamports: u64,
+    sponsor_balance: u64,
+    vaults: [u64; 2],
+}
+
+#[derive(Clone, Copy)]
+struct FixtureRent {
+    per_byte: u64,
+    overhead: u64,
+}
+
+impl FixtureRent {
+    fn minimum(self, bytes: usize) -> Result<u64, StateError> {
+        u64::try_from(bytes)
+            .ok()
+            .and_then(|n| n.checked_add(self.overhead))
+            .and_then(|n| n.checked_mul(self.per_byte))
+            .ok_or(StateError::Corrupt)
+    }
+}
+
+impl ResizableFixture {
+    fn load_bound(&self, market: &[u8; 32]) -> Result<Vec<u8>, StateError> {
+        if *market != self.market {
+            return Err(StateError::InvalidOwner);
+        }
+        let mut decoded = whole_market_unpack(&self.compact)?;
+        HotPassiveMarket::load(&mut decoded, market)?;
+        let floor = HotPassiveMarket::floors(&decoded)?;
+        if (0..2).any(|a| self.vaults[a] < floor[a]) {
+            return Err(StateError::Unauthorized);
+        }
+        Ok(decoded)
+    }
+
+    // Model a single atomic transaction: decode, run the existing state
+    // transition, verify observed post-transfer balances, re-encode, plan
+    // rent funding, then commit. No fallible steps after the commit point.
+    // The callback is test-only; a real dispatcher must use typed opcodes
+    // and authenticate the maker, token accounts and signer privileges.
+    fn transition(
+        &mut self,
+        market: &[u8; 32],
+        sponsor_signer: Option<&[u8; 32]>,
+        rent: FixtureRent,
+        max_top_up: u64,
+        observed_post_vaults: [u64; 2],
+        apply: impl FnOnce(&mut HotPassiveMarket<'_>, [u64; 2])
+            -> Result<[u64; 2], StateError>,
+    ) -> Result<(), StateError> {
+        let mut decoded = self.load_bound(market)?;
+        if self.lamports != rent.minimum(self.compact.len())? {
+            // Surplus donations and rent schedule changes require a
+            // separate policy. Never silently transfer their ownership.
+            return Err(StateError::Corrupt);
+        }
+        let before_count = get_u16(&decoded, 12);
+        let identity = decoded[16..176].to_vec();
+        let authority = decoded[224..256].to_vec();
+        let expected_post = {
+            let mut state = HotPassiveMarket::load(&mut decoded, market)?;
+            apply(&mut state, self.vaults)?
+        };
+        HotPassiveMarket::load(&mut decoded, market)?;
+        if get_u16(&decoded, 12) != before_count
+            || decoded[16..176] != identity
+            || decoded[224..256] != authority
+            || expected_post != observed_post_vaults
+        {
+            return Err(StateError::Corrupt);
+        }
+        let floor = HotPassiveMarket::floors(&decoded)?;
+        if (0..2).any(|a| observed_post_vaults[a] < floor[a]) {
+            return Err(StateError::Unauthorized);
+        }
+        let next = whole_market_pack(&decoded)?;
+        // Full eight-seat layout plus the maximum codec overhead.
+        if next.len() > hot_passive_bytes(usize::from(before_count))? + 14
+            || next.len().saturating_sub(self.compact.len()) > 10_240
+        {
+            return Err(StateError::Full);
+        }
+        let required = rent.minimum(next.len())?;
+        let mut sponsor_balance = self.sponsor_balance;
+        if required != self.lamports {
+            if sponsor_signer != Some(&self.sponsor) {
+                return Err(StateError::Unauthorized);
+            }
+            if required > self.lamports {
+                let delta = required - self.lamports;
+                if delta > max_top_up {
+                    return Err(StateError::Unauthorized);
+                }
+                sponsor_balance = sponsor_balance
+                    .checked_sub(delta)
+                    .ok_or(StateError::Unauthorized)?;
+            } else {
+                sponsor_balance = sponsor_balance
+                    .checked_add(self.lamports - required)
+                    .ok_or(StateError::Corrupt)?;
+            }
+        }
+        self.compact = next;
+        self.lamports = required;
+        self.sponsor_balance = sponsor_balance;
+        self.vaults = observed_post_vaults;
+        Ok(())
+    }
+}
+
+#[test]
+fn resize_boundary_matches_fixed_layout_and_rolls_back() {
+    let q = hybrid_engine::Q64;
+    let market = [1; 32];
+    let sponsor = [42; 32];
+    // Derived from the pinned offline run's observed rent/size slope;
+    // not a claim about rent on a live Solana cluster.
+    let rent = FixtureRent { per_byte: 5080, overhead: 128 };
+    let mut fixed = vec![0; hot_passive_bytes(8).unwrap()];
+    initialize_passive_market(
+        &mut fixed, 8, [[1; 32], [2; 32], [3; 32], [4; 32], [5; 32], [6; 32]],
+        254, [6, 6], q,
+    ).unwrap();
+    let compact = whole_market_pack(&fixed).unwrap();
+    let mut model = ResizableFixture {
+        market, sponsor,
+        lamports: rent.minimum(compact.len()).unwrap(),
+        compact,
+        sponsor_balance: 100_000_000,
+        vaults: [0, 0],
+    };
+    let total = model.lamports + model.sponsor_balance;
+    assert_eq!(model.lamports, 2_407_920);
+    let before = model.clone();
+    for (key, payer, cap, observed) in [
+        ([9; 32], Some(&sponsor), u64::MAX, [0, 0]),
+        (market, None, u64::MAX, [0, 0]),
+        (market, Some(&[43; 32]), u64::MAX, [0, 0]),
+        (market, Some(&sponsor), 0, [0, 0]),
+        (market, Some(&sponsor), u64::MAX, [1, 0]),
+    ] {
+        assert!(model.transition(&key, payer, rent, cap, observed, |m, v| {
+            m.claim_seat(0, &[7; 32])?;
+            Ok(v)
+        }).is_err());
+        assert_eq!(model, before);
+    }
+    let mut poor = model.clone();
+    poor.sponsor_balance = 0;
+    let poor_before = poor.clone();
+    assert!(poor.transition(&market, Some(&sponsor), rent, u64::MAX, [0, 0], |m, v| {
+        m.claim_seat(0, &[7; 32])?;
+        Ok(v)
+    }).is_err());
+    assert_eq!(poor, poor_before);
+
+    for i in 0..8u16 {
+        let owner = [7 + i as u8; 32];
+        let action = |m: &mut HotPassiveMarket<'_>, v: [u64; 2]| {
+            m.claim_seat(i, &owner)?;
+            m.credit(0, i, 1, &owner, 100, v)?;
+            m.place(false, i, 1, &owner, 100, q, q)?;
+            Ok([v[0] + 100, v[1]])
+        };
+        let old = model.vaults;
+        let post = action(&mut HotPassiveMarket::load(&mut fixed, &market).unwrap(), old).unwrap();
+        model.transition(&market, Some(&sponsor), rent, u64::MAX, post, action).unwrap();
+        assert_eq!(model.load_bound(&market).unwrap(), fixed);
+        assert_eq!(model.lamports + model.sponsor_balance, total);
+    }
+    assert_eq!(model.compact.len(), 1306);
+    let before = model.clone();
+    let trade = |m: &mut HotPassiveMarket<'_>, v: [u64; 2]| {
+        let (_, floors, ids) = m.execute_active(false, 800, 808, v)?;
+        assert_eq!(ids, vec![1]);
+        Ok(floors)
+    };
+    // An observed transfer mismatch must roll back the entire staged fill.
+    assert!(model.transition(&market, Some(&sponsor), rent, u64::MAX, [0, 807], trade).is_err());
+    assert_eq!(model, before);
+    let post = trade(&mut HotPassiveMarket::load(&mut fixed, &market).unwrap(), model.vaults).unwrap();
+    model.transition(&market, Some(&sponsor), rent, u64::MAX, post, trade).unwrap();
+    assert_eq!(model.load_bound(&market).unwrap(), fixed);
+    assert_eq!(model.compact.len(), 1755);
+    for i in 0..8u16 {
+        let action = |m: &mut HotPassiveMarket<'_>, v: [u64; 2]| {
+            let (_, _, floors) = m.claim(1, i, 1, &[7 + i as u8; 32], v)?;
+            Ok(floors)
+        };
+        let post = action(&mut HotPassiveMarket::load(&mut fixed, &market).unwrap(), model.vaults).unwrap();
+        let before = model.clone();
+        assert!(model.transition(&market, None, rent, u64::MAX, post, action).is_err());
+        assert_eq!(model, before);
+        model.transition(&market, Some(&sponsor), rent, 0, post, action).unwrap();
+        assert_eq!(model.load_bound(&market).unwrap(), fixed);
+        assert_eq!(model.lamports + model.sponsor_balance, total);
+    }
+    assert_eq!(model.compact.len(), 1627);
+    assert_eq!(model.vaults, [0, 8]);
+    let before = model.clone();
+    assert!(model.transition(&market, Some(&sponsor), rent, 0, [0, 8], |m, v| {
+        let (_, _, floors) = m.claim(1, 0, 1, &[7; 32], v)?;
+        Ok(floors)
+    }).is_err());
+    assert_eq!(model, before);
+}
