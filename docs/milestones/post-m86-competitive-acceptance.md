@@ -95,3 +95,24 @@ Isolated read-only SBF profile (explicit --no-default-features) uses two allocat
 Extend only the alternate isolated research ELF with a disposable mirror account: persist an eight-byte discriminator plus 32-byte source and 32-byte refund-sponsor keys (72 bytes additional overhead). Original program-owned source is read-only. Create mirror with its signer and sponsor, copy only authenticated canonical state, use actual Rent sysvar, System transfer CPI for bounded signed growth and AccountInfo::resize for growth/shrink, refund only the bound writable sponsor without requiring its signature on shrink, preserve donated surplus, verify round-trip and unchanged source. A distinct fee payer makes exact sponsor rent deltas observable independently of transaction fees. Funded tests include unsigned/capped growth, forged refund destination and deliberate late failure after growth or shrink, comparing entire mirror/source/sponsor before and after finalized failure. The paid transition is explicitly sponsor-signature-free. New profile receipts remain outside competitive totals. This is a storage mirror, not a live custody account: no token CPI, no migration, no actual compressed settlement. Account size and actual rent receipts include 72 bytes of metadata, unlike earlier model-only projections. New funded verification pending.
 
 Next engineering direction is a native compact representation with fixed offsets or indexed sections allowing direct in-place claims, not whole-state encode/decode on every operation. Separate compute optimization from maintenance/reallocation, and preserve maker payout liveness. No default ABI, gate or on-chain deployment change.
+
+## Funded mirror verification and scoped PR closeout (2026-12-08)
+
+PR #88 merged into main at `422cdc532c58062a95b8274221e952a20ceecf89`. Its independently reviewed source tree is identical to the prior paired benchmark head. PR #89 is retargeted onto main with the verified diagnostics retained and no new live settlement path. Exact-head `92ee8c2cfbf1fa718590f69926444ece24d7e68a` passed the [two funded mirror probes](https://github.com/en0ma/hybrid/actions/runs/48103648693), [five-workload smoke](https://github.com/en0ma/hybrid/actions/runs/48103648789), [bundled setup](https://github.com/en0ma/hybrid/actions/runs/48103648968), funded Surfpool lifecycle, docs, and frontend checks.
+
+Measured mirror account sizes/rent (excludes original live market and two SPL vaults; includes 72-byte authentication header):
+
+| Makers | Stage | Mirror bytes | Mirror lamports | Transaction CU | Sponsor delta (lamports) |
+|---|---|---:|---:|---:|---:|
+| 1 | init | 415 | 2758440 | 7998 | -1742440 |
+| 1 | resting | 535 | 3368040 | 8659 | -609600 |
+| 1 | pending | 648 | 3942080 | 9040 | -574040 |
+| 1 | paid | 632 | 3860800 | 7339 | +81280 |
+| 8 | init | 418 | 2773680 | 10453 | -1757680 |
+| 8 | resting | 1378 | 7650480 | 13354 | -4876800 |
+| 8 | pending | 1827 | 9931400 | 16660 | -2280920 |
+| 8 | paid | 1699 | 9281160 | 15176 | +650240 |
+
+Both cases recorded all nine required signed finalized receipts (four successes, five rejections). Unsigned growth, cap rejection, late growth failure, forged refund recipient and late shrink failure all left source, mirror and sponsor snapshots unchanged; successful shrink used only the separate fee-payer signature. Source market bytes/rent were unchanged. These are real isolated mirror allocation and refund receipts, **not a reduction of the live market's allocated rent**. Surplus handling is implemented but not covered by this funded fixture. These two single-trial diagnostics are not a competitive release distribution. Full codec/resize CU (up to 16,660 CU for eight makers) reinforces the decision not to perform whole-market reconstruction on every trade/claim.
+
+Scope freeze: merge consideration is for research infrastructure, evidence and isolated prototypes, not competitive acceptance. No default production feature or ABI change, no migration or production authorization. Keep #87 open for live indexed storage, individual and partial/stress settlement CU, packet/fee/rent parity, differentiated workload distributions and security/migration acceptance. M85 remains separate. Rerun normal main-target PR Gate and independent exact-head code review before merging. Further optimization belongs in a follow-up PR.
