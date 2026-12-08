@@ -62,11 +62,11 @@ jobs:
           features=()
           case "$M86_RUNTIME_MODE" in
             control) ;;
-            pinocchio) features=(-- --features cu-pinocchio-probe) ;;
-            pinocchio-cached) features=(-- --features cu-pinocchio-cached) ;;
-            pinocchio-hot) features=(-- --features cu-pinocchio-cached,cu-pinocchio-fields) ;;
+            pinocchio) features=(-- --no-default-features --features cu-pinocchio-probe) ;;
+            pinocchio-cached) features=(-- --no-default-features --features cu-pinocchio-cached) ;;
+            pinocchio-hot) features=(-- --no-default-features --features cu-pinocchio-cached,cu-pinocchio-fields) ;;
             pinocchio-hot-speed)
-              features=(-- --features cu-pinocchio-cached,cu-pinocchio-fields)
+              features=(-- --no-default-features --features cu-pinocchio-cached,cu-pinocchio-fields)
               sed -i 's/opt-level = "z"/opt-level = 3/g' Cargo.toml
               git diff -- Cargo.toml
               ;;

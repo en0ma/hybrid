@@ -23,8 +23,8 @@ export function validateBatchFullFillPair(pair,batchSize=3){
    let next=0;
    for(const p of payouts){
     const n=Math.min(batchSize,makers-next),d=Buffer.from(p.batchDataHex??"","hex");
-    if(p.opcode!==59||p.signerCount!==n||p.instructionMetas!==5+2*n||d.length!==2+19*n||d[0]!==59||d[1]!==n)throw Error("Invalid batch receipt shape");
-    for(let i=0;i<n;i++){const o=2+19*i;if(d[o]!==1||d.readBigUInt64LE(o+1)!==1n||d.readUInt16LE(o+9)!==next++||d.readBigUInt64LE(o+11)!==1n)throw Error("Invalid batch claim roster");}
+    if(p.opcode!==59||p.signerCount!==n||p.instructionMetas!==5+2*n||(d.length!==2+19*n&&d.length!==11+10*n)||d[0]!==59||d[1]!==n)throw Error("Invalid batch receipt shape");
+    for(let i=0;i<n;i++){const compact=d.length===11+10*n,o=compact?2:2+19*i,r=compact?11+10*i:o+9;if(d[o]!==1||d.readBigUInt64LE(o+1)!==1n||d.readUInt16LE(r)!==next++||d.readBigUInt64LE(r+2)!==1n)throw Error("Invalid batch claim roster");}
    }
    const names=makers===1?"replay":"missing-signer,destination-alias,late-generation,late-frozen,oversized-count,replay";
    if(v.batchRejections?.map(r=>r.name).join(",")!==names||v.batchRejections.some(r=>r.opcode!==59||!validInt(r.computeUnits)||r.computeUnits===0||!/^[a-f0-9]{64}$/.test(r.rollbackSha256)||r.lateCpi!==(r.name==="late-frozen")||r.successfulCpisBeforeFailure!==(r.name==="late-frozen"?Math.min(batchSize,makers)-1:0)))throw Error("Missing batch rejection evidence");

@@ -61,18 +61,18 @@ jobs:
           mkdir -p "$RUNNER_TEMP/m84-deploy"
           features=()
           case "$M86_RUNTIME_MODE" in
-            integrated|integrated-signed) features=(-- --features cu-hot-market-probe) ;;
+            integrated|integrated-signed) features=(-- --no-default-features --features cu-hot-market-probe) ;;
             integrated-speed|integrated-signed-speed)
-              features=(-- --features cu-hot-market-probe)
+              features=(-- --no-default-features --features cu-hot-market-probe)
               sed -i 's/opt-level = "z"/opt-level = 3/g' Cargo.toml
               git diff -- Cargo.toml
               ;;
             control) ;;
-            pinocchio) features=(-- --features cu-pinocchio-probe) ;;
-            pinocchio-cached) features=(-- --features cu-pinocchio-cached) ;;
-            pinocchio-hot) features=(-- --features cu-pinocchio-cached,cu-pinocchio-fields) ;;
+            pinocchio) features=(-- --no-default-features --features cu-pinocchio-probe) ;;
+            pinocchio-cached) features=(-- --no-default-features --features cu-pinocchio-cached) ;;
+            pinocchio-hot) features=(-- --no-default-features --features cu-pinocchio-cached,cu-pinocchio-fields) ;;
             pinocchio-hot-speed)
-              features=(-- --features cu-pinocchio-cached,cu-pinocchio-fields)
+              features=(-- --no-default-features --features cu-pinocchio-cached,cu-pinocchio-fields)
               sed -i 's/opt-level = "z"/opt-level = 3/g' Cargo.toml
               git diff -- Cargo.toml
               ;;

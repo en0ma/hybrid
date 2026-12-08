@@ -112,3 +112,7 @@ This changes only the project artifact-size threshold, not Solana runtime
 or deployment limits. All native/SBF, stack, state, CU, fuzz, funded
 lifecycle, benchmark, exact-head review and production-security gates
 remain mandatory. No competitive acceptance or deployment is authorized.
+
+## Default integrated settlement budget (2026-12-03)
+
+The operator authorized increasing the repository SBF ELF limit to **786,432 bytes (768 KiB)** for the combined legacy and integrated default build. The observed 659,680-byte ELF leaves 126,752 bytes of headroom. The mandatory bytecode gate remains enabled, including the default integrated funded and paired workflows, which consume the central budget. CU, state, heap, security and correctness acceptance criteria are unchanged. This is not production authorization or evidence of passing runtime tests.

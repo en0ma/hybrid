@@ -281,7 +281,7 @@ async function hybrid(f,accounts,result){
   const batchIx=(indices,{frozenDest=null,missingSigner=false,wrongGeneration=false,alias=false}={})=>{
    const rows=indices.map((i,j)=>{const r=Buffer.alloc(19);r[0]=1;r.writeBigUInt64LE(1n,1);r.writeUInt16LE(i,9);r.writeBigUInt64LE(wrongGeneration&&j===indices.length-1?2n:1n,11);return r;});
    return ix(H,[meta(mk,true),meta(baseVault,true),meta(quoteVault,true),meta(authority),meta(T),
-    ...indices.flatMap((i,j)=>[meta(f.makers[i].publicKey,false,!(missingSigner&&j===indices.length-1)),meta(alias&&j===indices.length-1?accounts[indices[0]].quote:frozenDest&&j===indices.length-1?frozenDest:accounts[i].quote,true)])],Buffer.concat([Buffer.from([59,indices.length]),...rows]));
+    ...indices.flatMap((i,j)=>[meta(f.makers[i].publicKey,false,!(missingSigner&&j===indices.length-1)),meta(alias&&j===indices.length-1?accounts[indices[0]].quote:frozenDest&&j===indices.length-1?frozenDest:accounts[i].quote,true)])],Buffer.concat([Buffer.from([59,indices.length]),rows[0].subarray(0,9),...rows.map(r=>r.subarray(9))]));
   };
   result.batchRejections=[];result.batchSize=batchSize;
   const rejectBatch=async(name,instruction,signers,error,late=false,extra=[])=>{
