@@ -18,6 +18,8 @@ integrated-pinocchio-candidate = ["native-integrated"]
 no-entrypoint = []
 test-sbf = []
 cu-profile = []
+# Isolated, read-only codec measurement ELF. Never deploy.
+m87-compact-storage-probe = ["hybrid-state/compact-storage-probe"]
 # Research only: not part of production/default builds.
 cu-cached-pda = []
 cu-inplace-book = []

@@ -25,6 +25,15 @@ failMode();
 function failMode(){if(!["narrow","integrated-eager","integrated-lazy"].includes(mode))throw Error("Invalid hot trade mode");}
 const compact=true,layout=mode==="narrow"?1:mode==="integrated-eager"?4:6;
 const batch=process.env.M86_BATCH_CLAIM==="1";
+const codecProfile=process.env.M87_CODEC_SBF_PATH;
+const resizeProfile=process.env.M87_RESIZE_PROFILE==="1";
+if(resizeProfile&&!codecProfile)throw Error("Resize profile requires isolated codec ELF");
+const codecProgram=new PublicKey(Buffer.alloc(32,0x87));
+if(codecProfile&&(layout!==6||batch))throw Error("Codec profile requires serial layout-6");
+const bundledSetup=process.env.M87_BUNDLED_SETUP==="1";
+const seededVaults=process.env.M87_SEEDED_VAULTS==="1";
+if(seededVaults&&!bundledSetup)throw Error("Seeded-vault diagnostic requires bundled maker setup");
+if(bundledSetup&&(layout!==6||batch))throw Error("Bundled setup requires layout-6 serial payouts");
 const batchSize=Number(process.env.M86_BATCH_SIZE??"3");
 if(![3,6].includes(batchSize))throw Error("Unsupported batch size");
 if(batch&&layout!==6)throw Error("Batch diagnostic requires integrated lazy layout");
@@ -87,8 +96,8 @@ async function send(result,stage,market,program,instructions,payer,others=[],sim
    return waitForFinalized(rpc,sig);
   }
  });
- const proof=auditExecutedReceipt(receipt,{signature,wire,programId:program,market,bs58,allowBatchSignatures:batch&&program.equals(H)&&instructions[0].data[0]===59});
- result.receipts.push({stage,...proof,simulationComputeUnits:sim.value.unitsConsumed,...(proof.opcode===59&&program.equals(H)?{batchDataHex:Buffer.from(instructions[0].data).toString("hex"),signerCount:message.header.numRequiredSignatures}: {})});
+ const proof=auditExecutedReceipt(receipt,{signature,wire,programId:program,market,bs58,allowBatchSignatures:batch&&program.equals(H)&&instructions[0].data[0]===59,...(stage==="maker-setup"?{makerSetup:{owner:payer.publicKey,opcodes:program.equals(H)?[12,13,6]:[1,2,6]}}:{})});
+ result.receipts.push({stage,...proof,simulationComputeUnits:sim.value.unitsConsumed,...(stage==="initialize"&&program.equals(T)?{vaultAddress:pk(market),feePayer:pk(payer.publicKey),signerCount:message.header.numRequiredSignatures}:{}),...(proof.opcode===59&&program.equals(H)?{batchDataHex:Buffer.from(instructions[0].data).toString("hex"),signerCount:message.header.numRequiredSignatures}: {})});
  if(process.env.M86_PROFILE_ONLY==="1"&&program.equals(H)&&[14,48].includes(proof.opcode)){
   const profile=parseCuProfile(receipt.meta.logMessages,{opcode:proof.opcode,totalCU:proof.computeUnits});
   (result.cuProfiles??=[]).push({signature,market:pk(market),opcode:proof.opcode,...profile});
@@ -169,7 +178,11 @@ async function verifyPayout(result,f,accounts,vaults,fee,start){
 // Research-only integrated market, signed setup and complete external payouts.
 async function hybrid(f,accounts,result){
  Object.assign(result,{programId:pk(H),receipts:[],rejections:[],verified:false,initialization:"signed integrated market and vaults",walletKeys:accounts.map(a=>({owner:pk(a.owner.publicKey),base:pk(a.base),quote:pk(a.quote)}))});
- const market=key(),mk=market.publicKey,baseSigner=key(),quoteSigner=key(),baseVault=baseSigner.publicKey,quoteVault=quoteSigner.publicKey;
+ const market=key(),mk=market.publicKey,baseSigner=key(),quoteSigner=key();
+ const vaultSeeds=["m87-base-"+hash(bytes(mk)).slice(0,20),"m87-quote-"+hash(bytes(mk)).slice(0,20)];
+ const baseVault=seededVaults?await PublicKey.createWithSeed(f.payer.publicKey,vaultSeeds[0],T):baseSigner.publicKey;
+ const quoteVault=seededVaults?await PublicKey.createWithSeed(f.payer.publicKey,vaultSeeds[1],T):quoteSigner.publicKey;
+ if(seededVaults)result.seededVaultSetup={base:pk(f.payer.publicKey),seeds:vaultSeeds,addresses:[pk(baseVault),pk(quoteVault)]};
  const [authority,bump]=PublicKey.findProgramAddressSync([Buffer.from("vault-authority"),bytes(mk)],H);
  const n=f.makers.length,fill=ORDER*BigInt(n),fee=fill/100n;
  const prefix=320+n*(72+4*48),lazyEnd=prefix+n*16+4*(64+n*80);
@@ -179,13 +192,15 @@ async function hybrid(f,accounts,result){
  result.market=pk(mk);result.priceAtoms="1";
  // Two signed classic SPL vault creations. Audit target is the actual vault
  // and SPL program, not a fabricated Hybrid instruction.
- for(const [v,mint] of [[baseSigner,f.baseMint],[quoteSigner,f.quoteMint]]){
+ for(const [i,[v,mint,address]] of [[baseSigner,f.baseMint,baseVault],[quoteSigner,f.quoteMint,quoteVault]].entries()){
   const rent=await rpc.getMinimumBalanceForRentExemption(165);
-  await send(result,"initialize",v.publicKey,T,[
-   SystemProgram.createAccount({fromPubkey:f.payer.publicKey,newAccountPubkey:v.publicKey,lamports:rent,space:165,programId:T}),
-   ix(T,[meta(v.publicKey,true),meta(mint)],Buffer.concat([Buffer.from([18]),bytes(authority)]))
-  ],f.payer,[v]);
-  fail(await amount(v.publicKey,mint,authority)===0n,"Nonempty signed vault");
+  const create=seededVaults
+   ?SystemProgram.createAccountWithSeed({fromPubkey:f.payer.publicKey,basePubkey:f.payer.publicKey,seed:vaultSeeds[i],newAccountPubkey:address,lamports:rent,space:165,programId:T})
+   :SystemProgram.createAccount({fromPubkey:f.payer.publicKey,newAccountPubkey:address,lamports:rent,space:165,programId:T});
+  await send(result,"initialize",address,T,[create,
+   ix(T,[meta(address,true),meta(mint)],Buffer.concat([Buffer.from([18]),bytes(authority)]))
+  ],f.payer,seededVaults?[]:[v]);
+  fail(await amount(address,mint,authority)===0n,"Nonempty signed vault");
  }
  const rent=await rpc.getMinimumBalanceForRentExemption(space);
  await send(result,"initialize",mk,H,[SystemProgram.createAccount({fromPubkey:f.payer.publicKey,newAccountPubkey:mk,lamports:rent,space,programId:H}),
@@ -194,11 +209,80 @@ async function hybrid(f,accounts,result){
  expected.write("HYBHOTP2");expected[8]=2;expected[9]=bump;expected[10]=6;expected[11]=6;expected.writeUInt16LE(n,12);
  [mk,f.baseMint,f.quoteMint,baseVault,quoteVault].forEach((k,i)=>bytes(k).copy(expected,16+i*32));
  bytes(authority).copy(expected,224);expected.writeBigUInt64LE(1n,288);expected[296]=layout;if(layout===6){expected.writeBigUInt64LE(1n,304);expected.writeBigUInt64LE(1n,lazyEnd+8);}
+ const mirror=resizeProfile?key():null;
+ const profileResize=async(label,compactBytes)=>{
+  if(!resizeProfile)return;
+  const snap=async()=>{
+   const [s,m,p]=await rpc.getMultipleAccountsInfo([mk,mirror.publicKey,f.payer.publicKey],"finalized");
+   fail(s?.owner.equals(H)&&p?.owner.equals(SYS),"Resize snapshot account identity");
+   return {source:{bytes:s.data.toString("hex"),lamports:s.lamports},mirror:m?{owner:pk(m.owner),bytes:m.data.toString("hex"),lamports:m.lamports}:null,sponsor:p.lamports};
+  };
+  const initial=label==="empty",size=72+compactBytes,minimum=await rpc.getMinimumBalanceForRentExemption(size);
+  const initialRent=await rpc.getMinimumBalanceForRentExemption(72);
+  const one=async(name,op,cap,sponsor=f.payer,signSponsor=true,error=null,create=false)=>{
+   const feePayer=f.taker,before=await snap();
+   const sponsorBefore=await rpc.getBalance(sponsor.publicKey,"finalized");
+   const instruction=ix(codecProgram,[meta(mk),meta(mirror.publicKey,true,create),meta(sponsor.publicKey,true,signSponsor),meta(SYS)],Buffer.concat([Buffer.from([op]),u64(cap)]));
+   const {blockhash}=await rpc.getLatestBlockhash("confirmed");
+   const instructions=[ComputeBudgetProgram.setComputeUnitLimit({units:400000}),...(create?[SystemProgram.createAccount({fromPubkey:feePayer.publicKey,newAccountPubkey:mirror.publicKey,lamports:initialRent,space:72,programId:codecProgram})]:[]),instruction];
+   const message=new TransactionMessage({payerKey:feePayer.publicKey,recentBlockhash:blockhash,instructions}).compileToV0Message();
+   const tx=new VersionedTransaction(message);tx.sign([feePayer,...(create?[mirror]:[]),...(signSponsor?[sponsor]:[])]);
+   const wire=Buffer.from(tx.serialize()),signature=bs58.encode(tx.signatures[0]);
+   const sim=await rpc.simulateTransaction(tx,{sigVerify:true,replaceRecentBlockhash:false,commitment:"confirmed"});
+   fail(JSON.stringify(sim.value.err)===JSON.stringify(error),"Wrong resize simulation "+name+" "+JSON.stringify(sim.value.err));
+   const {receipt}=await submitAndReconcileOnce({signature,sendOnce:()=>rpc.sendRawTransaction(wire,{maxRetries:0,skipPreflight:error!==null}),reconcile:sig=>waitForFinalized(rpc,sig,{expectedError:error})});
+   const proof=auditExecutedReceipt(receipt,{signature,wire,programId:codecProgram,market:mirror.publicKey,bs58,expectedError:error});
+   const after=await snap(),sponsorAfter=await rpc.getBalance(sponsor.publicKey,"finalized");
+   fail(JSON.stringify(before.source)===JSON.stringify(after.source),"Mirror mutated live source");
+   if(error){
+    fail(JSON.stringify(before)===JSON.stringify(after)&&sponsorBefore===sponsorAfter,"Rejected resize changed state or rent");
+   }else{
+    const payload=Buffer.from(after.mirror.bytes,"hex");
+    fail(after.mirror.owner===pk(codecProgram)&&payload.length===size&&after.mirror.lamports===minimum&&payload.subarray(0,8).equals(Buffer.from("M87MIRR1"))&&payload.subarray(8,40).equals(bytes(mk))&&payload.subarray(40,72).equals(bytes(f.payer.publicKey)),"Invalid mirror bytes or rent");
+    const oldRent=create?initialRent:before.mirror.lamports;
+    fail(sponsorBefore-sponsorAfter===minimum-oldRent,"Wrong actual top-up or refund");
+   }
+   const observed={name,label,error,...proof,signerCount:message.header.numRequiredSignatures,mirrorBytes:after.mirror?after.mirror.bytes.length/2:0,mirrorLamports:after.mirror?.lamports??0,sponsorDelta:sponsorAfter-sponsorBefore,rollbackSha256:error?hash(Buffer.from(JSON.stringify(before))):null};
+   (result.resizeProfiles??=[]).push(observed);console.log(JSON.stringify({resizeProfile:observed}));await checkpoint();
+  };
+  if(initial){await one("initialize",1,100000000n,f.payer,true,null,true);return;}
+  if(label==="resting"){
+   await one("unsigned-growth",2,100000000n,f.payer,false,{InstructionError:[1,"MissingRequiredSignature"]});
+   await one("capped-growth",2,0n,f.payer,true,{InstructionError:[1,"InsufficientFunds"]});
+   await one("late-growth-rollback",3,100000000n,f.payer,true,{InstructionError:[1,{Custom:87}]});
+  }
+  if(label==="paid"){
+   await one("substituted-refund",2,0n,f.makers[0],false,{InstructionError:[1,"InvalidSeeds"]});
+   await one("late-shrink-rollback",3,0n,f.payer,false,{InstructionError:[1,{Custom:87}]});
+  }
+  await one(label,2,100000000n,f.payer,label!=="paid");
+ };
+ const profile=async(label)=>{
+  if(!codecProfile)return;
+  const before=await rpc.getAccountInfo(mk,"finalized");
+  const {blockhash}=await rpc.getLatestBlockhash("confirmed");
+  const message=new TransactionMessage({payerKey:f.payer.publicKey,recentBlockhash:blockhash,instructions:[ComputeBudgetProgram.setComputeUnitLimit({units:400000}),ix(codecProgram,[meta(mk)],Buffer.from([0]))]}).compileToV0Message();
+  const tx=new VersionedTransaction(message);tx.sign([f.payer]);
+  const wire=Buffer.from(tx.serialize()),signature=bs58.encode(tx.signatures[0]);
+  const sim=await rpc.simulateTransaction(tx,{sigVerify:true,replaceRecentBlockhash:false,commitment:"confirmed"});
+  fail(sim.value.err===null,"Codec profile failed "+label+" "+JSON.stringify(sim.value.err));
+  const {receipt}=await submitAndReconcileOnce({signature,sendOnce:()=>rpc.sendRawTransaction(wire,{maxRetries:0,skipPreflight:false}),reconcile:sig=>waitForFinalized(rpc,sig)});
+  const proof=auditExecutedReceipt(receipt,{signature,wire,programId:codecProgram,market:mk,bs58});
+  const logs=receipt.meta.logMessages??[],find=tag=>logs.findIndex(x=>x==="Program log: "+tag);
+  const remaining=tag=>{const i=find(tag);const match=logs[i+1]?.match(/([0-9]+) units remaining/);fail(i>=0&&match,"Missing CU marker "+tag);return Number(match[1]);};
+  const encodeCU=remaining("M87_CODEC_ENCODE")-remaining("M87_CODEC_DECODE"),decodeCU=remaining("M87_CODEC_DECODE")-remaining("M87_CODEC_COMPARE");
+  const sizes=logs.find(x=>x.startsWith("Program log: M87_CODEC_BYTES "))?.match(/M87_CODEC_BYTES (\d+) (\d+) (\d+)$/);
+  fail(sizes&&Number(sizes[1])===before.data.length&&Number(sizes[3])===before.data.length*2+14&&encodeCU>0&&decodeCU>0,"Invalid codec profile");
+  const after=await rpc.getAccountInfo(mk,"finalized");fail(after?.owner.equals(before.owner)&&after.lamports===before.lamports&&after.data.equals(before.data),"Read-only codec changed market");
+  const row={label,...proof,fixedBytes:Number(sizes[1]),compactBytes:Number(sizes[2]),workspaceBytes:Number(sizes[3]),encodeCU,decodeCU,marketSha256:hash(before.data)};
+  (result.codecProfiles??=[]).push(row);console.log(JSON.stringify({codecProfile:row}));await checkpoint();
+  await profileResize(label,row.compactBytes);
+ };
  const check=async label=>{
   const a=await rpc.getAccountInfo(mk,"finalized");
   fail(a?.owner.equals(H)&&a.lamports===rent&&a.data.equals(expected),"Integrated ledger bytes mismatch: "+label);
  };
- await check("init");
+ await check("init");await profile("empty");
  const seat=i=>320+i*72,order=i=>320+n*72+i*(layout===1?48:96);
  const collateral=(op,i,asset,atoms)=>{const data=Buffer.alloc(20);data[0]=op;data[1]=asset;data.writeBigUInt64LE(atoms,2);data.writeUInt16LE(i,10);data.writeBigUInt64LE(1n,12);
   return ix(H,[meta(mk,true),meta(f.makers[i].publicKey,false,true),meta(baseVault,asset===0),meta(quoteVault,asset===1),
@@ -207,13 +291,33 @@ async function hybrid(f,accounts,result){
   data.writeBigUInt64LE(1n,27);data.writeBigUInt64LE(1n,43);
   return ix(H,[meta(mk,true),meta(f.makers[i].publicKey,false,true)],data);};
  for(const [i,maker] of f.makers.entries()){
-  await send(result,"initialize",mk,H,[ix(H,[meta(mk,true),meta(maker.publicKey,false,true)],Buffer.from([12,i,0]))],maker);
+  const register=ix(H,[meta(mk,true),meta(maker.publicKey,false,true)],Buffer.from([12,i,0]));
+  const deposit=collateral(13,i,0,ORDER),orderIx=place(i);
+  if(bundledSetup&&i===0){
+   const watched=[mk,baseVault,quoteVault,accounts[i].base,accounts[i].quote];
+   const snapshot=async()=>{const a=await rpc.getMultipleAccountsInfo(watched,"finalized");fail(a.every(Boolean),"Missing setup rollback account");return a.map(x=>({owner:pk(x.owner),lamports:x.lamports,data:x.data.toString("hex")}));};
+   const before=await snapshot(),bad=ix(H,orderIx.keys,Buffer.from(orderIx.data));
+   bad.data.writeBigUInt64LE(2n,3);
+   const {blockhash}=await rpc.getLatestBlockhash("confirmed");
+   const message=new TransactionMessage({payerKey:maker.publicKey,recentBlockhash:blockhash,
+    instructions:[ComputeBudgetProgram.setComputeUnitLimit({units:400000}),register,deposit,bad]}).compileToV0Message();
+   const tx=new VersionedTransaction(message);tx.sign([maker]);
+   const wire=Buffer.from(tx.serialize()),signature=bs58.encode(tx.signatures[0]),error={InstructionError:[3,"InvalidSeeds"]};
+   const sim=await rpc.simulateTransaction(tx,{sigVerify:true,replaceRecentBlockhash:false,commitment:"confirmed"});
+   fail(JSON.stringify(sim.value.err)===JSON.stringify(error),"Unexpected setup rejection "+JSON.stringify(sim.value.err));
+   result.pendingAttempt={stage:"rejected-maker-setup",signature,status:"submission-attempted"};await checkpoint();
+   const {receipt}=await submitAndReconcileOnce({signature,sendOnce:()=>rpc.sendRawTransaction(wire,{maxRetries:0,skipPreflight:true}),reconcile:sig=>waitForFinalized(rpc,sig,{expectedError:error})});
+   const proof=auditExecutedReceipt(receipt,{signature,wire,programId:H,market:mk,bs58,expectedError:error,makerSetup:{owner:maker.publicKey,opcodes:[12,13,6]}});
+   fail(JSON.stringify(before)===JSON.stringify(await snapshot()),"Rejected maker setup changed market or SPL state");
+   result.setupRejection={...proof,error,rollbackSha256:hash(Buffer.from(JSON.stringify(before)))};
+   delete result.pendingAttempt;await checkpoint();
+  }
+  if(bundledSetup)await send(result,"maker-setup",mk,H,[register,deposit,orderIx],maker);
+  else await send(result,"initialize",mk,H,[register],maker);
   bytes(maker.publicKey).copy(expected,seat(i));expected.writeBigUInt64LE(1n,seat(i)+32);
-  await check("seat");
-  await send(result,"deposit",mk,H,[collateral(13,i,0,ORDER)],maker);
+  if(!bundledSetup){await check("seat");await send(result,"deposit",mk,H,[deposit],maker);}
   expected.writeBigUInt64LE(ORDER,seat(i)+40);expected.writeBigUInt64LE(ORDER*BigInt(i+1),176);
-  await check("deposit");
-  await send(result,"place",mk,H,[place(i)],maker);
+  if(!bundledSetup){await check("deposit");await send(result,"place",mk,H,[orderIx],maker);}
   expected.writeBigUInt64LE(0n,seat(i)+40);expected.writeBigUInt64LE(ORDER,seat(i)+48);
   expected.writeBigUInt64LE(1n,order(i)+8);expected.writeBigUInt64LE(1n,order(i)+24);
   expected.writeBigUInt64LE(ORDER,order(i)+32);expected.writeBigUInt64LE(BigInt(i+1),order(i)+40);
@@ -221,6 +325,7 @@ async function hybrid(f,accounts,result){
   await check("place");
  }
  result.preTradeFootprint=await footprint([mk,baseVault,quoteVault]);
+ await profile("resting");
  const start=await walletState(accounts,f),taker=accounts.at(-1);
  fail(start.every((a,i)=>a.base===(i<n?FUND-ORDER:FUND)&&a.quote===FUND)&&await amount(baseVault,f.baseMint,authority)===fill&&await amount(quoteVault,f.quoteMint,authority)===0n,"Pretrade conservation");
  const trade=(limit,dest=taker.base,swapVaults=false)=>ix(H,[meta(mk,true),meta(f.taker.publicKey,false,true),
@@ -270,7 +375,7 @@ async function hybrid(f,accounts,result){
   if(layout===6){const r=prefix+n*16+64+i*80;bytes(f.makers[i].publicKey).copy(expected,r);[1n,BigInt(i+1),ORDER,ORDER,ORDER,ORDER/100n].forEach((v,j)=>expected.writeBigUInt64LE(v,r+32+j*8));expected.writeBigUInt64LE(ORDER,prefix+i*16);}
   expected.fill(0,order(i),order(i)+48);
  }
- await check("execute");
+ await check("execute");await profile("pending");
  fail(await amount(baseVault,f.baseMint,authority)===0n&&await amount(quoteVault,f.quoteMint,authority)===fill+fee,"Post-trade vaults");
  const recordClaim=i=>{
   expected.writeBigUInt64LE(0n,seat(i)+56);
@@ -327,6 +432,7 @@ async function hybrid(f,accounts,result){
    recordClaim(i);await check("payout");
   }
  }
+ await profile("paid");
  result.footprint=await footprint([mk,baseVault,quoteVault]);
  await verifyPayout(result,f,accounts,{base:await amount(baseVault,f.baseMint,authority),quote:await amount(quoteVault,f.quoteMint,authority)},fee,start);
  return result;
@@ -369,10 +475,11 @@ async function manifest(f,accounts,result){
   meta(tokenAccount,true),meta(vault,true),meta(T),meta(mint)],Buffer.concat([Buffer.from([op]),u64(quantity),Buffer.from([0])]));
  for(const [i,maker] of f.makers.entries()){
   const prefix=[meta(maker.publicKey,true,true),meta(mk,true),meta(SYS)];
-  await send(result,"initialize",mk,M,[ix(M,prefix,Buffer.from([1]))],maker);
-  await send(result,"deposit",mk,M,[balances(2,maker,accounts[i].base,baseVault,f.baseMint)],maker);
+  const register=ix(M,prefix,Buffer.from([1])),deposit=balances(2,maker,accounts[i].base,baseVault,f.baseMint);
   const data=Buffer.concat([Buffer.from([6,0]),u32(0),u32(1),u64(ORDER),u32(f.partial?i+(f.stress?2:1):Number(price)),Buffer.from([0,0]),u32(0),Buffer.from([0])]);
-  await send(result,"place",mk,M,[ix(M,prefix,data)],maker);
+  const orderIx=ix(M,prefix,data);
+  if(bundledSetup)await send(result,"maker-setup",mk,M,[register,deposit,orderIx],maker);
+  else{await send(result,"initialize",mk,M,[register],maker);await send(result,"deposit",mk,M,[deposit],maker);await send(result,"place",mk,M,[orderIx],maker);}
  }
  const readBook=async()=>{const a=await rpc.getAccountInfo(mk,"finalized");fail(a?.owner.equals(M),"Manifest market owner mismatch");
   return manifestBook(a.data,f,baseVault,quoteVault);};
@@ -423,7 +530,7 @@ async function main(){
  fail(selected.every(m=>[1,8].includes(m)),"Unknown benchmark case selection");
  const trial=Number(process.env.M86_FIXTURE_TRIAL??"0");
  fail(Number.isSafeInteger(trial)&&trial>=0&&trial<20,"Invalid fixture trial");
- const report={schemaVersion:1,kind:batch?"m86-batch-claim":"m86-competitive-reentry",mode,network:"offline-surfpool",selectedMakers:selected,
+ const report={schemaVersion:1,kind:codecProfile?"m87-compact-profile":seededVaults?"m87-seeded-vaults":bundledSetup?"m87-bundled-setup":batch?"m86-batch-claim":"m86-competitive-reentry",mode,network:"offline-surfpool",selectedMakers:selected,
   fixtureScheme:FIXTURE_SCHEME,fixtureTrial:trial,
   hybridCommit,manifestCommit,genesis:pk(genesis),...(process.env.M86_PROFILE_ONLY==="1"?{instrumented:true}:{}),toolchain:{node:process.version,
    solana:execFileSync("solana",["--version"],{encoding:"utf8"}).trim(),
@@ -442,6 +549,7 @@ async function main(){
  await checkpoint();
  try{
   report.hybridBuild=await deploy(H,process.env.HYBRID_SBF_PATH);
+  if(codecProfile)report.codecBuild=await deploy(codecProgram,codecProfile);
   report.manifestBuild=await deploy(M,process.env.MANIFEST_SBF_PATH);
   await checkpoint();
   for(const selection of selected){
@@ -476,6 +584,8 @@ async function main(){
    if(batch)validateBatchFullFillPair(row,batchSize);else validateFullFillPair(row);
    await checkpoint();
   }
+  if(codecProfile)fail(report.cases.every(c=>c.hybrid.codecProfiles?.map(x=>x.label).join(",")==="empty,resting,pending,paid"),"Missing codec profiles");
+  if(resizeProfile)fail(report.cases.every(c=>c.hybrid.resizeProfiles?.map(x=>x.name).join(",")==="initialize,unsigned-growth,capped-growth,late-growth-rollback,resting,pending,substituted-refund,late-shrink-rollback,paid"),"Missing funded resize evidence");
   report.complete=true;
  }catch(error){report.error=error.message;throw error;}
  finally{await checkpoint();}

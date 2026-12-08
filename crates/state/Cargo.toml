@@ -7,6 +7,8 @@ license.workspace = true
 [features]
 # Isolated research arithmetic experiment.
 hot-ask-prefix-fast = []
+# Explicitly excluded from default production builds.
+compact-storage-probe = []
 
 [dependencies]
 hybrid-engine.workspace = true

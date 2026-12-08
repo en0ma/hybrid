@@ -2,7 +2,7 @@
 export const MANIFEST_PIN="d04b7aa90b098ba64ebcdf398e9a24d89a9114d8";
 const validInt=n=>Number.isSafeInteger(n)&&n>=0;
 const errorEquals=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
-export function auditExecutedReceipt(receipt,{signature,wire,programId,market,bs58,expectedError=null,allowBatchSignatures=false}){
+export function auditExecutedReceipt(receipt,{signature,wire,programId,market,bs58,expectedError=null,allowBatchSignatures=false,makerSetup=null}){
  if(!receipt||receipt.version!==0||!validInt(receipt.slot)||receipt.slot===0||
    !errorEquals(receipt.meta?.err,expectedError)||!validInt(receipt.meta.computeUnitsConsumed)||
    receipt.meta.computeUnitsConsumed===0||!validInt(receipt.meta.fee)||
@@ -20,7 +20,16 @@ export function auditExecutedReceipt(receipt,{signature,wire,programId,market,bs
  if(message.addressTableLookups?.length)throw Error("ALT evidence not supported in this initial fixture");
  const keys=message.staticAccountKeys;
  const target=message.compiledInstructions.filter(ix=>keys[ix.programIdIndex]?.equals(programId));
- if(target.length!==1||!target[0].accountKeyIndexes.some(i=>keys[i]?.equals(market)))
+ if(makerSetup!==null){
+  const expected=makerSetup.opcodes;
+  if(!Array.isArray(expected)||![[12,13,6],[1,2,6]].some(x=>errorEquals(x,expected))||
+   signatures.length!==1||message.header.numRequiredSignatures!==1||!keys[0]?.equals(makerSetup.owner)||
+   message.compiledInstructions.length!==4||target.length!==3||
+   !keys[message.compiledInstructions[0].programIdIndex]?.toBase58||
+   keys[message.compiledInstructions[0].programIdIndex].toBase58()!=="ComputeBudget111111111111111111111111111111"||
+   !target.every((ix,i)=>ix.data[0]===expected[i]&&ix.accountKeyIndexes.some(k=>keys[k]?.equals(market))&&ix.accountKeyIndexes.includes(0)))
+   throw Error("Invalid signed maker setup instruction sequence");
+ }else if(target.length!==1||!target[0].accountKeyIndexes.some(i=>keys[i]?.equals(market)))
   throw Error("Missing target program/market instruction");
  // The wider signature budget is explicit and limited to opcode 59.
  // Retain the original three-signature ceiling for every other path.
@@ -28,12 +37,12 @@ export function auditExecutedReceipt(receipt,{signature,wire,programId,market,bs
   throw Error("Unsupported wide signature receipt");
  return {signature,slot:receipt.slot,computeUnits:receipt.meta.computeUnitsConsumed,
   packetBytes:wire.length,accountKeys:keys.length,instructionMetas:target[0].accountKeyIndexes.length,
-  feeLamports:receipt.meta.fee,opcode:target[0].data[0]};
+  feeLamports:receipt.meta.fee,opcode:target[0].data[0],...(makerSetup!==null?{opcodes:target.map(x=>x.data[0]),maker:keys[0].toBase58(),signerCount:signatures.length,totalInstructionMetas:target.reduce((n,x)=>n+x.accountKeyIndexes.length,0)}:{})};
 }
 export function summarizeReceipts(receipts){
  if(!Array.isArray(receipts)||!receipts.length||new Set(receipts.map(r=>r.signature)).size!==receipts.length)
   throw Error("Missing or duplicate receipt");
- for(const r of receipts)if(!["initialize","deposit","place","execute","payout","cancel","replace"].includes(r.stage)||
+ for(const r of receipts)if(!["initialize","deposit","place","execute","payout","cancel","replace","maker-setup"].includes(r.stage)||
    !["computeUnits","packetBytes","accountKeys","instructionMetas","feeLamports"].every(k=>validInt(r[k]))||
    r.computeUnits===0||r.packetBytes===0||r.packetBytes>1232)throw Error("Invalid receipt metrics");
  const measured=receipts.filter(r=>r.stage==="execute"||r.stage==="payout");
