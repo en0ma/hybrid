@@ -598,10 +598,10 @@ impl ResizableFixture {
         let required = rent.minimum(next.len())?;
         let mut sponsor_balance = self.sponsor_balance;
         if required != self.lamports {
-            if sponsor_signer != Some(&self.sponsor) {
-                return Err(StateError::Unauthorized);
-            }
             if required > self.lamports {
+                if sponsor_signer != Some(&self.sponsor) {
+                    return Err(StateError::Unauthorized);
+                }
                 let delta = required - self.lamports;
                 if delta > max_top_up {
                     return Err(StateError::Unauthorized);
@@ -610,6 +610,9 @@ impl ResizableFixture {
                     .checked_sub(delta)
                     .ok_or(StateError::Unauthorized)?;
             } else {
+                // A maker can always release a claim without the rent
+                // sponsor signing. The refund destination is fixed by
+                // authenticated account context, never by the caller.
                 sponsor_balance = sponsor_balance
                     .checked_add(self.lamports - required)
                     .ok_or(StateError::Corrupt)?;
@@ -703,10 +706,9 @@ fn resize_boundary_matches_fixed_layout_and_rolls_back() {
             Ok(floors)
         };
         let post = action(&mut HotPassiveMarket::load(&mut fixed, &market).unwrap(), model.vaults).unwrap();
-        let before = model.clone();
-        assert!(model.transition(&market, None, rent, u64::MAX, post, action).is_err());
-        assert_eq!(model, before);
-        model.transition(&market, Some(&sponsor), rent, 0, post, action).unwrap();
+        let old_sponsor_balance = model.sponsor_balance;
+        model.transition(&market, None, rent, 0, post, action).unwrap();
+        assert_eq!(model.sponsor_balance - old_sponsor_balance, 16 * 5080);
         assert_eq!(model.load_bound(&market).unwrap(), fixed);
         assert_eq!(model.lamports + model.sponsor_balance, total);
     }
