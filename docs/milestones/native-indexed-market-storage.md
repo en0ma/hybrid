@@ -301,3 +301,17 @@ custody, price or replay checks are removed. Add differential cursor
 geometry and error-atomicity tests across every section and high
 logical slots; existing active differential tests remain. Exact-head
 funded CU measurement pending. Default dispatch unchanged.
+
+## Reconciliation scan reduction
+
+Apply the two exact fbecf0d rustfmt corrections. Avoid the redundant
+all-record zero scan when journal/pending/range reconciliation and
+ordinary seat/order reconciliation already visit every occupied record
+through checked row lookup. Standalone journal validation still checks
+all occupied seat/order records for zero rows. Walk occupied order bits
+rather than empty logical slots, detect duplicate sequences against only
+previously encountered orders, and reuse the recorded locks from the
+initial seat pass instead of re-reading seats. The rent planner retains
+full before/after financial reconciliation; no authorization or economic
+invariants are waived. Add zero-present record corruption coverage for
+all nine sections. Exact-head funded performance and CI remain pending.

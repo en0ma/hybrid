@@ -294,7 +294,25 @@ impl<'a> IndexedMarket<'a> {
     /// Also validate the LP liability ledger. Ordinary order and seat
     /// balance transitions require their own reconciliation before dispatch.
     pub fn validate_liabilities(&self) -> Result<u8, StateError> {
-        self.validate_rows()?;
+        // Standalone liability callers do not reconcile ordinary locks.
+        // Retain their structural checks for all occupied seat/order rows.
+        for section in 0..2 {
+            let start = self.starts[section];
+            let width = WIDTHS[section];
+            let end = start + self.masks[section].count_ones() as usize * width;
+            if self.data[start..end].chunks_exact(width).any(hot_all_zero) {
+                return Err(StateError::Corrupt);
+            }
+        }
+        self.reconcile_journal()
+    }
+
+    // Every occupied journal, pending and range row is visited via row(),
+    // which rejects all-zero present records. The structural loader has
+    // already rejected orphan rosters. Ordinary callers additionally
+    // reconcile every occupied seat and order, so no separate all-row scan
+    // is required.
+    fn reconcile_journal(&self) -> Result<u8, StateError> {
         let mut reusable = 0u8;
         let mut ids = [0u64; HOT_LAZY_EPOCHS];
         let mut credits = [0u64; 2];
@@ -435,6 +453,7 @@ impl<'a> IndexedMarket<'a> {
         let mut totals = [0u64; 2];
         let mut owners = [[0u8; 32]; 8];
         let mut locks = [[0u64; 2]; 8];
+        let mut recorded_locks = [[0u64; 2]; 8];
         let mut sequences = [0u64; 32];
         let mut prices = [[0u128; 2]; 16];
         let mut best_ask = None;
@@ -449,7 +468,9 @@ impl<'a> IndexedMarket<'a> {
             owner.copy_from_slice(&seat[..32]);
             for (asset, total) in totals.iter_mut().enumerate() {
                 checked_accumulate(total, get_u64(seat, 40 + asset * 16))?;
-                checked_accumulate(total, get_u64(seat, 48 + asset * 16))?;
+                let locked = get_u64(seat, 48 + asset * 16);
+                recorded_locks[i][asset] = locked;
+                checked_accumulate(total, locked)?;
             }
         }
         for (i, owner) in owners.iter().enumerate().take(self.count) {
@@ -459,24 +480,31 @@ impl<'a> IndexedMarket<'a> {
         }
         let per_side = self.count * MULTI_ORDER_SLOTS;
         let next_sequence = get_u64(self.data, 288);
-        for (i, sequence) in sequences.iter_mut().enumerate().take(per_side * 2) {
-            let Some(row) = self.row(Record::Order, i)? else {
-                continue;
-            };
+        let mut occupied = self.masks[1];
+        let mut seen = 0;
+        while occupied != 0 {
+            let i = occupied.trailing_zeros() as usize;
+            occupied &= occupied - 1;
+            let row = self.row(Record::Order, i)?.ok_or(StateError::Corrupt)?;
             let side = i / per_side;
             let seat = (i % per_side) / MULTI_ORDER_SLOTS;
             let price = get_u128(row, 0);
             let qty = get_u64(row, 32);
-            *sequence = get_u64(row, 40);
-            if owners[seat] == [0; 32] || *sequence >= next_sequence {
+            let sequence = get_u64(row, 40);
+            if owners[seat] == [0; 32]
+                || sequence >= next_sequence
+                || sequences[..seen].contains(&sequence)
+            {
                 return Err(StateError::Corrupt);
             }
             hot_validate_row(AskEntry {
                 price_x64: price,
                 sqrt_price_x64: get_u128(row, 16),
                 base_qty: qty,
-                sequence: *sequence,
+                sequence,
             })?;
+            sequences[seen] = sequence;
+            seen += 1;
             let pair = &mut prices[side * self.count + seat];
             if pair.contains(&price) {
                 return Err(StateError::Corrupt);
@@ -490,21 +518,11 @@ impl<'a> IndexedMarket<'a> {
                 best_bid = Some(best_bid.map_or(price, |p: u128| p.max(price)));
             }
         }
-        for (i, sequence) in sequences.iter().enumerate() {
-            if *sequence != 0 && sequences[..i].contains(sequence) {
-                return Err(StateError::Corrupt);
-            }
-        }
         if matches!((best_ask, best_bid), (Some(ask), Some(bid)) if bid >= ask) {
             return Err(StateError::Corrupt);
         }
-        for (i, expected) in locks.iter().enumerate().take(self.count) {
-            let actual = self
-                .row(Record::Seat, i)?
-                .map_or([0, 0], |row| [get_u64(row, 48), get_u64(row, 64)]);
-            if *expected != actual {
-                return Err(StateError::Corrupt);
-            }
+        if locks != recorded_locks {
+            return Err(StateError::Corrupt);
         }
         if totals != [get_u64(self.data, 176), get_u64(self.data, 184)] {
             return Err(StateError::Corrupt);
@@ -528,7 +546,7 @@ impl<'a> IndexedMarket<'a> {
     }
 
     fn validate_ordinary(&self) -> Result<(), StateError> {
-        self.validate_liabilities()?;
+        self.reconcile_journal()?;
         self.validate_active()
     }
 
@@ -818,7 +836,7 @@ pub fn execute_active(
     scratch: &mut [u8],
 ) -> Result<ActiveResult, StateError> {
     let view = IndexedMarket::load(data.get(..used).ok_or(StateError::BufferSize)?, market)?;
-    let reusable = view.validate_liabilities()?;
+    let reusable = view.reconcile_journal()?;
     view.validate_active()?;
     if request.fill == 0 || request.limit == 0 {
         return Err(StateError::Corrupt);
@@ -1024,12 +1042,7 @@ pub fn execute_active(
                 (left != 0).then_some(&new_order[..]),
             )?;
             cursor.edit(scratch, Record::Pending, i, Some(&pending))?;
-            cursor.edit(
-                scratch,
-                Record::EpochRow(slot),
-                i,
-                Some(&roster),
-            )?;
+            cursor.edit(scratch, Record::EpochRow(slot), i, Some(&roster))?;
             checked_accumulate(&mut spent_total, spent)?;
             checked_accumulate(&mut payout_total, payout)?;
         }
@@ -2723,6 +2736,72 @@ mod tests {
     }
 
     #[test]
+    fn indexed_reconciliation_rejects_zero_present_rows_in_every_section() {
+        let mut fixed = fixture(8);
+        let mut data = vec![0; MAX_INDEXED_BYTES];
+        let used = import_fixed(&mut fixed, &MARKET, &SPONSOR, &mut data).unwrap();
+        let mut used = register_seat(&mut data, used, &MARKET, 7, &[7; 32]).unwrap();
+        used = edit_row(
+            &mut data,
+            used,
+            &MARKET,
+            Record::Order,
+            31,
+            Some(&[1; ORDER]),
+        )
+        .unwrap();
+        // Each independent corrupted fixture deliberately contains only
+        // the indicated row geometry. All-zero present rows are invalid
+        // for both the public liability check and ordinary reconciliation.
+        let empty = data.clone();
+        for record in [
+            Record::Seat,
+            Record::Order,
+            Record::Pending,
+            Record::Epoch,
+            Record::EpochRow(0),
+            Record::EpochRow(1),
+            Record::EpochRow(2),
+            Record::EpochRow(3),
+            Record::Range,
+        ] {
+            let mut corrupt = empty.clone();
+            let mut len = used;
+            // Remove the synthetic order so unrelated invalid order
+            // fields cannot hide missing zero-row validation.
+            len = edit_row(&mut corrupt, len, &MARKET, Record::Order, 31, None).unwrap();
+            let index = if record == Record::Seat { 7 } else { 0 };
+            if let Record::EpochRow(slot) = record {
+                len = edit_row(
+                    &mut corrupt,
+                    len,
+                    &MARKET,
+                    Record::Epoch,
+                    slot,
+                    Some(&[1; HOT_LAZY_EPOCH_HEADER]),
+                )
+                .unwrap();
+            }
+            let width = WIDTHS[record.section().unwrap()];
+            len = edit_row(
+                &mut corrupt,
+                len,
+                &MARKET,
+                record,
+                index,
+                Some(&vec![1; width]),
+            )
+            .unwrap();
+            let view = IndexedMarket::load(&corrupt[..len], &MARKET).unwrap();
+            let (_, offset, _) = view.locate(record, index).unwrap();
+            corrupt[offset..offset + width].fill(0);
+            let view = IndexedMarket::load(&corrupt[..len], &MARKET).unwrap();
+            assert!(view.validate_liabilities().is_err(), "{record:?}");
+            assert!(view.validate_ordinary().is_err(), "{record:?}");
+        }
+    }
+
+    #[test]
     fn indexed_cursor_geometry_matches_reloaded_edits() {
         let mut fixed = fixture(8);
         let mut cached = vec![0; MAX_INDEXED_BYTES];
@@ -2751,14 +2830,7 @@ mod tests {
             (Record::Order, 32, None),
         ];
         for (record, index, row) in edits {
-            let expected = edit_row(
-                &mut reference,
-                used,
-                &MARKET,
-                record,
-                index,
-                row.as_deref(),
-            );
+            let expected = edit_row(&mut reference, used, &MARKET, record, index, row.as_deref());
             let actual = cursor.edit(&mut cached, record, index, row.as_deref());
             assert_eq!(actual, expected);
             assert_eq!(cached, reference);
