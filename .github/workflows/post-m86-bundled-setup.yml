@@ -1,8 +1,10 @@
 name: Post-M86 paired bundled maker setup diagnostic
 on:
   push:
-    branches: [feat/post-m86-five-workload-evidence]
+    branches: [feat/post-m86-five-workload-evidence, feat/default-optimized-setup]
     paths:
+      - 'sdk/src/integrated-*.mjs'
+      - 'sdk/test/integrated-*.test.mjs'
       - 'devnet-demo/src/m87-setup*'
       - 'devnet-demo/src/m86-competitive-reentry.mjs'
       - 'devnet-demo/src/m84-metrics.mjs'
@@ -11,25 +13,12 @@ on:
 permissions:
   contents: read
 jobs:
-  probe:
+  # Build once: even identical source/toolchain may emit different ELF bytes
+  # on different hosted runner images. Every paired lane uses this artifact.
+  build:
     runs-on: ubuntu-latest
     timeout-minutes: 35
-    strategy:
-      fail-fast: false
-      max-parallel: 4
-      matrix:
-        makers: [1, 8]
-        setup: [serial, bundled, seeded]
-        trial: [0, 1]
     env:
-      M86_HOT_TRADE_MODE: integrated-lazy
-      M86_BATCH_CLAIM: "0"
-      M87_BUNDLED_SETUP: ${{ matrix.setup != 'serial' && '1' || '0' }}
-      M87_SEEDED_VAULTS: ${{ matrix.setup == 'seeded' && '1' || '0' }}
-      M84_CASE_MAKERS: ${{ matrix.makers }}
-      M86_FIXTURE_TRIAL: ${{ matrix.trial }}
-      M84_OFFLINE_FIXTURE: "1"
-      SOLANA_RPC_URL: http://127.0.0.1:8899
       HYBRID_BENCHMARK_COMMIT: ${{ github.sha }}
       SOLANA_VERSION: v4.3.0
       SURFPOOL_VERSION: "1.8.0"
@@ -92,6 +81,99 @@ jobs:
           SBF_OUT_DIR="$(dirname "$HYBRID_SBF_PATH")" bash ci/bytecode-check.sh
       - name: Test integrated codec and liability invariants
         run: cargo test -p hybrid-state --features hot-ask-prefix-fast hot_market_probe
+      - name: Seal benchmark executables
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/m84-deploy"
+          cp "$(command -v surfpool)" ./surfpool
+          printf '%s\n' "$HYBRID_BENCHMARK_COMMIT" > head.txt
+          sha256sum hybrid_program.so manifest.so surfpool head.txt > SHA256SUMS
+          cat SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: m87-build-${{ github.run_id }}
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/m84-deploy/hybrid_program.so
+            ${{ runner.temp }}/m84-deploy/manifest.so
+            ${{ runner.temp }}/m84-deploy/surfpool
+            ${{ runner.temp }}/m84-deploy/head.txt
+            ${{ runner.temp }}/m84-deploy/SHA256SUMS
+  probe:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        makers: [1, 8]
+        setup: [serial, bundled, seeded]
+        trial: [0, 1]
+    env:
+      M86_HOT_TRADE_MODE: integrated-lazy
+      M86_BATCH_CLAIM: "0"
+      M87_BUNDLED_SETUP: ${{ matrix.setup != 'serial' && '1' || '0' }}
+      M87_SEEDED_VAULTS: ${{ matrix.setup == 'seeded' && '1' || '0' }}
+      M84_CASE_MAKERS: ${{ matrix.makers }}
+      M86_FIXTURE_TRIAL: ${{ matrix.trial }}
+      M84_OFFLINE_FIXTURE: "1"
+      SOLANA_RPC_URL: http://127.0.0.1:8899
+      HYBRID_BENCHMARK_COMMIT: ${{ github.sha }}
+      SOLANA_VERSION: v4.3.0
+      SURFPOOL_VERSION: "1.8.0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.5'
+      - name: Pin native Rust toolchain for all lanes
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup override set 1.100.1
+          test "$(rustc --version | cut -d' ' -f2)" = "1.100.1"
+      - name: Configure runner-local paths
+        run: |
+          set -euo pipefail
+          {
+            echo "MANIFEST_REPO=$RUNNER_TEMP/manifest-m84"
+            echo "MANIFEST_SBF_PATH=$RUNNER_TEMP/m84-deploy/manifest.so"
+            echo "HYBRID_SBF_PATH=$RUNNER_TEMP/m84-deploy/hybrid_program.so"
+          } >> "$GITHUB_ENV"
+      - name: Cache Solana CLI and SBF tools
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/share/solana/install
+          key: ${{ runner.os }}-solana-v4.3.0-v1
+      - name: Install pinned Solana toolchain
+        run: source ci/install-solana.sh
+      - uses: actions/download-artifact@v4
+        with:
+          name: m87-build-${{ github.run_id }}
+          path: ${{ runner.temp }}/m84-deploy
+      - name: Authenticate and use the exact shared executables
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/m84-deploy"
+          test "$(cat head.txt)" = "$HYBRID_BENCHMARK_COMMIT"
+          test "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)" = "$HYBRID_BENCHMARK_COMMIT"
+          sha256sum --strict -c SHA256SUMS
+          chmod +x surfpool
+          test "$(./surfpool --version)" = "surfpool $SURFPOOL_VERSION"
+          echo "$PWD" >> "$GITHUB_PATH"
+          echo "M84_SURFPOOL_SHA256=$(sha256sum surfpool | cut -d' ' -f1)" >> "$GITHUB_ENV"
+          cd "$GITHUB_WORKSPACE"
+          SBF_OUT_DIR="$RUNNER_TEMP/m84-deploy" bash ci/bytecode-check.sh
+      - name: Restore pinned Manifest source for receipt provenance
+        run: |
+          set -euo pipefail
+          git clone --filter=blob:none https://github.com/Bonasa-Tech/manifest.git "$MANIFEST_REPO"
+          git -C "$MANIFEST_REPO" checkout --detach d04b7aa90b098ba64ebcdf398e9a24d89a9114d8
+          test "$(git -C "$MANIFEST_REPO" rev-parse HEAD)" = d04b7aa90b098ba64ebcdf398e9a24d89a9114d8
+          # Do not rebuild either shared executable in probe jobs.
       - name: Install fixture runtime
         working-directory: devnet-demo
         run: npm install --omit=dev --no-save --no-audit --no-fund

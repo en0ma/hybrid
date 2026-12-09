@@ -129,3 +129,28 @@ export function swapIntegratedMixed(programId, accounts, { direction: d, grossIn
   });
   return ix(programId, accounts, swapRoles, [b(57 + direction(d), legs.length), amt(grossInput), le(minOutput,8,"minOutput"), ...rows.flat()]);
 }
+
+// Default first-order workflow for a previously unregistered layout-6
+// seat. Register, deposit and place in ONE atomic transaction. Generation 1
+// is the initial generation; do not use this for existing/recycled seats.
+// The caller must authenticate mint/vault keys, choose collateral and sign.
+export function planIntegratedMakerSetup(programId, accounts, {
+  side: orderSide, index, depositAmount, baseQty, priceX64, sqrtPriceX64,
+}) {
+  const n = side(orderSide);
+  const mint = n === 0 ? accounts.baseMint : accounts.quoteMint;
+  const makerAccounts = { ...accounts, mint };
+  const order = { side: orderSide, index, generation: 1n, baseQty, priceX64, sqrtPriceX64 };
+  // For an ask, base collateral cannot be below the order quantity.
+  // Bid collateral (including protocol rounding/fees) is enforced on chain.
+  if (n === 0 && integer(depositAmount, (1n << 64n) - 1n, "depositAmount", 1n)
+      < integer(baseQty, (1n << 64n) - 1n, "baseQty", 1n))
+    throw new RangeError("Insufficient ask collateral");
+  return { requiredSigners: [accounts.maker], instructions: [
+    claimIntegratedSeat(programId, accounts, { index }),
+    transferIntegratedCollateral(programId, makerAccounts, {
+      direction: "deposit", asset: n, index, generation: 1n, amount: depositAmount,
+    }),
+    placeIntegratedOrder(programId, accounts, order),
+  ] };
+}

@@ -286,4 +286,5 @@ export { initIntegratedMarket as initMarket, integratedMarketBytes,
   claimIntegratedSeat, placeIntegratedOrder, cancelIntegratedOrder,
   transferIntegratedCollateral, executeIntegratedTrade, claimIntegratedEpoch,
   claimIntegratedBatch, planIntegratedPayouts, openIntegratedRange, redeemIntegratedRange,
-  swapIntegratedPassive, swapIntegratedMixed } from "./integrated-market.mjs";
+  swapIntegratedPassive, swapIntegratedMixed, planIntegratedMakerSetup } from "./integrated-market.mjs";
+export { planIntegratedMarketSetup } from "./integrated-setup.mjs";
