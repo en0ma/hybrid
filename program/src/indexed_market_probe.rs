@@ -478,9 +478,8 @@ fn settle(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> Program
                 upper_sqrt_price_x64: u128::from_le_bytes(data[27..43].try_into().unwrap()),
                 liquidity: u128::from_le_bytes(data[43..59].try_into().unwrap()),
             };
-            let (len, _) =
-                indexed::open_range(&mut next, used, &key, identity, range, before)
-                    .map_err(state_error)?;
+            let (len, _) = indexed::open_range(&mut next, used, &key, identity, range, before)
+                .map_err(state_error)?;
             (len, u64::from_le_bytes(data[59..67].try_into().unwrap()))
         } else {
             let (len, _) = indexed::redeem_range(&mut next, used, &key, identity, before)
