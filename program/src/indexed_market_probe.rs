@@ -501,6 +501,7 @@ fn settle(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> Program
         };
         return commit_resize(market, sponsor, system, &next[..len], cap);
     }
+    let mut active_rent = None;
     let (new_len, floors, cap, input, output, incoming, outgoing) = if opcode == 52 {
         let (len, payout) = indexed::claim(
             &mut next,
@@ -583,7 +584,8 @@ fn settle(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> Program
         let limit = u64::from_le_bytes(data[9..17].try_into().unwrap());
         let cap = u64::from_le_bytes(data[17..25].try_into().unwrap());
         let mut scratch = vec![0; MAX_INDEXED_BYTES];
-        let result = indexed::execute_active(
+        let rent = Rent::get()?;
+        let (result, plan) = indexed::execute_active_with_rent(
             &mut next,
             used,
             &key,
@@ -594,8 +596,17 @@ fn settle(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> Program
                 vaults: before,
             },
             &mut scratch,
+            indexed::ActiveRentObservation {
+                sponsor: sponsor.key.to_bytes(),
+                market_lamports: market.lamports(),
+                sponsor_lamports: sponsor.lamports(),
+                growth_cap: cap,
+                sponsor_signed: sponsor.is_signer,
+            },
+            |len| rent.minimum_balance(len),
         )
         .map_err(state_error)?;
+        active_rent = Some((rent, plan));
         let out = usize::from(bid);
         let (incoming, outgoing) = if bid {
             (fill, result.quote)
@@ -632,7 +643,11 @@ fn settle(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> Program
 
     // Authenticate and apply the rent plan before token movement. Any
     // later CPI or balance check failure rolls the whole instruction back.
-    commit_resize(market, sponsor, system, &next[..new_len], cap)?;
+    if let Some((rent, plan)) = active_rent {
+        apply_resize_plan(market, sponsor, system, &next[..new_len], &rent, plan)?;
+    } else {
+        commit_resize(market, sponsor, system, &next[..new_len], cap)?;
+    }
     let bump_seed = [bump];
     let seeds = [
         b"vault-authority".as_slice(),

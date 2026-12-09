@@ -341,3 +341,24 @@ signature/packet/fee overhead with explicit accounting, compact
 pending/paid states without weakening replay safety, SDK integration,
 four-leg/eight-maker funded limits, and unchanged 20-trial five-workload
 paired acceptance. Default activation only after verified targets.
+
+## Active execution rent-plan reuse (PR 92)
+
+Funded predecessor 4512c9e (run 48341655223) passed both lanes:
+execute 58910 CU, six claims 33038, two claims 18661, settlement
+110609 CU, lifecycle 442295 CU. Against merged 01c7376 this is
+26.9% lower settlement CU; fees and footprint unchanged. The negative
+sponsor fixture was corrected at d21d43f; Main Verification passed.
+These measurements are isolated diagnostics, not paired acceptance.
+
+Reuse the already fully reconciled old and staged active states for
+rent planning inside the checked active transition. Keep the general
+rent planner fully validating; the private helper is only called
+after both reconciliations. Growth caps, sponsor binding/signature,
+actual minimum/balance arithmetic and prewrite failure atomicity
+remain unchanged. The isolated runtime consumes the resulting plan,
+retaining account authentication and actual CPI/postbalance checks.
+Differential ASK/BID partial and multitick tests compare exact state,
+payout and rent results, including invalid sponsor, underfunded
+market and unauthorized growth. Mixed/passive/ordinary routes retain
+their current rent path. No default activation. New funded data pending.

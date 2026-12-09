@@ -143,6 +143,19 @@ pub fn plan_rent(
     let after = IndexedMarket::load(next, market)?;
     before.validate_ordinary()?;
     after.validate_ordinary()?;
+    plan_reconciled_rent(&before, &after, sponsor, observation)
+}
+
+// Private helper: callers must already have reconciled both states.
+// No external caller can supply an unvalidated view to this helper.
+fn plan_reconciled_rent(
+    before: &IndexedMarket<'_>,
+    after: &IndexedMarket<'_>,
+    sponsor: &[u8; 32],
+    observation: RentObservation,
+) -> Result<RentPlan, StateError> {
+    let old = before.data;
+    let next = after.data;
     if before.sponsor() != sponsor
         || after.sponsor() != sponsor
         || old[..176] != next[..176]
@@ -846,6 +859,58 @@ pub fn execute_active(
     request: ActiveRequest,
     scratch: &mut [u8],
 ) -> Result<ActiveResult, StateError> {
+    execute_active_inner(data, used, market, request, scratch, |_, _| Ok(()))
+        .map(|(result, ())| result)
+}
+
+/// Actual runtime observations; the minimum function must be derived
+/// from the runtime Rent sysvar, not from instruction arguments.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ActiveRentObservation {
+    pub sponsor: [u8; 32],
+    pub market_lamports: u64,
+    pub sponsor_lamports: u64,
+    pub growth_cap: u64,
+    pub sponsor_signed: bool,
+}
+
+/// Match, reconcile and plan rent before committing any account bytes.
+/// Both financial checks are identical to the standalone active path.
+/// A rent error leaves data unchanged (scratch remains disposable).
+pub fn execute_active_with_rent(
+    data: &mut [u8],
+    used: usize,
+    market: &[u8; 32],
+    request: ActiveRequest,
+    scratch: &mut [u8],
+    observation: ActiveRentObservation,
+    rent_minimum: impl Fn(usize) -> u64,
+) -> Result<(ActiveResult, RentPlan), StateError> {
+    execute_active_inner(data, used, market, request, scratch, |before, after| {
+        plan_reconciled_rent(
+            before,
+            after,
+            &observation.sponsor,
+            RentObservation {
+                market_lamports: observation.market_lamports,
+                sponsor_lamports: observation.sponsor_lamports,
+                old_minimum: rent_minimum(before.data.len()),
+                new_minimum: rent_minimum(after.data.len()),
+                growth_cap: observation.growth_cap,
+                sponsor_signed: observation.sponsor_signed,
+            },
+        )
+    })
+}
+
+fn execute_active_inner<T>(
+    data: &mut [u8],
+    used: usize,
+    market: &[u8; 32],
+    request: ActiveRequest,
+    scratch: &mut [u8],
+    before_write: impl FnOnce(&IndexedMarket<'_>, &IndexedMarket<'_>) -> Result<T, StateError>,
+) -> Result<(ActiveResult, T), StateError> {
     let view = IndexedMarket::load(data.get(..used).ok_or(StateError::BufferSize)?, market)?;
     let reusable = view.reconcile_journal()?;
     view.validate_active()?;
@@ -1126,16 +1191,20 @@ pub fn execute_active(
     if next > data.len() {
         return Err(StateError::BufferSize);
     }
+    let prepared = before_write(&view, &after)?;
     data[..next].copy_from_slice(&scratch[..next]);
     if next < used {
         data[next..used].fill(0);
     }
-    Ok(ActiveResult {
-        used: next,
-        quote,
-        floors,
-        epochs,
-    })
+    Ok((
+        ActiveResult {
+            used: next,
+            quote,
+            floors,
+            epochs,
+        },
+        prepared,
+    ))
 }
 
 /// Convert ordinary free custody into a funded passive range.
@@ -2615,6 +2684,96 @@ mod tests {
                                 import_fixed(&mut fixed, &MARKET, &SPONSOR, &mut encoded).unwrap();
                             assert_eq!(result.used, len);
                             assert_eq!(&data[..len], &encoded[..len]);
+                            let minimum = |n: usize| 1000 + n as u64 * 10;
+                            let observed = ActiveRentObservation {
+                                sponsor: SPONSOR,
+                                market_lamports: minimum(used) + 37,
+                                sponsor_lamports: 100_000,
+                                growth_cap: 100_000,
+                                sponsor_signed: true,
+                            };
+                            let expected_rent = plan_rent(
+                                &original[..used],
+                                &data[..len],
+                                &MARKET,
+                                &SPONSOR,
+                                RentObservation {
+                                    market_lamports: observed.market_lamports,
+                                    sponsor_lamports: observed.sponsor_lamports,
+                                    old_minimum: minimum(used),
+                                    new_minimum: minimum(len),
+                                    growth_cap: observed.growth_cap,
+                                    sponsor_signed: true,
+                                },
+                            )
+                            .unwrap();
+                            let request = ActiveRequest {
+                                bid,
+                                fill,
+                                limit: bound,
+                                vaults,
+                            };
+                            let mut staged = original.clone();
+                            for invalid in [
+                                ActiveRentObservation {
+                                    sponsor: [98; 32],
+                                    ..observed
+                                },
+                                ActiveRentObservation {
+                                    market_lamports: minimum(used) - 1,
+                                    ..observed
+                                },
+                            ] {
+                                assert!(execute_active_with_rent(
+                                    &mut staged,
+                                    used,
+                                    &MARKET,
+                                    request,
+                                    &mut scratch,
+                                    invalid,
+                                    minimum,
+                                )
+                                .is_err());
+                                assert_eq!(staged, original);
+                            }
+                            if len > used {
+                                for invalid in [
+                                    ActiveRentObservation {
+                                        growth_cap: 0,
+                                        ..observed
+                                    },
+                                    ActiveRentObservation {
+                                        sponsor_signed: false,
+                                        ..observed
+                                    },
+                                ] {
+                                    assert!(execute_active_with_rent(
+                                        &mut staged,
+                                        used,
+                                        &MARKET,
+                                        request,
+                                        &mut scratch,
+                                        invalid,
+                                        minimum,
+                                    )
+                                    .is_err());
+                                    assert_eq!(staged, original);
+                                }
+                            }
+                            assert_eq!(
+                                execute_active_with_rent(
+                                    &mut staged,
+                                    used,
+                                    &MARKET,
+                                    request,
+                                    &mut scratch,
+                                    observed,
+                                    minimum,
+                                )
+                                .unwrap(),
+                                (result, expected_rent)
+                            );
+                            assert_eq!(staged, data);
                         }
                         (Err(_), Err(_)) => assert_eq!(data, original),
                         (a, b) => panic!("bid={bid} fill={fill} limit={bound}: {a:?} != {b:?}"),
