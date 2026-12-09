@@ -1,0 +1,147 @@
+// Disposable, signed eight-maker indexed settlement diagnostic; never a public RPC.
+import * as web3 from "@solana/web3.js";
+import bs58 from "bs58";
+import {readFile,mkdir,writeFile} from "node:fs/promises";
+import {createHash} from "node:crypto";
+import {execFileSync} from "node:child_process";
+import {classicMintBytes,classicTokenBytes,surfpoolAccountPayload} from "./provision-surfpool.js";
+import {programChunks} from "./deploy-surfpool.js";
+import {waitForFinalized} from "./m84-metrics.mjs";
+import {TOKEN_PROGRAM_ID} from "./abi.js";
+const {Connection,PublicKey,Keypair,SystemProgram,ComputeBudgetProgram,TransactionMessage,VersionedTransaction}=web3;
+const fail=(condition,message)=>{if(!condition)throw Error(message);};
+const endpoint=new URL(process.env.SOLANA_RPC_URL||"http://127.0.0.1:8899");
+fail(endpoint.protocol==="http:"&&endpoint.hostname==="127.0.0.1"&&endpoint.port&&endpoint.pathname==="/"&&!endpoint.username&&!endpoint.password&&!endpoint.search&&!endpoint.hash&&process.env.M84_OFFLINE_FIXTURE==="1","Explicit offline fixture required");
+const head=execFileSync("git",["rev-parse","HEAD"],{encoding:"utf8"}).trim();
+fail(head===process.env.HYBRID_BENCHMARK_COMMIT,"Wrong checkout");
+const rpc=new Connection(endpoint.href,{commitment:"confirmed",disableRetryOnRateLimit:true,fetch:(input,init)=>fetch(input,{...init,signal:AbortSignal.timeout(10000),redirect:"error"})});
+const P=new PublicKey(Buffer.alloc(32,0x91)),T=new PublicKey(TOKEN_PROGRAM_ID),SYS=SystemProgram.programId;
+const hash=b=>createHash("sha256").update(b).digest("hex");
+const meta=(pubkey,isWritable=false,isSigner=false)=>({pubkey,isWritable,isSigner});
+const ix=(keys,data,programId=P)=>({programId,keys,data});
+const u64=n=>{const b=Buffer.alloc(8);b.writeBigUInt64LE(BigInt(n));return b;};
+const u16=n=>{const b=Buffer.alloc(2);b.writeUInt16LE(n);return b;};
+const q=Buffer.concat([u64(0),u64(1)]);
+const actor=()=>Keypair.generate();
+const [payer,sponsor,market,base,quote,taker]=Array.from({length:6},actor);
+const makers=Array.from({length:8},actor);
+const bm=actor().publicKey,qm=actor().publicKey;
+const actors=[...makers,taker].map(owner=>({owner,base:actor().publicKey,quote:actor().publicKey}));
+const [authority]=PublicKey.findProgramAddressSync([Buffer.from("vault-authority"),market.publicKey.toBuffer()],P);
+const elf=await readFile(process.env.M87_INDEXED_SBF_PATH);
+const report={kind:"m87-indexed-eight",head,program:P.toBase58(),elfSha256:hash(elf),elfBytes:elf.length,genesis:await rpc.getGenesisHash(),receipts:[],snapshots:[],complete:false};
+await mkdir(".m87-indexed-evidence",{recursive:true});
+const save=()=>writeFile(".m87-indexed-evidence/eight.json",JSON.stringify(report,null,2)+"\n");
+async function cheat(method,params){
+ const r=await fetch(endpoint.href,{method:"POST",signal:AbortSignal.timeout(10000),redirect:"error",headers:{"content-type":"application/json"},body:JSON.stringify({jsonrpc:"2.0",id:1,method,params})});
+ const v=await r.json();fail(r.ok&&!v.error,"Offline fixture RPC failed: "+method);return v.result;
+}
+async function seed(key,owner,data){
+ fail(!(await rpc.getAccountInfo(key,"confirmed")),"Fixture address exists");
+ const rent=await rpc.getMinimumBalanceForRentExemption(data.length);
+ await cheat("surfnet_setAccount",[key.toBase58(),surfpoolAccountPayload({owner:owner.toBase58(),data},rent)]);
+ const a=await rpc.getAccountInfo(key,"confirmed");fail(a?.owner.equals(owner)&&a.data.equals(data),"Fixture seed mismatch");
+}
+async function send(name,instructions,signers=[],expectedError=null,tables=[]){
+ const {blockhash}=await rpc.getLatestBlockhash("confirmed");
+ const message=new TransactionMessage({payerKey:payer.publicKey,recentBlockhash:blockhash,instructions:[ComputeBudgetProgram.setComputeUnitLimit({units:400000+report.receipts.length}),...instructions]}).compileToV0Message(tables);
+ const tx=new VersionedTransaction(message);tx.sign([payer,...signers]);
+ const wire=Buffer.from(tx.serialize()),signature=bs58.encode(tx.signatures[0]);
+ fail(wire.length<=1232,name+" exceeds Solana packet bound: "+wire.length);
+ const sim=await rpc.simulateTransaction(tx,{sigVerify:true,replaceRecentBlockhash:false,commitment:"confirmed"});
+ fail(JSON.stringify(sim.value.err)===JSON.stringify(expectedError),name+" unexpected simulation: "+JSON.stringify(sim.value.err)+" "+JSON.stringify(sim.value.logs));
+ fail(await rpc.sendRawTransaction(wire,{maxRetries:0,skipPreflight:expectedError!==null})===signature,"Signature mismatch");
+ const receipt=await waitForFinalized(rpc,signature,{expectedError});
+ report.receipts.push({name,signature,slot:receipt.slot,wireSha256:hash(wire),wireBytes:wire.length,computeUnits:receipt.meta.computeUnitsConsumed,fee:receipt.meta.fee,error:receipt.meta.err,logs:receipt.meta.logMessages});
+ console.log(JSON.stringify(report.receipts.at(-1)));
+ await save();
+}
+
+const cap=10000000;
+const ordinary=(maker,data)=>ix([meta(market.publicKey,true),meta(maker.publicKey,false,true),meta(sponsor.publicKey,true,true),meta(SYS)],data);
+const deposit=(a,i)=>ix([meta(market.publicKey,true),meta(a.owner.publicKey,false,true),meta(bm),meta(qm),meta(base.publicKey,true),meta(quote.publicKey,true),meta(a.base,true),meta(authority),meta(T)],Buffer.concat([Buffer.from([13,0]),u16(i),u64(1),u64(100)]));
+const settlement=()=>ix([meta(market.publicKey,true),meta(taker.publicKey,false,true),meta(bm),meta(qm),meta(base.publicKey,true),meta(quote.publicKey,true),meta(actors[8].base,true),meta(actors[8].quote,true),meta(authority),meta(T),meta(sponsor.publicKey,true,true),meta(SYS)],Buffer.concat([Buffer.from([50]),u64(800),u64(808),u64(cap)]));
+const batch=(indices,wrong=false)=>ix([
+ meta(market.publicKey,true),meta(bm),meta(qm),meta(base.publicKey,true),meta(quote.publicKey,true),meta(authority),meta(T),meta(sponsor.publicKey,true),meta(SYS),
+ ...indices.flatMap(i=>[meta(makers[i].publicKey,false,true),meta(actors[i].quote,true)]),
+],Buffer.concat([Buffer.from([59,indices.length]),...indices.map((i,j)=>Buffer.concat([Buffer.from([1]),u16(i),u64(1),u64(wrong&&j===indices.length-1?999:1)]))]));
+async function snapshot(name,bytes,expectedBase,expectedQuote,paidCount){
+ const keys=[market.publicKey,sponsor.publicKey,base.publicKey,quote.publicKey,...actors.flatMap(a=>[a.base,a.quote])];
+ const {context,value:rows}=await rpc.getMultipleAccountsInfoAndContext(keys,{commitment:"finalized"});
+ fail(rows.every(Boolean),"Missing finalized account");
+ const [m,s,b,c,...external]=rows;
+ fail(m.owner.equals(P)&&m.data.length===bytes&&m.data[296]===7&&m.data.subarray(320,352).equals(sponsor.publicKey.toBuffer()),name+" market mismatch");
+ const rent=await rpc.getMinimumBalanceForRentExemption(bytes);
+ fail(m.lamports===rent&&b.owner.equals(T)&&c.owner.equals(T)&&b.data.length===165&&c.data.length===165,name+" rent/vault mismatch");
+ const amounts=[b,c,...external].map(a=>Number(a.data.readBigUInt64LE(64)));
+ fail(amounts[0]===expectedBase&&amounts[1]===expectedQuote,name+" vault balance mismatch");
+ for(let i=0;i<8;i++){
+  fail(amounts[2+2*i]===900&&amounts[3+2*i]===(i<paidCount?1100:1000),name+" maker balance mismatch");
+ }
+ const traded=name!=="resting";
+ fail(amounts[18]===(traded?1800:1000)&&amounts[19]===(traded?192:1000),name+" taker balance mismatch");
+ fail(amounts.filter((_,i)=>i%2===0).reduce((a,b)=>a+b,0)===9000&&amounts.filter((_,i)=>i%2===1).reduce((a,b)=>a+b,0)===9000,name+" mint conservation mismatch");
+ const row={name,slot:context.slot,marketBytes:bytes,footprintBytes:bytes+330,marketRent:rent,footprintLamports:m.lamports+b.lamports+c.lamports,sponsorLamports:s.lamports,marketHash:hash(m.data),amounts};
+ report.snapshots.push(row);console.log(JSON.stringify(row));await save();return row;
+}
+try{
+ for(const chunk of programChunks(elf))await cheat("surfnet_writeProgram",[P.toBase58(),chunk.data,chunk.offset]);
+ fail((await rpc.getAccountInfo(P,"confirmed"))?.executable,"Probe deployment failed");
+ const funding=await Promise.all([payer,sponsor,taker,...makers].map(a=>rpc.requestAirdrop(a.publicKey,2000000000)));
+ await Promise.all(funding.map(sig=>waitForFinalized(rpc,sig,{receiptRequired:false})));
+ for(const mint of [bm,qm]){
+  const data=classicMintBytes(payer.publicKey);data.writeBigUInt64LE(9000n,36);await seed(mint,T,data);
+ }
+ for(const a of actors){
+  await seed(a.base,T,classicTokenBytes(bm,a.owner.publicKey,1000n));
+  await seed(a.quote,T,classicTokenBytes(qm,a.owner.publicKey,1000n));
+ }
+ for(const [vault,mint] of [[base,bm],[quote,qm]]){
+  const lamports=await rpc.getMinimumBalanceForRentExemption(165);
+  await send("vault-init",[SystemProgram.createAccount({fromPubkey:payer.publicKey,newAccountPubkey:vault.publicKey,lamports,space:165,programId:T}),ix([meta(vault.publicKey,true),meta(mint)],Buffer.concat([Buffer.from([18]),authority.toBuffer()]),T)],[vault]);
+ }
+ const rent=await rpc.getMinimumBalanceForRentExemption(404);
+ await send("market-init",[SystemProgram.createAccount({fromPubkey:payer.publicKey,newAccountPubkey:market.publicKey,lamports:rent,space:404,programId:P}),ix([meta(market.publicKey,true,true),meta(bm),meta(qm),meta(base.publicKey),meta(quote.publicKey),meta(authority),meta(T),meta(sponsor.publicKey,true,true)],Buffer.concat([Buffer.from([47,7,8]),q]))],[market,sponsor]);
+ const sponsorStart=await rpc.getBalance(sponsor.publicKey,"finalized");
+ for(let i=0;i<8;i++){
+  const a=actors[i];
+  await send("maker-setup-"+i,[
+   ordinary(a.owner,Buffer.concat([Buffer.from([12]),u16(i),u64(cap)])),
+   deposit(a,i),
+   ordinary(a.owner,Buffer.concat([Buffer.from([6]),u16(i),u64(1),u64(100),q,q,u64(cap)])),
+  ],[a.owner,sponsor]);
+ }
+ const resting=await snapshot("resting",1364,800,0,0);
+ fail(sponsorStart-resting.sponsorLamports===resting.marketRent-rent,"Maker setup rent delta mismatch");
+ // Measure ALT provisioning separately. The current signed ABI cannot
+ // assume a six-owner static-key packet fits. Use a real signed table,
+ // not a fabricated in-memory lookup account.
+ const ALT=web3.AddressLookupTableProgram;
+ const recentSlot=await rpc.getSlot("finalized");
+ const [create,tableKey]=ALT.createLookupTable({authority:payer.publicKey,payer:payer.publicKey,recentSlot});
+ await send("alt-create",[create]);
+ const addresses=[market.publicKey,bm,qm,base.publicKey,quote.publicKey,authority,T,sponsor.publicKey,SYS,...actors.slice(0,8).map(a=>a.quote)];
+ await send("alt-extend",[ALT.extendLookupTable({lookupTable:tableKey,authority:payer.publicKey,payer:payer.publicKey,addresses})]);
+ const lookup=(await rpc.getAddressLookupTable(tableKey,{commitment:"finalized"})).value;
+ fail(lookup&&lookup.state.addresses.length===addresses.length&&addresses.every((a,i)=>a.equals(lookup.state.addresses[i])),"Lookup readback mismatch");
+ const altAccount=await rpc.getAccountInfo(tableKey,"finalized");
+ fail(altAccount,"Missing lookup account");
+ report.lookupTable={address:tableKey.toBase58(),bytes:altAccount.data.length,lamports:altAccount.lamports,setupStages:["alt-create","alt-extend"]};
+ await send("execute", [settlement()],[taker,sponsor]);
+ const pending=await snapshot("pending",1812,0,808,0);
+ fail(resting.sponsorLamports-pending.sponsorLamports===pending.marketRent-resting.marketRent,"Execution rent mismatch");
+ const first=[0,1,2,3,4,5],last=[6,7];
+ await send("bad-last-batch",[batch(first,true)],makers.slice(0,6),{InstructionError:[1,"InvalidAccountData"]},[lookup]);
+ const failed=await snapshot("bad-batch-rollback",1812,0,808,0);
+ fail(failed.marketHash===pending.marketHash&&failed.sponsorLamports===pending.sponsorLamports,"Bad batch changed state");
+ await send("batch-6",[batch(first)],makers.slice(0,6),null,[lookup]);
+ const six=await snapshot("six-paid",1716,0,208,6);
+ fail(six.sponsorLamports-pending.sponsorLamports===pending.marketRent-six.marketRent,"Six claim refund mismatch");
+ await send("batch-2",[batch(last)],makers.slice(6),null,[lookup]);
+ const paid=await snapshot("paid",1684,0,8,8);
+ fail(paid.sponsorLamports-six.sponsorLamports===six.marketRent-paid.marketRent,"Final refund mismatch");
+ const success=report.receipts.filter(r=>r.error===null),settle=success.filter(r=>["execute","batch-6","batch-2"].includes(r.name));
+ const totals=rows=>({transactions:rows.length,computeUnits:rows.reduce((n,r)=>n+r.computeUnits,0),feesLamports:rows.reduce((n,r)=>n+r.fee,0),wireBytes:rows.reduce((n,r)=>n+r.wireBytes,0),maxPacketBytes:Math.max(...rows.map(r=>r.wireBytes))});
+ report.metrics={settlement:totals(settle),fullLifecycleIncludingLookup:totals(success),lookupSetup:totals(success.filter(r=>r.name.startsWith("alt-"))),footprint:{resting:resting.footprintBytes,pending:pending.footprintBytes,paid:paid.footprintBytes,restingLamports:resting.footprintLamports,paidLamports:paid.footprintLamports},scope:"isolated indexed diagnostic; not paired Manifest acceptance; lookup rent reported separately"};
+ report.complete=true;console.log(JSON.stringify(report.metrics));
+}catch(error){report.error=error.message;throw error;}finally{await save();}

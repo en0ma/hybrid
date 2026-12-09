@@ -8,6 +8,7 @@ on:
       - 'program/src/compact_storage_probe.rs'
       - 'program/src/lib.rs'
       - 'devnet-demo/src/m87-indexed-runtime.mjs'
+      - 'devnet-demo/src/m87-indexed-eight.mjs'
       - '.github/workflows/post-m86-indexed-runtime.yml'
   workflow_dispatch:
 permissions:
@@ -16,6 +17,10 @@ jobs:
   funded:
     runs-on: ubuntu-latest
     timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        fixture: [runtime, eight]
     env:
       SOLANA_VERSION: v4.3.0
       SURFPOOL_VERSION: "1.8.0"
@@ -71,12 +76,12 @@ jobs:
           exit 1
       - name: Signed indexed maker lifecycle
         working-directory: devnet-demo
-        run: node src/m87-indexed-runtime.mjs
+        run: node src/m87-indexed-${{ matrix.fixture }}.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           include-hidden-files: true
-          name: indexed-runtime-${{ github.run_id }}
+          name: indexed-${{ matrix.fixture }}-${{ github.run_id }}
           path: |
             devnet-demo/.m87-indexed-evidence/*.json
             devnet-demo/m87-indexed-surfpool.log

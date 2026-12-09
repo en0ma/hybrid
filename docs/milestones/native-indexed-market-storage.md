@@ -251,3 +251,24 @@ four-leg/eight-maker SBF heap/packet/CU limits still need funded
 coverage; three maximum-size compact buffers in mixed execution
 are not yet profiled. New paths pending exact-head verification.
 No default activation or production deployment.
+
+## Eight-maker funded diagnostic
+
+bd1a463 passed isolated funded runtime run 48310139211 and clean
+independent review. Finalized transaction CU: ASK 41922, BID 42590,
+two-claim batch 27053, LP open 49606, mixed buy 66181, passive sell
+45568, LP redemption 24052. These are not paired acceptance results;
+the AccountInfo adapter and repeated validation remain expensive.
+f4cf3a0 corrects the one CI rustfmt hunk.
+
+Add a second isolated workflow lane for eight funded makers, bundled
+registration/deposit/place, signed full fill, six-then-two claims,
+invalid last claim rollback, exact external token conservation and
+rent debits/refunds. Expected market bytes 1364 resting, 1812 pending,
+1716 after six claims, 1684 paid; vaults add 330 bytes. A real signed
+lookup table is created/extended to support the six-owner transaction
+packet; table allocation/rent and both setup receipts are explicitly
+recorded, included in lifecycle cost and separate from market/vault
+footprint. No fabricated lookup table or unsigned payouts. Report
+actual transaction bytes, CU, fees and rent; no performance gate
+relaxation and no Manifest acceptance claim. New lane pending CI.
