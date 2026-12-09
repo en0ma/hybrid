@@ -272,3 +272,32 @@ recorded, included in lifecycle cost and separate from market/vault
 footprint. No fabricated lookup table or unsigned payouts. Report
 actual transaction bytes, CU, fees and rent; no performance gate
 relaxation and no Manifest acceptance claim. New lane pending CI.
+
+## First funded eight-maker result and geometry optimization
+
+Exact head 33feea7 passed both indexed funded lanes (48316353929),
+all seven PR workflows and clean independent review. Actual
+market+vault footprint/rent: resting 1694 bytes / 10556240 lamports,
+pending 2142 / 12832080, six paid 2046 / 12344400, paid 2014 /
+12181840. The observed final pending-row refund was 650240 lamports
+across eight claims. Execute 90196 CU, batch six 45688, batch two
+30976; settlement 166860 CU / 65000 lamports / 2234 wire bytes,
+max packet 973. Full successful lifecycle including real ALT setup
+599628 CU / 230000 lamports / 11431 wire bytes / 16 transactions.
+ALT create+extend 21586 CU / 10000 lamports / 1128 wire bytes.
+ALT allocation/rent remains separate from reported market footprint.
+The storage target is reached at resting/paid but not at pending,
+and compute/fees are far above the default layout-6 and Manifest
+reference. No claim of competitive acceptance.
+
+Replace repeated per-edit full structural reloads during active
+execution with a private transition-scoped geometry cursor. It
+copies masks/starts from the authenticated initial view, updates
+only suffix starts after insert/delete, and skips absent epoch rows
+when clearing reusable slots. The public edit API still checks the
+serialized header, and the final active transition reloads and
+reconciles the entire resulting financial state. No rent, token,
+custody, price or replay checks are removed. Add differential cursor
+geometry and error-atomicity tests across every section and high
+logical slots; existing active differential tests remain. Exact-head
+funded CU measurement pending. Default dispatch unchanged.

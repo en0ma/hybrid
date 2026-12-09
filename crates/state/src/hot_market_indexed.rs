@@ -858,6 +858,7 @@ pub fn execute_active(
         .ok_or(StateError::BufferSize)?
         .copy_from_slice(view.data);
     let mut next = used;
+    let mut cursor = EditCursor::new(&view);
     let mut free_slots = (0..HOT_LAZY_EPOCHS).filter(|slot| reusable & (1 << slot) != 0);
     let mut next_id = get_u64(view.data, 304);
     let mut remaining = request.fill;
@@ -899,15 +900,18 @@ pub fn execute_active(
         next_id = next_id.checked_add(1).ok_or(StateError::Corrupt)?;
         epochs.push(id);
         // Reuse only a fully reconciled, empty or completely paid slot.
-        for i in 0..view.count {
-            next = edit_row(scratch, next, market, Record::EpochRow(slot), i, None)?;
+        let mut occupied = cursor.masks[4 + slot];
+        while occupied != 0 {
+            let i = occupied.trailing_zeros() as usize;
+            next = cursor.edit(scratch, Record::EpochRow(slot), i, None)?;
+            occupied &= occupied - 1;
         }
         let mut epoch = [0; HOT_LAZY_EPOCH_HEADER];
         put_u64(&mut epoch, 0, id);
         epoch[8] = side as u8;
         put_u128(&mut epoch, 16, price);
         put_u128(&mut epoch, 32, tick[0].0.sqrt_price_x64);
-        next = edit_row(scratch, next, market, Record::Epoch, slot, Some(&epoch))?;
+        next = cursor.edit(scratch, Record::Epoch, slot, Some(&epoch))?;
         // Normalized [base filled, spent asset, credited asset, fee].
         let mut allocations = [[0u64; 4]; 8];
         if request.bid {
@@ -971,7 +975,7 @@ pub fn execute_active(
             };
             let released = lock.checked_sub(next_lock).ok_or(StateError::Corrupt)?;
             let surplus = released.checked_sub(spent).ok_or(StateError::Corrupt)?;
-            let staged = IndexedMarket::load(&scratch[..next], market)?;
+            let staged = cursor.view(scratch)?;
             let seat = staged.row(Record::Seat, i)?.ok_or(StateError::Corrupt)?;
             let mut new_seat: [u8; SEAT] = seat.try_into().map_err(|_| StateError::Corrupt)?;
             let free_offset = 40 + side * 16;
@@ -1013,20 +1017,16 @@ pub fn execute_active(
                 new_order.copy_from_slice(row);
                 put_u64(&mut new_order, 32, left);
             }
-            next = edit_row(scratch, next, market, Record::Seat, i, Some(&new_seat))?;
-            next = edit_row(
+            next = cursor.edit(scratch, Record::Seat, i, Some(&new_seat))?;
+            next = cursor.edit(
                 scratch,
-                next,
-                market,
                 Record::Order,
                 *logical,
                 (left != 0).then_some(&new_order[..]),
             )?;
-            next = edit_row(scratch, next, market, Record::Pending, i, Some(&pending))?;
-            next = edit_row(
+            next = cursor.edit(scratch, Record::Pending, i, Some(&pending))?;
+            next = cursor.edit(
                 scratch,
-                next,
-                market,
                 Record::EpochRow(slot),
                 i,
                 Some(&roster),
@@ -1805,53 +1805,109 @@ pub fn edit_row(
     row: Option<&[u8]>,
 ) -> Result<usize, StateError> {
     let view = IndexedMarket::load(data.get(..used).ok_or(StateError::BufferSize)?, market)?;
-    let (section, offset, present) = view.locate(record, index)?;
-    let width = WIDTHS[section];
-    if let Some(value) = row {
-        if value.len() != width || hot_all_zero(value) {
-            return Err(StateError::Corrupt);
+    let mut cursor = EditCursor::new(&view);
+    cursor.edit(data, record, index, row)
+}
+
+// Private, transition-scoped geometry. Never construct from instruction
+// data or persist it. Starts/masks are copied from a fully checked view
+// and updated after each successful packed edit. The scratch buffer is
+// exclusively owned by the transition; all shape mutations go through
+// edit(). The final financial proof still reloads the serialized bytes.
+struct EditCursor {
+    count: usize,
+    masks: [u32; SECTIONS],
+    starts: [usize; SECTIONS],
+    used: usize,
+}
+
+impl EditCursor {
+    fn new(view: &IndexedMarket<'_>) -> Self {
+        Self {
+            count: view.count,
+            masks: view.masks,
+            starts: view.starts,
+            used: view.data.len(),
         }
-        if let Record::EpochRow(slot) = record {
-            if view.masks[3] & (1 << slot) == 0 {
+    }
+
+    fn view<'a>(&self, data: &'a [u8]) -> Result<IndexedMarket<'a>, StateError> {
+        Ok(IndexedMarket {
+            data: data.get(..self.used).ok_or(StateError::BufferSize)?,
+            count: self.count,
+            masks: self.masks,
+            starts: self.starts,
+        })
+    }
+
+    fn edit(
+        &mut self,
+        data: &mut [u8],
+        record: Record,
+        index: usize,
+        row: Option<&[u8]>,
+    ) -> Result<usize, StateError> {
+        let used = self.used;
+        let view = self.view(data)?;
+        let (section, offset, present) = view.locate(record, index)?;
+        let width = WIDTHS[section];
+        if let Some(value) = row {
+            if value.len() != width || hot_all_zero(value) {
                 return Err(StateError::Corrupt);
             }
+            if let Record::EpochRow(slot) = record {
+                if view.masks[3] & (1 << slot) == 0 {
+                    return Err(StateError::Corrupt);
+                }
+            }
+        } else if record == Record::Epoch && view.masks[4 + index] != 0 {
+            return Err(StateError::Corrupt);
         }
-    } else if record == Record::Epoch && view.masks[4 + index] != 0 {
-        return Err(StateError::Corrupt);
-    }
-    // Reject an already corrupt target instead of silently repairing it.
-    view.row(record, index)?;
-    let mask = view.masks[section];
-    let bit = 1u32 << index;
-    let next = match (present, row.is_some()) {
-        (false, true) => used.checked_add(width).ok_or(StateError::Full)?,
-        (true, false) => used - width,
-        _ => used,
-    };
-    if next > data.len() || next > MAX_INDEXED_BYTES {
-        return Err(StateError::BufferSize);
-    }
-    // Nothing fallible follows the first write.
-    match (present, row) {
-        (true, Some(value)) => data[offset..offset + width].copy_from_slice(value),
-        (false, Some(value)) => {
-            data.copy_within(offset..used, offset + width);
-            data[offset..offset + width].copy_from_slice(value);
+        // Reject an already corrupt target instead of silently repairing it.
+        view.row(record, index)?;
+        let mask = view.masks[section];
+        let bit = 1u32 << index;
+        let next = match (present, row.is_some()) {
+            (false, true) => used.checked_add(width).ok_or(StateError::Full)?,
+            (true, false) => used - width,
+            _ => used,
+        };
+        if next > data.len() || next > MAX_INDEXED_BYTES {
+            return Err(StateError::BufferSize);
         }
-        (true, None) => {
-            data.copy_within(offset + width..used, offset);
-            data[next..used].fill(0);
+        // Nothing fallible follows the first write.
+        match (present, row) {
+            (true, Some(value)) => data[offset..offset + width].copy_from_slice(value),
+            (false, Some(value)) => {
+                data.copy_within(offset..used, offset + width);
+                data[offset..offset + width].copy_from_slice(value);
+            }
+            (true, None) => {
+                data.copy_within(offset + width..used, offset);
+                data[next..used].fill(0);
+            }
+            (false, None) => return Ok(used),
         }
-        (false, None) => return Ok(used),
+        let mask = if row.is_some() {
+            mask | bit
+        } else {
+            mask & !bit
+        };
+        let m = mask_at(section);
+        data[m..m + 4].copy_from_slice(&mask.to_le_bytes());
+        self.masks[section] = mask;
+        if next != used {
+            for start in &mut self.starts[section + 1..] {
+                if next > used {
+                    *start += width;
+                } else {
+                    *start -= width;
+                }
+            }
+            self.used = next;
+        }
+        Ok(next)
     }
-    let mask = if row.is_some() {
-        mask | bit
-    } else {
-        mask & !bit
-    };
-    let m = mask_at(section);
-    data[m..m + 4].copy_from_slice(&mask.to_le_bytes());
-    Ok(next)
 }
 
 /// Reference import for parity tests and future explicit migration
@@ -2664,6 +2720,56 @@ mod tests {
         let mut forged = old.clone();
         forged[SPONSOR_OFFSET..SQRT_OFFSET].fill(98);
         assert!(plan_rent(next, &forged, &MARKET, &SPONSOR, shrink).is_err());
+    }
+
+    #[test]
+    fn indexed_cursor_geometry_matches_reloaded_edits() {
+        let mut fixed = fixture(8);
+        let mut cached = vec![0; MAX_INDEXED_BYTES];
+        let mut used = import_fixed(&mut fixed, &MARKET, &SPONSOR, &mut cached).unwrap();
+        let mut reference = cached.clone();
+        let mut cursor = EditCursor::new(&IndexedMarket::load(&cached[..used], &MARKET).unwrap());
+        let edits = [
+            (Record::Range, 7, Some(vec![1; HOT_PASSIVE_ROW])),
+            (Record::Seat, 7, Some(vec![2; SEAT])),
+            (Record::Order, 31, Some(vec![3; ORDER])),
+            (Record::Pending, 7, Some(vec![4; 16])),
+            (Record::Epoch, 3, Some(vec![5; HOT_LAZY_EPOCH_HEADER])),
+            (Record::EpochRow(3), 7, Some(vec![6; HOT_LAZY_ROW])),
+            (Record::Seat, 0, Some(vec![7; SEAT])),
+            (Record::Epoch, 0, Some(vec![8; HOT_LAZY_EPOCH_HEADER])),
+            (Record::EpochRow(0), 0, Some(vec![9; HOT_LAZY_ROW])),
+            (Record::Order, 0, Some(vec![10; ORDER])),
+            (Record::Epoch, 3, None),
+            (Record::Order, 31, Some(vec![11; ORDER])),
+            (Record::EpochRow(3), 7, None),
+            (Record::Epoch, 3, None),
+            (Record::Pending, 7, None),
+            (Record::Order, 0, None),
+            (Record::Seat, 0, None),
+            (Record::Range, 7, None),
+            (Record::Order, 32, None),
+        ];
+        for (record, index, row) in edits {
+            let expected = edit_row(
+                &mut reference,
+                used,
+                &MARKET,
+                record,
+                index,
+                row.as_deref(),
+            );
+            let actual = cursor.edit(&mut cached, record, index, row.as_deref());
+            assert_eq!(actual, expected);
+            assert_eq!(cached, reference);
+            if let Ok(next) = actual {
+                used = next;
+            }
+            let reloaded = IndexedMarket::load(&cached[..used], &MARKET).unwrap();
+            assert_eq!(cursor.used, used);
+            assert_eq!(cursor.masks, reloaded.masks);
+            assert_eq!(cursor.starts, reloaded.starts);
+        }
     }
 
     #[test]
