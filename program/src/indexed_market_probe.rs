@@ -599,7 +599,9 @@ fn batch_settle(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> P
         || !system.executable
         || !base.is_writable
         || !quote.is_writable
-        || rows.iter().any(|a| accounts[..9].iter().any(|b| a.key == b.key))
+        || rows
+            .iter()
+            .any(|a| accounts[..9].iter().any(|b| a.key == b.key))
     {
         return Err(ProgramError::InvalidAccountData);
     }
@@ -644,7 +646,11 @@ fn batch_settle(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> P
         }
         if !dest.is_writable
             || rows.iter().step_by(2).any(|a| a.key == dest.key)
-            || rows[..i * 2].iter().skip(1).step_by(2).any(|a| a.key == dest.key)
+            || rows[..i * 2]
+                .iter()
+                .skip(1)
+                .step_by(2)
+                .any(|a| a.key == dest.key)
         {
             return Err(ProgramError::InvalidAccountData);
         }
@@ -654,12 +660,8 @@ fn batch_settle(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> P
             return Err(ProgramError::InvalidInstructionData);
         }
         assets[i] = asset;
-        expected_dest[i] = token_amount(
-            dest,
-            mints[asset].key.as_ref(),
-            owner.key.as_ref(),
-            false,
-        )?;
+        expected_dest[i] =
+            token_amount(dest, mints[asset].key.as_ref(), owner.key.as_ref(), false)?;
         requests.push(HotBatchClaim {
             index: u16::from_le_bytes(row[1..3].try_into().unwrap()),
             generation: u64::from_le_bytes(row[3..11].try_into().unwrap()),
