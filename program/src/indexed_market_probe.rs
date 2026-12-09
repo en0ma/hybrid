@@ -7,7 +7,7 @@ use hybrid_state::{
         self as indexed, CollateralChange, OrderRequest, RentObservation, SeatIdentity,
         INDEXED_HEADER_BYTES, MAX_INDEXED_BYTES,
     },
-    hot_market_probe::{HotBatchClaim, HotBatchPayout},
+    hot_market_probe::{HotBatchClaim, HotBatchPayout, HotMixedLeg},
     StateError,
 };
 use solana_program::{
@@ -400,8 +400,18 @@ fn settle(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> Program
     else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let claim = data.first() == Some(&52);
-    if (claim && data.len() != 19) || (!claim && data.len() != 25) {
+    let opcode = *data.first().ok_or(ProgramError::InvalidInstructionData)?;
+    let valid = match opcode {
+        50 | 51 | 55 | 56 => data.len() == 25,
+        52 => data.len() == 19,
+        53 => data.len() == 67,
+        54 => data.len() == 11,
+        57 | 58 => data.get(1).is_some_and(|count| {
+            (2..=4).contains(count) && data.len() == 26 + usize::from(*count) * 9
+        }),
+        _ => false,
+    };
+    if !valid {
         return Err(ProgramError::InvalidInstructionData);
     }
     market_account(program_id, market)?;
@@ -454,7 +464,32 @@ fn settle(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> Program
         token_amount(eb, bm.key.as_ref(), actor.key.as_ref(), false)?,
         token_amount(eq, qm.key.as_ref(), actor.key.as_ref(), false)?,
     ];
-    let (new_len, floors, cap, input, output, incoming, outgoing) = if claim {
+    // Range funding and redemption move only internal custody. They
+    // require both actual vault balances, and never pay tokens externally.
+    if matches!(opcode, 53 | 54) {
+        let identity = SeatIdentity {
+            index: u16::from_le_bytes(data[1..3].try_into().unwrap()),
+            generation: u64::from_le_bytes(data[3..11].try_into().unwrap()),
+            owner: actor.key.to_bytes(),
+        };
+        let (len, cap) = if opcode == 53 {
+            let range = hybrid_engine::range_position::RangePosition {
+                lower_sqrt_price_x64: u128::from_le_bytes(data[11..27].try_into().unwrap()),
+                upper_sqrt_price_x64: u128::from_le_bytes(data[27..43].try_into().unwrap()),
+                liquidity: u128::from_le_bytes(data[43..59].try_into().unwrap()),
+            };
+            let (len, _) =
+                indexed::open_range(&mut next, used, &key, identity, range, before)
+                    .map_err(state_error)?;
+            (len, u64::from_le_bytes(data[59..67].try_into().unwrap()))
+        } else {
+            let (len, _) = indexed::redeem_range(&mut next, used, &key, identity, before)
+                .map_err(state_error)?;
+            (len, 0)
+        };
+        return commit_resize(market, sponsor, system, &next[..len], cap);
+    }
+    let (new_len, floors, cap, input, output, incoming, outgoing) = if opcode == 52 {
         let (len, payout) = indexed::claim(
             &mut next,
             used,
@@ -470,8 +505,68 @@ fn settle(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> Program
         .map_err(state_error)?;
         let out = usize::from(payout.asset);
         (len, payout.floors, 0, 1 - out, out, 0, payout.amount)
+    } else if matches!(opcode, 55 | 56) {
+        let buy = opcode == 55;
+        let gross = u64::from_le_bytes(data[1..9].try_into().unwrap());
+        let min_out = u64::from_le_bytes(data[9..17].try_into().unwrap());
+        let cap = u64::from_le_bytes(data[17..25].try_into().unwrap());
+        let (priced, floors) = indexed::swap_passive(
+            &mut next,
+            used,
+            &key,
+            indexed::PassiveRequest {
+                buy,
+                gross,
+                min_out,
+                vaults: before,
+            },
+        )
+        .map_err(state_error)?;
+        let input = usize::from(buy);
+        (used, floors, cap, input, 1 - input, gross, priced.output)
+    } else if matches!(opcode, 57 | 58) {
+        let buy = opcode == 57;
+        let max_input = u64::from_le_bytes(data[2..10].try_into().unwrap());
+        let min_output = u64::from_le_bytes(data[10..18].try_into().unwrap());
+        let cap = u64::from_le_bytes(data[18..26].try_into().unwrap());
+        let mut legs = Vec::with_capacity(usize::from(data[1]));
+        for row in data[26..].chunks_exact(9) {
+            let amount = u64::from_le_bytes(row[1..].try_into().unwrap());
+            legs.push(match row[0] {
+                0 => HotMixedLeg::Active { base: amount },
+                1 => HotMixedLeg::Passive { gross: amount },
+                _ => return Err(ProgramError::InvalidInstructionData),
+            });
+        }
+        let mut scratch = vec![0; MAX_INDEXED_BYTES];
+        let mut transition = vec![0; MAX_INDEXED_BYTES];
+        let (len, result) = indexed::execute_mixed(
+            &mut next,
+            used,
+            &key,
+            indexed::MixedRequest {
+                buy,
+                legs: &legs,
+                max_input,
+                min_output,
+                vaults: before,
+            },
+            &mut scratch,
+            &mut transition,
+        )
+        .map_err(state_error)?;
+        let input = usize::from(buy);
+        (
+            len,
+            result.floors,
+            cap,
+            input,
+            1 - input,
+            result.input,
+            result.output,
+        )
     } else {
-        let bid = data[0] == 51;
+        let bid = opcode == 51;
         let fill = u64::from_le_bytes(data[1..9].try_into().unwrap());
         let limit = u64::from_le_bytes(data[9..17].try_into().unwrap());
         let cap = u64::from_le_bytes(data[17..25].try_into().unwrap());
@@ -746,7 +841,7 @@ pub(super) fn process(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]
         Some(47) => initialize(program_id, accounts, data),
         Some(6..=9 | 12) => ordinary(program_id, accounts, data),
         Some(13 | 14) => collateral(program_id, accounts, data),
-        Some(50..=52) => settle(program_id, accounts, data),
+        Some(50..=58) => settle(program_id, accounts, data),
         Some(59) => batch_settle(program_id, accounts, data),
         _ => Err(ProgramError::InvalidInstructionData),
     }

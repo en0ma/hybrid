@@ -6,7 +6,7 @@ use solana_program::{
 };
 
 pub fn process(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> ProgramResult {
-    if matches!(data.first(), Some(6..=9 | 12..=14 | 47 | 50..=52 | 59)) {
+    if matches!(data.first(), Some(6..=9 | 12..=14 | 47 | 50..=59)) {
         return super::indexed_market_probe::process(program_id, accounts, data);
     }
     if matches!(data.first(), Some(1..=3)) {

@@ -227,3 +227,27 @@ instruction failure, successful refund and replay. Expected pending
 780 bytes and paid 764 bytes (one shared pending row removed).
 No funded proof of this new path yet. Six-claim multi-maker packet,
 CU and runtime bounds still require measurement. Default unchanged.
+
+## Signed passive and mixed runtime
+
+03ede46 passed isolated funded run 48308630516: signed active
+trades, individual claims, mixed-asset batch payout, epoch reuse,
+replay and finalized late rollback. Independent review was clean;
+Main Verification stopped at three rustfmt hunks, corrected in
+b39874b.
+
+Extend the isolated twelve-account settlement ABI with range open
+(53, index/generation/lower/upper/liquidity/cap), redeem (54,
+index/generation), passive BUY/SELL (55/56, gross/min/cap), and
+mixed BUY/SELL (57/58, leg count, max input, min output, cap, then
+kind/u64 quantity per leg). The common authenticated account graph
+and actual vault observations apply to all routes. Range transitions
+move only internal custody; trade routes share aggregate checked SPL
+CPIs and post-balance checks, and the existing rent commit. The
+fixture exercises range growth, mixed buy with one active and one
+passive leg, late rollback, epoch payout, passive sell, redemption
+and final free-custody withdrawal with mint conservation. Full
+four-leg/eight-maker SBF heap/packet/CU limits still need funded
+coverage; three maximum-size compact buffers in mixed execution
+are not yet profiled. New paths pending exact-head verification.
+No default activation or production deployment.
