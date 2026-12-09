@@ -1073,7 +1073,9 @@ pub fn redeem_range(
     view.validate_ordinary()?;
     let seat = view.authenticated_seat(identity)?;
     let index = usize::from(identity.index);
-    let row = view.row(Record::Range, index)?.ok_or(StateError::NotFound)?;
+    let row = view
+        .row(Record::Range, index)?
+        .ok_or(StateError::NotFound)?;
     let floors = view.floors()?;
     if vaults[0] < floors[0] || vaults[1] < floors[1] {
         return Err(StateError::Unauthorized);
@@ -1307,8 +1309,14 @@ pub fn execute_mixed(
         || request.legs.len() > 4
         || request.max_input == 0
         || request.min_output == 0
-        || !request.legs.iter().any(|l| matches!(l, HotMixedLeg::Active { .. }))
-        || !request.legs.iter().any(|l| matches!(l, HotMixedLeg::Passive { .. }))
+        || !request
+            .legs
+            .iter()
+            .any(|l| matches!(l, HotMixedLeg::Active { .. }))
+        || !request
+            .legs
+            .iter()
+            .any(|l| matches!(l, HotMixedLeg::Passive { .. }))
     {
         return Err(StateError::InvalidAsk);
     }
@@ -1402,8 +1410,14 @@ pub fn execute_mixed(
     let view = IndexedMarket::load(&scratch[..next], market)?;
     view.validate_ordinary()?;
     let floors = view.floors()?;
-    if floors[input] != old[input].checked_add(total_in).ok_or(StateError::Corrupt)?
-        || floors[output] != old[output].checked_sub(total_out).ok_or(StateError::Corrupt)?
+    if floors[input]
+        != old[input]
+            .checked_add(total_in)
+            .ok_or(StateError::Corrupt)?
+        || floors[output]
+            != old[output]
+                .checked_sub(total_out)
+                .ok_or(StateError::Corrupt)?
         || projected[0] < floors[0]
         || projected[1] < floors[1]
     {
