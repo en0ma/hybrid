@@ -210,3 +210,20 @@ not a successful finalized late-failure receipt yet. Main Verification
 also stopped at one rustfmt hunk, corrected here. Independent review
 of cc2c987 reported no major issues. Existing funded layout-6 and
 empirical paired regression workflows passed.
+
+## Signed indexed batch payout
+
+Add isolated opcode 59 (one to six claims). Authenticate the common
+market, mint/vault graph, PDA, sponsor, System and Token programs;
+require each maker signature and validate each destination against
+the signed maker and declared asset. Repeated owners are permitted
+for multiple epochs; shared-account aliases and duplicate destinations
+are rejected. Derive all payouts and per-claim floors from indexed
+state, commit a single shrink/refund, perform checked SPL CPIs and
+verify every observed destination and both vault balances. Any failure
+propagates to transaction rollback. Extend funded fixture with a
+same-maker two-asset two-epoch batch, invalid last claim, late
+instruction failure, successful refund and replay. Expected pending
+780 bytes and paid 764 bytes (one shared pending row removed).
+No funded proof of this new path yet. Six-claim multi-maker packet,
+CU and runtime bounds still require measurement. Default unchanged.

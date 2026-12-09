@@ -7,7 +7,7 @@ use hybrid_state::{
         self as indexed, CollateralChange, OrderRequest, RentObservation, SeatIdentity,
         INDEXED_HEADER_BYTES, MAX_INDEXED_BYTES,
     },
-    hot_market_probe::HotBatchClaim,
+    hot_market_probe::{HotBatchClaim, HotBatchPayout},
     StateError,
 };
 use solana_program::{
@@ -572,12 +572,180 @@ fn settle(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> Program
     Ok(())
 }
 
+// 59: count (u8), then count records of asset (u8), index (u16),
+// generation (u64), epoch (u64). Shared accounts: market, both mints,
+// both vaults, authority, token, bound sponsor, system; then one signed
+// owner and one writable token destination per record. Repeated owners
+// are allowed, but destinations must be distinct and disjoint from all
+// owners and shared accounts. Limit six records for the runtime ABI.
+fn batch_settle(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> ProgramResult {
+    let count = usize::from(*data.get(1).ok_or(ProgramError::InvalidInstructionData)?);
+    if !(1..=6).contains(&count) || data.len() != 2 + count * 19 {
+        return Err(ProgramError::InvalidInstructionData);
+    }
+    if accounts.len() != 9 + count * 2 {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    }
+    let [market, bm, qm, base, quote, authority, token, sponsor, system] = &accounts[..9] else {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    };
+    let rows = &accounts[9..];
+    market_account(program_id, market)?;
+    sponsor_account(sponsor)?;
+    if !distinct(&accounts[..9])
+        || token.key != &TOKEN_PROGRAM_ID
+        || !token.executable
+        || system.key != &Pubkey::default()
+        || !system.executable
+        || !base.is_writable
+        || !quote.is_writable
+        || rows.iter().any(|a| accounts[..9].iter().any(|b| a.key == b.key))
+    {
+        return Err(ProgramError::InvalidAccountData);
+    }
+    let key = market.key.to_bytes();
+    let used = market.data_len();
+    if used > MAX_INDEXED_BYTES {
+        return Err(ProgramError::InvalidAccountData);
+    }
+    let mut next = market.try_borrow_data()?.to_vec();
+    let view = indexed::IndexedMarket::load(&next, &key).map_err(state_error)?;
+    if view.sponsor() != sponsor.key.as_ref() {
+        return Err(ProgramError::InvalidSeeds);
+    }
+    let (expected, bump) =
+        Pubkey::find_program_address(&[b"vault-authority", market.key.as_ref()], program_id);
+    let decimals = [mint_decimals(bm)?, mint_decimals(qm)?];
+    if authority.key != &expected
+        || next[9] != bump
+        || next[10..12] != decimals
+        || next[48..80] != bm.key.to_bytes()
+        || next[80..112] != qm.key.to_bytes()
+        || next[112..144] != base.key.to_bytes()
+        || next[144..176] != quote.key.to_bytes()
+        || next[224..256] != authority.key.to_bytes()
+    {
+        return Err(ProgramError::InvalidAccountData);
+    }
+    let mints = [bm, qm];
+    let vaults = [base, quote];
+    let balances = [
+        token_amount(base, bm.key.as_ref(), authority.key.as_ref(), true)?,
+        token_amount(quote, qm.key.as_ref(), authority.key.as_ref(), true)?,
+    ];
+    let mut requests = Vec::with_capacity(count);
+    let mut assets = [0usize; 6];
+    let mut expected_dest = [0u64; 6];
+    for (i, pair) in rows.chunks_exact(2).enumerate() {
+        let owner = &pair[0];
+        let dest = &pair[1];
+        if !owner.is_signer {
+            return Err(ProgramError::MissingRequiredSignature);
+        }
+        if !dest.is_writable
+            || rows.iter().step_by(2).any(|a| a.key == dest.key)
+            || rows[..i * 2].iter().skip(1).step_by(2).any(|a| a.key == dest.key)
+        {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        let row = &data[2 + i * 19..2 + (i + 1) * 19];
+        let asset = usize::from(row[0]);
+        if asset > 1 {
+            return Err(ProgramError::InvalidInstructionData);
+        }
+        assets[i] = asset;
+        expected_dest[i] = token_amount(
+            dest,
+            mints[asset].key.as_ref(),
+            owner.key.as_ref(),
+            false,
+        )?;
+        requests.push(HotBatchClaim {
+            index: u16::from_le_bytes(row[1..3].try_into().unwrap()),
+            generation: u64::from_le_bytes(row[3..11].try_into().unwrap()),
+            epoch: u64::from_le_bytes(row[11..19].try_into().unwrap()),
+            owner: owner.key.to_bytes(),
+        });
+    }
+    let mut payouts = [HotBatchPayout {
+        asset: 0,
+        amount: 0,
+        floors: [0, 0],
+    }; 6];
+    let new_len = indexed::claim_batch(
+        &mut next,
+        used,
+        &key,
+        &requests,
+        balances,
+        &mut payouts[..count],
+    )
+    .map_err(state_error)?;
+    let mut expected_vault = balances;
+    for (i, payout) in payouts[..count].iter().enumerate() {
+        let asset = assets[i];
+        if usize::from(payout.asset) != asset {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        expected_vault[asset] = expected_vault[asset]
+            .checked_sub(payout.amount)
+            .ok_or(ProgramError::InsufficientFunds)?;
+        expected_dest[i] = expected_dest[i]
+            .checked_add(payout.amount)
+            .ok_or(ProgramError::InvalidAccountData)?;
+        if expected_vault[0] < payout.floors[0] || expected_vault[1] < payout.floors[1] {
+            return Err(ProgramError::InsufficientFunds);
+        }
+    }
+    commit_resize(market, sponsor, system, &next[..new_len], 0)?;
+    let bump_seed = [bump];
+    let seeds = [
+        b"vault-authority".as_slice(),
+        market.key.as_ref(),
+        bump_seed.as_slice(),
+    ];
+    for (i, pair) in rows.chunks_exact(2).enumerate() {
+        let asset = assets[i];
+        transfer_checked(
+            vaults[asset],
+            mints[asset],
+            &pair[1],
+            authority,
+            token,
+            (payouts[i].amount, decimals[asset]),
+            Some(&seeds),
+        )?;
+        if token_amount(
+            &pair[1],
+            mints[asset].key.as_ref(),
+            pair[0].key.as_ref(),
+            false,
+        )? != expected_dest[i]
+        {
+            return Err(ProgramError::InvalidAccountData);
+        }
+    }
+    for asset in 0..2 {
+        if token_amount(
+            vaults[asset],
+            mints[asset].key.as_ref(),
+            authority.key.as_ref(),
+            true,
+        )? != expected_vault[asset]
+        {
+            return Err(ProgramError::InvalidAccountData);
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn process(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> ProgramResult {
     match data.first() {
         Some(47) => initialize(program_id, accounts, data),
         Some(6..=9 | 12) => ordinary(program_id, accounts, data),
         Some(13 | 14) => collateral(program_id, accounts, data),
         Some(50..=52) => settle(program_id, accounts, data),
+        Some(59) => batch_settle(program_id, accounts, data),
         _ => Err(ProgramError::InvalidInstructionData),
     }
 }

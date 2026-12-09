@@ -165,6 +165,35 @@ try{
  await send("bid-claim",[claim(2)],[maker]);
  const bidPaid=await snapshot("bid-paid",620,1,999);
  fail(bidPaid.sponsorLamports-bidPending.sponsorLamports===bidPending.rent-bidPaid.rent,"Bid claim refund mismatch");
- report.finalTokenAtoms=await exact([1,1,999,1000,1000,999]);
+ await exact([1,1,999,1000,1000,999]);
+ // Keep both assets pending for the same maker in two different epochs.
+ await send("batch-ask-deposit",[collateral(13,100)],[maker]);
+ await send("batch-ask-place",[ordinary(place(10000000),true)],[maker,sponsor]);
+ await send("batch-ask-trade",[trade(false,10000000)],[taker,sponsor]);
+ await send("batch-bid-deposit",[collateral(13,100,1)],[maker]);
+ await send("batch-bid-place",[ordinary(place(10000000,true),true)],[maker,sponsor]);
+ await send("batch-bid-trade",[trade(true,10000000)],[taker,sponsor]);
+ const both=await snapshot("batch-pending",780,101,899);
+ await exact([101,102,899,900,1000,998]);
+ const batch=(secondEpoch=4)=>ix([
+  meta(market.publicKey,true),meta(bm),meta(qm),meta(base.publicKey,true),meta(quote.publicKey,true),meta(authority),meta(T),meta(sponsor.publicKey,true),meta(SYS),
+  meta(maker.publicKey,false,true),meta(makerQuote,true),meta(maker.publicKey,false,true),meta(external,true),
+ ],Buffer.concat([Buffer.from([59,2,1]),u16(0),u64(1),u64(3),Buffer.from([0]),u16(0),u64(1),u64(secondEpoch)]));
+ await send("invalid-last-batch-claim",[batch(999)],[maker],{InstructionError:[1,"InvalidAccountData"]});
+ const invalid=await snapshot("invalid-batch-rollback",780,101,899);
+ fail(invalid.marketHash===both.marketHash&&invalid.sponsorLamports===both.sponsorLamports,"Invalid batch mutated state");
+ await exact([101,102,899,900,1000,998]);
+ await send("late-batch-rollback",[batch(),ix([],Buffer.from([255]))],[maker],{InstructionError:[2,"NotEnoughAccountKeys"]});
+ const lateBatch=await snapshot("late-batch-rollback",780,101,899);
+ fail(lateBatch.marketHash===both.marketHash&&lateBatch.sponsorLamports===both.sponsorLamports,"Late batch mutated state");
+ await exact([101,102,899,900,1000,998]);
+ await send("batch-claim",[batch()],[maker]);
+ const batchPaid=await snapshot("batch-paid",764,2,998);
+ fail(batchPaid.sponsorLamports-both.sponsorLamports===both.rent-batchPaid.rent,"Batch rent refund mismatch");
+ report.finalTokenAtoms=await exact([2,2,998,1000,1000,998]);
+ await send("batch-replay",[batch()],[maker],{InstructionError:[1,"InvalidSeeds"]});
+ const batchReplay=await snapshot("batch-replay-rollback",764,2,998);
+ fail(batchReplay.marketHash===batchPaid.marketHash&&batchReplay.sponsorLamports===batchPaid.sponsorLamports,"Batch replay mutated state");
+ await exact(report.finalTokenAtoms);
  report.complete=true;
 }catch(error){report.error=error.message;throw error;}finally{await save();}
