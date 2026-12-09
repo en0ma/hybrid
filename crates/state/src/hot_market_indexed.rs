@@ -769,7 +769,11 @@ pub fn execute_active(
         if quote == 0 {
             return Err(StateError::InvalidAsk);
         }
-        let fee = if request.bid { filled / 100 } else { quote / 100 };
+        let fee = if request.bid {
+            filled / 100
+        } else {
+            quote / 100
+        };
         checked_accumulate(&mut gross, quote)?;
         checked_accumulate(&mut fees, fee)?;
         let slot = free_slots.next().ok_or(StateError::Full)?;
@@ -809,13 +813,9 @@ pub fn execute_active(
             }
         } else {
             #[cfg(not(feature = "hot-ask-prefix-fast"))]
-            let ask_allocations = crate::lazy_pro_rata::allocate_ask(
-                &weights[..tick.len()],
-                filled,
-                quote,
-                fee,
-            )
-            .map_err(|_| StateError::InvalidAsk)?;
+            let ask_allocations =
+                crate::lazy_pro_rata::allocate_ask(&weights[..tick.len()], filled, quote, fee)
+                    .map_err(|_| StateError::InvalidAsk)?;
             #[cfg(feature = "hot-ask-prefix-fast")]
             let ask_allocations = allocate_ask_fast(&weights[..tick.len()], filled, quote, fee)
                 .map_err(|_| StateError::InvalidAsk)?;
@@ -841,7 +841,10 @@ pub fn execute_active(
                 return Err(StateError::InvalidAsk);
             }
             let i = (*logical % per_side) / MULTI_ORDER_SLOTS;
-            let left = order.base_qty.checked_sub(base).ok_or(StateError::Corrupt)?;
+            let left = order
+                .base_qty
+                .checked_sub(base)
+                .ok_or(StateError::Corrupt)?;
             let lock = order_lock(side, order.base_qty, price)?;
             let next_lock = if left == 0 {
                 0
@@ -1776,7 +1779,11 @@ mod tests {
             let asset = u8::from(bid);
             {
                 let mut m = HotPassiveMarket::load(&mut initial, &MARKET).unwrap();
-                for (i, amount) in if bid { [(0, 300), (1, 200)] } else { [(0, 150), (1, 50)] } {
+                for (i, amount) in if bid {
+                    [(0, 300), (1, 200)]
+                } else {
+                    [(0, 150), (1, 50)]
+                } {
                     let owner = [7 + i as u8; 32];
                     m.claim_seat(i, &owner).unwrap();
                     m.credit(asset, i, 1, &owner, amount, vaults).unwrap();
@@ -1819,9 +1826,13 @@ mod tests {
                     );
                     match (expected, actual) {
                         (Ok((quote, floors, epochs)), Ok(result)) => {
-                            assert_eq!((result.quote, result.floors, result.epochs), (quote, floors, epochs));
+                            assert_eq!(
+                                (result.quote, result.floors, result.epochs),
+                                (quote, floors, epochs)
+                            );
                             let mut encoded = vec![0; MAX_INDEXED_BYTES];
-                            let len = import_fixed(&mut fixed, &MARKET, &SPONSOR, &mut encoded).unwrap();
+                            let len =
+                                import_fixed(&mut fixed, &MARKET, &SPONSOR, &mut encoded).unwrap();
                             assert_eq!(result.used, len);
                             assert_eq!(&data[..len], &encoded[..len]);
                         }
