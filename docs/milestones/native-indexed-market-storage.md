@@ -177,3 +177,25 @@ No arbitrary replacement or new default dispatch. The isolated
 entrypoint accepts only this subset, not trade/claim/passive routes yet.
 A dedicated signed funded fixture and exact ELF verification remain
 required before claiming live resize or token CPI evidence.
+
+## Signed active trades and individual claims
+
+Exact head da60eff passed all seven PR workflows, clean independent
+review and the isolated funded maker lifecycle (run 48281183378).
+That fixture verified signed growth from 404 to 476 to 524 bytes,
+shrink to 476, sponsor rent debits/refund, preserved 37 donated
+lamports, SPL deposit/withdrawal and negative cases.
+
+Extend the isolated processor with opcodes 50/51 (active ASK/BID
+fill, limit, growth cap) and 52 (seat, generation, epoch). The twelve
+account ABI binds both mints/vaults, both actor token accounts, signer,
+vault PDA, token program and distinct bound sponsor/System program.
+State derives exact payout asset/amount; preflight checks both observed
+vaults and external balances; actual System resize/refund and checked
+SPL CPIs occur atomically with exact post-balance verification.
+The funded fixture exercises both sides, epoch reuse, trade growth
+and shrink, individual claim refunds, capped growth, replay and late
+transaction failure after real resize and token CPIs. Expected sizes
+524 -> 636 -> 620 (ask) and 668 -> 636 -> 620 (bid with reuse).
+These extended results are pending. No default routing or production
+authorization. Batch payout and passive/mixed runtime remain.
