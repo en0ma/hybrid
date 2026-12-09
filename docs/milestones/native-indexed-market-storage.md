@@ -138,3 +138,23 @@ and compute limits remain unmeasured. No live account authentication,
 CPI, rent changes or layout-7 dispatch yet. Remaining work: exact-head
 verification, bounded runtime profiling, initializer and authenticated
 resize/settlement processor, SDK and signed funded evidence.
+
+## Direct initialization and rent movement plan
+
+dca27d6 received a clean independent review. Main Verification stopped
+at formatting; 6d9b668 applied the exact CI correction. New state-level
+tests remain pending. Add zero-only exact 404-byte initialization with
+distinct immutable account keys and sponsor, bounded seat capacity and
+monotonic counters, without a fixed-layout temporary. Add checked rent
+planning over reconciled old and next indexed states: immutable account
+graph/sponsor binding, actual minimum/balance observations (supplied by
+the future runtime adapter), signed capped growth, deterministic refund
+to the bound sponsor and preservation of donated surplus. Tests cover
+initializer byte parity, duplicate init, unsigned/capped/insufficient
+growth, underfunded prestate, refund and sponsor substitution.
+
+The plan is not arbitrary state replacement authorization or live rent
+recovery. The runtime adapter must derive next state only from authenticated
+instructions, source observations from actual accounts/sysvars, perform
+System CPI for growth, resize and refund, verify token CPI balances and
+rollback on failure. Layout-7 remains excluded from default dispatch.

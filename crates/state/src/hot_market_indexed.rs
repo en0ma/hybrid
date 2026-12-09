@@ -63,6 +63,124 @@ fn mask_at(section: usize) -> usize {
     MASK_OFFSET + section * 4
 }
 
+/// Initialize an exact empty layout-7 market directly, without a
+/// temporary fixed-layout account. The processor must authenticate all
+/// keys, signer flags, vault authority, decimals and rent separately.
+pub fn initialize_indexed(
+    data: &mut [u8],
+    count: usize,
+    keys: [[u8; 32]; 6],
+    sponsor: &[u8; 32],
+    bump: u8,
+    decimals: [u8; 2],
+    sqrt: u128,
+) -> Result<(), StateError> {
+    if data.len() != INDEXED_HEADER_BYTES
+        || !hot_all_zero(data)
+        || !(1..=8).contains(&count)
+        || sqrt == 0
+        || keys.contains(&[0; 32])
+        || *sponsor == [0; 32]
+        || keys.contains(sponsor)
+        || keys
+            .iter()
+            .enumerate()
+            .any(|(i, key)| keys[i + 1..].contains(key))
+    {
+        return Err(StateError::Corrupt);
+    }
+    data[..8].copy_from_slice(&MAGIC);
+    data[8] = 2;
+    data[9] = bump;
+    data[10..12].copy_from_slice(&decimals);
+    data[12..14].copy_from_slice(&(count as u16).to_le_bytes());
+    for (i, key) in keys[..5].iter().enumerate() {
+        data[16 + i * 32..48 + i * 32].copy_from_slice(key);
+    }
+    data[224..256].copy_from_slice(&keys[5]);
+    put_u64(data, 288, 1);
+    data[296] = LAYOUT;
+    put_u64(data, 304, 1);
+    data[SPONSOR_OFFSET..SQRT_OFFSET].copy_from_slice(sponsor);
+    put_u128(data, SQRT_OFFSET, sqrt);
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RentPlan {
+    pub top_up: u64,
+    pub refund: u64,
+    pub market_after: u64,
+    pub sponsor_after: u64,
+}
+
+/// Runtime observations, not instruction arguments. The processor must
+/// obtain rent minima from the runtime Rent sysvar and balances/signer
+/// status from distinct authenticated writable accounts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RentObservation {
+    pub market_lamports: u64,
+    pub sponsor_lamports: u64,
+    pub old_minimum: u64,
+    pub new_minimum: u64,
+    pub growth_cap: u64,
+    pub sponsor_signed: bool,
+}
+
+/// Plan rent movement between two already reconciled indexed states.
+/// Sponsor identity cannot change, and unsolicited lamports stay in
+/// the market. Never expose this as an arbitrary state replacement:
+/// the next bytes must come from an authorized protocol transition.
+/// No CPI, lamport mutation or runtime resize is performed here.
+pub fn plan_rent(
+    old: &[u8],
+    next: &[u8],
+    market: &[u8; 32],
+    sponsor: &[u8; 32],
+    observation: RentObservation,
+) -> Result<RentPlan, StateError> {
+    let before = IndexedMarket::load(old, market)?;
+    let after = IndexedMarket::load(next, market)?;
+    before.validate_ordinary()?;
+    after.validate_ordinary()?;
+    if before.sponsor() != sponsor
+        || after.sponsor() != sponsor
+        || old[..176] != next[..176]
+        || old[224..256] != next[224..256]
+        || old[296] != next[296]
+        || (old.len() < next.len() && observation.old_minimum > observation.new_minimum)
+        || (old.len() > next.len() && observation.old_minimum < observation.new_minimum)
+        || (old.len() == next.len() && observation.old_minimum != observation.new_minimum)
+    {
+        return Err(StateError::Corrupt);
+    }
+    let surplus = observation
+        .market_lamports
+        .checked_sub(observation.old_minimum)
+        .ok_or(StateError::Unauthorized)?;
+    let market_after = observation
+        .new_minimum
+        .checked_add(surplus)
+        .ok_or(StateError::Corrupt)?;
+    let top_up = market_after.saturating_sub(observation.market_lamports);
+    let refund = observation.market_lamports.saturating_sub(market_after);
+    if top_up > observation.growth_cap || (top_up != 0 && !observation.sponsor_signed) {
+        return Err(StateError::Unauthorized);
+    }
+    let sponsor_after = observation
+        .sponsor_lamports
+        .checked_sub(top_up)
+        .ok_or(StateError::Unauthorized)?
+        .checked_add(refund)
+        .ok_or(StateError::Corrupt)?;
+    Ok(RentPlan {
+        top_up,
+        refund,
+        market_after,
+        sponsor_after,
+    })
+}
+
 /// An authenticated market binding and exact structural geometry, not a
 /// proof of journal, order, pool or token-vault solvency. The caller must
 /// authenticate program ownership and the financial state separately.
@@ -2449,6 +2567,103 @@ mod tests {
             assert_eq!(amounts, expected);
             compare(&mut fixed, &indexed, next);
         }
+    }
+
+    #[test]
+    fn indexed_initializer_and_rent_plan_preserve_sponsor_and_surplus() {
+        let mut fixed = fixture(8);
+        let mut old = vec![0; INDEXED_HEADER_BYTES];
+        initialize_indexed(
+            &mut old,
+            8,
+            [[1; 32], [2; 32], [3; 32], [4; 32], [5; 32], [6; 32]],
+            &SPONSOR,
+            254,
+            [6, 6],
+            hybrid_engine::Q64,
+        )
+        .unwrap();
+        let mut expected = vec![0; MAX_INDEXED_BYTES];
+        let len = import_fixed(&mut fixed, &MARKET, &SPONSOR, &mut expected).unwrap();
+        assert_eq!(old, expected[..len]);
+        let initial = old.clone();
+        assert!(initialize_indexed(
+            &mut old,
+            8,
+            [[1; 32], [2; 32], [3; 32], [4; 32], [5; 32], [6; 32]],
+            &SPONSOR,
+            254,
+            [6, 6],
+            hybrid_engine::Q64,
+        )
+        .is_err());
+        assert_eq!(old, initial);
+        let mut next = vec![0; MAX_INDEXED_BYTES];
+        next[..len].copy_from_slice(&old);
+        let next_len = register_seat(&mut next, len, &MARKET, 7, &[7; 32]).unwrap();
+        let next = &next[..next_len];
+        let observation = RentObservation {
+            market_lamports: 1037,
+            sponsor_lamports: 1000,
+            old_minimum: 1000,
+            new_minimum: 1200,
+            growth_cap: 200,
+            sponsor_signed: true,
+        };
+        let growth = plan_rent(&old, next, &MARKET, &SPONSOR, observation).unwrap();
+        assert_eq!(
+            growth,
+            RentPlan {
+                top_up: 200,
+                refund: 0,
+                market_after: 1237,
+                sponsor_after: 800,
+            }
+        );
+        for invalid in [
+            RentObservation {
+                sponsor_signed: false,
+                ..observation
+            },
+            RentObservation {
+                growth_cap: 199,
+                ..observation
+            },
+            RentObservation {
+                sponsor_lamports: 199,
+                ..observation
+            },
+            RentObservation {
+                market_lamports: 999,
+                ..observation
+            },
+        ] {
+            assert_eq!(
+                plan_rent(&old, next, &MARKET, &SPONSOR, invalid),
+                Err(StateError::Unauthorized)
+            );
+        }
+        let shrink = RentObservation {
+            market_lamports: 1237,
+            sponsor_lamports: 800,
+            old_minimum: 1200,
+            new_minimum: 1000,
+            growth_cap: 0,
+            sponsor_signed: false,
+        };
+        assert_eq!(
+            plan_rent(next, &old, &MARKET, &SPONSOR, shrink).unwrap(),
+            RentPlan {
+                top_up: 0,
+                refund: 200,
+                market_after: 1037,
+                sponsor_after: 1000,
+            }
+        );
+        assert!(plan_rent(next, &old, &MARKET, &[98; 32], shrink).is_err());
+        let mut forged = old.clone();
+        forged[SPONSOR_OFFSET..SQRT_OFFSET].fill(98);
+        assert!(plan_rent(next, &forged, &MARKET, &SPONSOR, shrink).is_err());
     }
 
     #[test]
