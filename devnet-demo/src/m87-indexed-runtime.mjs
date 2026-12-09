@@ -232,8 +232,8 @@ try{
  const mixedRest=await snapshot("mixed-resting",892,602,398);
  // Layout 8 also exercises the four-leg bound (one active plus three
  // passive segments) using the same total gross input. Other lanes
- // retain the original two-leg control. Segment rounding may differ,
- // so compare actual output and exact conserved balances.
+ // retain the original two-leg control. Passive fees round up per leg
+ // and belong to the LP, not the protocol; redemption returns them.
  const passiveLegs=layout===8?[34,34,33]:[101];
  const mixed=settlement(taker,takerBase,takerQuote,Buffer.concat([Buffer.from([57,1+passiveLegs.length]),u64(202),u64(101),u64(10000000),Buffer.from([0]),u64(100),...passiveLegs.flatMap(gross=>[Buffer.from([1]),u64(gross)])]),true);
  await send("late-mixed-rollback",[mixed,ix([],Buffer.from([12]))],[taker,sponsor],{InstructionError:[2,"NotEnoughAccountKeys"]});
@@ -262,11 +262,11 @@ try{
  await exact(afterSell);
  const state=(await rpc.getAccountInfo(market.publicKey,"finalized")).data;
  const freeBase=Number(state.readBigUInt64LE(176)),freeQuote=Number(state.readBigUInt64LE(184));
- fail(freeBase===afterSell[0]-2&&freeQuote===afterSell[1]-(layout===8?2:3),"Unexpected remaining custody or protocol fees");
+ fail(freeBase===afterSell[0]-2&&freeQuote===afterSell[1]-3,"Unexpected remaining custody or protocol fees");
  await send("lp-base-withdraw",[collateral(14,freeBase)],[maker]);
  await send("lp-quote-withdraw",[collateral(14,freeQuote,1)],[maker]);
  await snapshot("lp-withdrawn",764,2,398+freeBase);
- report.finalTokenAtoms=await exact([2,layout===8?2:3,398+freeBase,500+freeQuote,afterSell[4],afterSell[5]]);
+ report.finalTokenAtoms=await exact([2,3,398+freeBase,500+freeQuote,afterSell[4],afterSell[5]]);
  fail(report.finalTokenAtoms[0]+report.finalTokenAtoms[2]+report.finalTokenAtoms[4]===2000&&report.finalTokenAtoms[1]+report.finalTokenAtoms[3]+report.finalTokenAtoms[5]===2000,"Final mint conservation mismatch");
  report.complete=true;
 }catch(error){report.error=error.message;throw error;}finally{await save();}

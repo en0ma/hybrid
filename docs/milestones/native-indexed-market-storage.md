@@ -560,3 +560,16 @@ destination accounts; state claims succeed but payout-asset checks
 must fail before token CPI. Verify finalized error, exact market hash,
 sponsor rent and token balances. Prior four-lane late rollback checks
 remain. New funded verification pending; no default change.
+
+## Direct claim funded result and four-leg fee expectation correction
+
+6ed0b7b seven of eight funded lanes passed (48397090105).
+Layout 8 settlement 75043 CU (36689 execute, 24236 batch six,
+14118 batch two), lifecycle 360775 CU, fees 60000/170000.
+The full derived lifecycle reached successful range redemption,
+then failed the final expected protocol-fee assertion, as did
+its predecessor. Passive fees use ceil rounding and accrue to
+LP positions, redeemed with principal; splitting passive legs
+cannot reduce the protocol's three quote atoms from active fills.
+Restore exact final protocol balances [2,3] for both layouts.
+No runtime or financial checks relaxed. Full funded rerun pending.
