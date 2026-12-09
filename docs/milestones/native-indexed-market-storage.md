@@ -100,3 +100,20 @@ bytes and floor outputs with layout 6, exercise both sides, and require
 unchanged state on duplicate owner/tick, wrong sequence and locked
 withdrawal. State-only; matching/fill and funded processor integration
 remain outstanding. No default activation or acceptance claim.
+
+## Direct active matching and epoch sealing
+
+030b242 received a clean independent review but failed initial rustfmt;
+dac9771 applied only the CI formatter output. Add an indexed active
+matching path with sorted price/sequence rows, shared ASK/BID pro-rata
+allocators, checked partial lock release and bid dust refund, immutable
+epoch roster sealing, reconciled reusable slots, and actual projected
+vault floors. It stages in caller-provided compact scratch and commits
+only after full ordinary/journal/LP reconciliation. No layout-6
+reconstruction. Scratch can be dirty on rejection; original account
+bytes cannot. Allocation vectors are bounded by the eight-seat,
+two-order-per-side geometry, not yet SBF-profiled. Parity tests cover
+both sides, two price ticks, 14 fill sizes and four limits (112 cases),
+including exact successful bytes and rejection atomicity. New tests
+and independent review pending. No passive/mixed execution, live CPI,
+rent recovery, or default activation enabled.

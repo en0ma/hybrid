@@ -670,6 +670,329 @@ pub fn cancel_order(
     Ok(next_used)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ActiveRequest {
+    pub bid: bool,
+    pub fill: u64,
+    pub limit: u64,
+    pub vaults: [u64; 2],
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActiveResult {
+    pub used: usize,
+    pub quote: u64,
+    pub floors: [u64; 2],
+    pub epochs: Vec<u64>,
+}
+
+// Stage only compact bytes, not a reconstructed layout-6 account.
+// All edits and validations occur on disposable caller-owned scratch.
+// The actual state and logical length do not change on any failure.
+/// State-only active matching and lazy epoch sealing. The caller must
+/// authenticate the taker, mints, vaults and token transfers, and fund any
+/// account growth before persisting the exact returned length.
+pub fn execute_active(
+    data: &mut [u8],
+    used: usize,
+    market: &[u8; 32],
+    request: ActiveRequest,
+    scratch: &mut [u8],
+) -> Result<ActiveResult, StateError> {
+    let view = IndexedMarket::load(data.get(..used).ok_or(StateError::BufferSize)?, market)?;
+    let reusable = view.validate_liabilities()?;
+    view.validate_active()?;
+    if request.fill == 0 || request.limit == 0 {
+        return Err(StateError::Corrupt);
+    }
+    let side = usize::from(request.bid);
+    let asset = 1 - side;
+    let per_side = view.count * MULTI_ORDER_SLOTS;
+    let mut orders = Vec::with_capacity(per_side);
+    for i in side * per_side..(side + 1) * per_side {
+        if let Some(row) = view.row(Record::Order, i)? {
+            orders.push((AskEntry::decode_from(row), i));
+        }
+    }
+    if orders.is_empty() {
+        return Err(StateError::NotFound);
+    }
+    orders.sort_unstable_by(|a, b| {
+        let price = if request.bid {
+            b.0.price_x64.cmp(&a.0.price_x64)
+        } else {
+            a.0.price_x64.cmp(&b.0.price_x64)
+        };
+        price.then_with(|| a.0.sequence.cmp(&b.0.sequence))
+    });
+    if orders.windows(2).any(|rows| {
+        rows[0].0.price_x64 == rows[1].0.price_x64
+            && rows[0].0.sqrt_price_x64 != rows[1].0.sqrt_price_x64
+    }) {
+        return Err(StateError::Corrupt);
+    }
+    let before = view.floors()?;
+    if request.vaults[0] < before[0] || request.vaults[1] < before[1] {
+        return Err(StateError::Unauthorized);
+    }
+    scratch
+        .get_mut(..used)
+        .ok_or(StateError::BufferSize)?
+        .copy_from_slice(view.data);
+    let mut next = used;
+    let mut free_slots = (0..HOT_LAZY_EPOCHS).filter(|slot| reusable & (1 << slot) != 0);
+    let mut next_id = get_u64(view.data, 304);
+    let mut remaining = request.fill;
+    let mut gross = 0u64;
+    let mut fees = 0u64;
+    let mut spent_total = 0u64;
+    let mut payout_total = 0u64;
+    let mut immediate_credits = [0u64; 8];
+    let mut epochs = Vec::with_capacity(HOT_LAZY_EPOCHS);
+    let mut start = 0;
+    while start < orders.len() && remaining > 0 {
+        let price = orders[start].0.price_x64;
+        let mut end = start + 1;
+        while end < orders.len() && orders[end].0.price_x64 == price {
+            end += 1;
+        }
+        let tick = &orders[start..end];
+        let mut weights = [0u64; 8];
+        let mut capacity = 0u64;
+        for (weight, (row, _)) in weights.iter_mut().zip(tick) {
+            *weight = row.base_qty;
+            checked_accumulate(&mut capacity, *weight)?;
+        }
+        let filled = remaining.min(capacity);
+        let quote = hybrid_engine::quote_for_base_at_price(filled, price)
+            .map_err(|_| StateError::InvalidAsk)?;
+        if quote == 0 {
+            return Err(StateError::InvalidAsk);
+        }
+        let fee = if request.bid { filled / 100 } else { quote / 100 };
+        checked_accumulate(&mut gross, quote)?;
+        checked_accumulate(&mut fees, fee)?;
+        let slot = free_slots.next().ok_or(StateError::Full)?;
+        let id = next_id;
+        next_id = next_id.checked_add(1).ok_or(StateError::Corrupt)?;
+        epochs.push(id);
+        // Reuse only a fully reconciled, empty or completely paid slot.
+        for i in 0..view.count {
+            next = edit_row(scratch, next, market, Record::EpochRow(slot), i, None)?;
+        }
+        let mut epoch = [0; HOT_LAZY_EPOCH_HEADER];
+        put_u64(&mut epoch, 0, id);
+        epoch[8] = side as u8;
+        put_u128(&mut epoch, 16, price);
+        put_u128(&mut epoch, 32, tick[0].0.sqrt_price_x64);
+        next = edit_row(scratch, next, market, Record::Epoch, slot, Some(&epoch))?;
+        // Normalized [base filled, spent asset, credited asset, fee].
+        let mut allocations = [[0u64; 4]; 8];
+        if request.bid {
+            let bid_allocations = crate::lazy_pro_rata::allocate_bid_at_price(
+                &weights[..tick.len()],
+                filled,
+                price,
+                fee,
+            )
+            .map_err(|_| StateError::InvalidAsk)?;
+            for (out, allocation) in allocations.iter_mut().zip(bid_allocations) {
+                *out = [
+                    allocation
+                        .base_proceeds
+                        .checked_add(allocation.base_fee)
+                        .ok_or(StateError::Corrupt)?,
+                    allocation.quote_spent,
+                    allocation.base_proceeds,
+                    allocation.base_fee,
+                ];
+            }
+        } else {
+            #[cfg(not(feature = "hot-ask-prefix-fast"))]
+            let ask_allocations = crate::lazy_pro_rata::allocate_ask(
+                &weights[..tick.len()],
+                filled,
+                quote,
+                fee,
+            )
+            .map_err(|_| StateError::InvalidAsk)?;
+            #[cfg(feature = "hot-ask-prefix-fast")]
+            let ask_allocations = allocate_ask_fast(&weights[..tick.len()], filled, quote, fee)
+                .map_err(|_| StateError::InvalidAsk)?;
+            for (out, allocation) in allocations.iter_mut().zip(ask_allocations) {
+                *out = [
+                    allocation.base_fill,
+                    allocation.base_fill,
+                    allocation.quote_proceeds,
+                    allocation.quote_fee,
+                ];
+            }
+        }
+        let mut actual = [0u64; 4];
+        for ((order, logical), allocation) in tick.iter().zip(allocations) {
+            for (total, value) in actual.iter_mut().zip(allocation) {
+                checked_accumulate(total, value)?;
+            }
+            let [base, spent, payout, charged] = allocation;
+            if base == 0 && spent == 0 && payout == 0 && charged == 0 {
+                continue;
+            }
+            if spent == 0 || payout == 0 {
+                return Err(StateError::InvalidAsk);
+            }
+            let i = (*logical % per_side) / MULTI_ORDER_SLOTS;
+            let left = order.base_qty.checked_sub(base).ok_or(StateError::Corrupt)?;
+            let lock = order_lock(side, order.base_qty, price)?;
+            let next_lock = if left == 0 {
+                0
+            } else {
+                order_lock(side, left, price)?
+            };
+            let released = lock.checked_sub(next_lock).ok_or(StateError::Corrupt)?;
+            let surplus = released.checked_sub(spent).ok_or(StateError::Corrupt)?;
+            let staged = IndexedMarket::load(&scratch[..next], market)?;
+            let seat = staged.row(Record::Seat, i)?.ok_or(StateError::Corrupt)?;
+            let mut new_seat: [u8; SEAT] = seat.try_into().map_err(|_| StateError::Corrupt)?;
+            let free_offset = 40 + side * 16;
+            let new_free = get_u64(seat, free_offset)
+                .checked_add(surplus)
+                .ok_or(StateError::Corrupt)?;
+            let new_locked = get_u64(seat, free_offset + 8)
+                .checked_sub(released)
+                .ok_or(StateError::Corrupt)?;
+            // Preserve the existing eager oracle's overflow rejection
+            // even though lazy proceeds never enter ordinary custody.
+            checked_accumulate(&mut immediate_credits[i], payout)?;
+            get_u64(seat, 40 + asset * 16)
+                .checked_add(immediate_credits[i])
+                .ok_or(StateError::Corrupt)?;
+            put_u64(&mut new_seat, free_offset, new_free);
+            put_u64(&mut new_seat, free_offset + 8, new_locked);
+            let mut pending = [0u8; 16];
+            if let Some(row) = staged.row(Record::Pending, i)? {
+                pending.copy_from_slice(row);
+            }
+            let amount = get_u64(&pending, side * 8)
+                .checked_add(spent)
+                .ok_or(StateError::Corrupt)?;
+            put_u64(&mut pending, side * 8, amount);
+            let mut roster = [0u8; HOT_LAZY_ROW];
+            roster[..40].copy_from_slice(&seat[..40]);
+            for (j, value) in [order.sequence, order.base_qty, spent, payout, charged]
+                .into_iter()
+                .enumerate()
+            {
+                put_u64(&mut roster, 40 + j * 8, value);
+            }
+            let mut new_order = [0u8; ORDER];
+            if left != 0 {
+                let row = staged
+                    .row(Record::Order, *logical)?
+                    .ok_or(StateError::Corrupt)?;
+                new_order.copy_from_slice(row);
+                put_u64(&mut new_order, 32, left);
+            }
+            next = edit_row(scratch, next, market, Record::Seat, i, Some(&new_seat))?;
+            next = edit_row(
+                scratch,
+                next,
+                market,
+                Record::Order,
+                *logical,
+                (left != 0).then_some(&new_order[..]),
+            )?;
+            next = edit_row(scratch, next, market, Record::Pending, i, Some(&pending))?;
+            next = edit_row(
+                scratch,
+                next,
+                market,
+                Record::EpochRow(slot),
+                i,
+                Some(&roster),
+            )?;
+            checked_accumulate(&mut spent_total, spent)?;
+            checked_accumulate(&mut payout_total, payout)?;
+        }
+        let expected = if request.bid {
+            [filled, quote, filled - fee, fee]
+        } else {
+            [filled, filled, quote, fee]
+        };
+        if actual != expected {
+            return Err(StateError::Corrupt);
+        }
+        remaining -= filled;
+        start = end;
+    }
+    if remaining != 0 {
+        return Err(StateError::InvalidAsk);
+    }
+    let quote = if request.bid {
+        if gross < request.limit {
+            return Err(StateError::Unauthorized);
+        }
+        gross
+    } else {
+        let total = gross.checked_add(fees).ok_or(StateError::Corrupt)?;
+        if total > request.limit {
+            return Err(StateError::Unauthorized);
+        }
+        total
+    };
+    let total_offset = 176 + side * 8;
+    let credit_offset = 192 + asset * 8;
+    let debit_offset = 272 + side * 8;
+    let fee_offset = 208 + asset * 8;
+    let total = get_u64(scratch, total_offset)
+        .checked_sub(spent_total)
+        .ok_or(StateError::Unauthorized)?;
+    get_u64(scratch, 176 + asset * 8)
+        .checked_add(payout_total)
+        .ok_or(StateError::Corrupt)?;
+    let credit = get_u64(scratch, credit_offset)
+        .checked_add(payout_total)
+        .ok_or(StateError::Corrupt)?;
+    let debit = get_u64(scratch, debit_offset)
+        .checked_add(spent_total)
+        .ok_or(StateError::Corrupt)?;
+    let protocol_fee = get_u64(scratch, fee_offset)
+        .checked_add(fees)
+        .ok_or(StateError::Corrupt)?;
+    put_u64(scratch, total_offset, total);
+    put_u64(scratch, credit_offset, credit);
+    put_u64(scratch, debit_offset, debit);
+    put_u64(scratch, fee_offset, protocol_fee);
+    put_u64(scratch, 304, next_id);
+    let after = IndexedMarket::load(&scratch[..next], market)?;
+    after.validate_ordinary()?;
+    let floors = after.floors()?;
+    let mut projected = request.vaults;
+    let output = if request.bid { quote } else { request.fill };
+    let input = if request.bid { request.fill } else { quote };
+    projected[side] = projected[side]
+        .checked_sub(output)
+        .ok_or(StateError::Unauthorized)?;
+    projected[asset] = projected[asset]
+        .checked_add(input)
+        .ok_or(StateError::Corrupt)?;
+    if projected[0] < floors[0] || projected[1] < floors[1] {
+        return Err(StateError::Unauthorized);
+    }
+    if next > data.len() {
+        return Err(StateError::BufferSize);
+    }
+    data[..next].copy_from_slice(&scratch[..next]);
+    if next < used {
+        data[next..used].fill(0);
+    }
+    Ok(ActiveResult {
+        used: next,
+        quote,
+        floors,
+        epochs,
+    })
+}
+
 /// Direct indexed claim transition. This does not perform token CPIs,
 /// authenticate signer flags, or resize the account; it is a state
 /// transition for a future authenticated processor. The exclusive
@@ -1442,6 +1765,72 @@ mod tests {
             .unwrap();
         assert_eq!(floors, expected.floor_after);
         compare(&mut fixed, &indexed, used);
+    }
+
+    #[test]
+    fn indexed_active_partial_and_multitick_fills_match_fixed() {
+        let q = hybrid_engine::Q64;
+        for bid in [false, true] {
+            let mut initial = fixture(8);
+            let mut vaults = [0, 0];
+            let asset = u8::from(bid);
+            {
+                let mut m = HotPassiveMarket::load(&mut initial, &MARKET).unwrap();
+                for (i, amount) in if bid { [(0, 300), (1, 200)] } else { [(0, 150), (1, 50)] } {
+                    let owner = [7 + i as u8; 32];
+                    m.claim_seat(i, &owner).unwrap();
+                    m.credit(asset, i, 1, &owner, amount, vaults).unwrap();
+                    vaults[usize::from(asset)] += amount;
+                }
+                let (best, worse, bs, ws) = if bid {
+                    (4 * q, q, 2 * q, q)
+                } else {
+                    (q, 4 * q, q, 2 * q)
+                };
+                for (i, qty, price, sqrt) in
+                    [(0, 100, worse, ws), (0, 50, best, bs), (1, 50, best, bs)]
+                {
+                    m.place(bid, i, 1, &[7 + i as u8; 32], qty, price, sqrt)
+                        .unwrap();
+                }
+            }
+            let mut original = vec![0; MAX_INDEXED_BYTES];
+            let used = import_fixed(&mut initial, &MARKET, &SPONSOR, &mut original).unwrap();
+            let limit = if bid { 450 } else { 303 };
+            for fill in [0, 1, 2, 49, 50, 51, 99, 100, 101, 149, 150, 199, 200, 201] {
+                for bound in [0, 1, limit, u64::MAX] {
+                    let mut fixed = initial.clone();
+                    let mut data = original.clone();
+                    let mut scratch = vec![0; MAX_INDEXED_BYTES];
+                    let expected = HotPassiveMarket::load(&mut fixed, &MARKET)
+                        .unwrap()
+                        .execute_active(bid, fill, bound, vaults);
+                    let actual = execute_active(
+                        &mut data,
+                        used,
+                        &MARKET,
+                        ActiveRequest {
+                            bid,
+                            fill,
+                            limit: bound,
+                            vaults,
+                        },
+                        &mut scratch,
+                    );
+                    match (expected, actual) {
+                        (Ok((quote, floors, epochs)), Ok(result)) => {
+                            assert_eq!((result.quote, result.floors, result.epochs), (quote, floors, epochs));
+                            let mut encoded = vec![0; MAX_INDEXED_BYTES];
+                            let len = import_fixed(&mut fixed, &MARKET, &SPONSOR, &mut encoded).unwrap();
+                            assert_eq!(result.used, len);
+                            assert_eq!(&data[..len], &encoded[..len]);
+                        }
+                        (Err(_), Err(_)) => assert_eq!(data, original),
+                        (a, b) => panic!("bid={bid} fill={fill} limit={bound}: {a:?} != {b:?}"),
+                    }
+                }
+            }
+        }
     }
 
     #[test]
