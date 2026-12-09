@@ -140,17 +140,26 @@ fn initialize(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
     if !distinct(accounts) || token.address() != &pinocchio_token::ID || !token.executable() {
         return Err(ProgramError::InvalidAccountData);
     }
-    let (expected, bump) =
-        Pubkey::find_program_address(
-            &[b"vault-authority", market.address().as_ref()],
-            &Pubkey::new_from_array(*program_id.as_array()),
-        );
+    let (expected, bump) = Pubkey::find_program_address(
+        &[b"vault-authority", market.address().as_ref()],
+        &Pubkey::new_from_array(*program_id.as_array()),
+    );
     if authority.address().as_array() != &expected.to_bytes() {
         return Err(ProgramError::InvalidSeeds);
     }
     let decimals = [mint_decimals(bm)?, mint_decimals(qm)?];
-    if token_amount(base, bm.address().as_ref(), authority.address().as_ref(), true)? != 0
-        || token_amount(quote, qm.address().as_ref(), authority.address().as_ref(), true)? != 0
+    if token_amount(
+        base,
+        bm.address().as_ref(),
+        authority.address().as_ref(),
+        true,
+    )? != 0
+        || token_amount(
+            quote,
+            qm.address().as_ref(),
+            authority.address().as_ref(),
+            true,
+        )? != 0
         || !runtime_rent()?.is_exempt(market.lamports(), market.data_len())
         || market.data_len() != INDEXED_HEADER_BYTES
     {
@@ -185,7 +194,10 @@ fn commit_resize(
     cap: u64,
 ) -> ProgramResult {
     sponsor_account(sponsor)?;
-    if market.address() == sponsor.address() || system.address() != &SYSTEM_ID || !system.executable() {
+    if market.address() == sponsor.address()
+        || system.address() != &SYSTEM_ID
+        || !system.executable()
+    {
         return Err(ProgramError::InvalidAccountData);
     }
     let rent = runtime_rent()?;
@@ -346,11 +358,10 @@ fn collateral(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
     }
     let mut next = market.try_borrow()?.to_vec();
     indexed::IndexedMarket::load(&next, &key).map_err(state_error)?;
-    let (expected, bump) =
-        Pubkey::find_program_address(
-            &[b"vault-authority", market.address().as_ref()],
-            &Pubkey::new_from_array(*program_id.as_array()),
-        );
+    let (expected, bump) = Pubkey::find_program_address(
+        &[b"vault-authority", market.address().as_ref()],
+        &Pubkey::new_from_array(*program_id.as_array()),
+    );
     if authority.address().as_array() != &expected.to_bytes()
         || next[9] != bump
         || next[48..80] != *bm.address().as_array()
@@ -367,10 +378,25 @@ fn collateral(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
     let mint = [bm, qm][asset];
     let vault = [base, quote][asset];
     let balances = [
-        token_amount(base, bm.address().as_ref(), authority.address().as_ref(), true)?,
-        token_amount(quote, qm.address().as_ref(), authority.address().as_ref(), true)?,
+        token_amount(
+            base,
+            bm.address().as_ref(),
+            authority.address().as_ref(),
+            true,
+        )?,
+        token_amount(
+            quote,
+            qm.address().as_ref(),
+            authority.address().as_ref(),
+            true,
+        )?,
     ];
-    let external_before = token_amount(external, mint.address().as_ref(), maker.address().as_ref(), false)?;
+    let external_before = token_amount(
+        external,
+        mint.address().as_ref(),
+        maker.address().as_ref(),
+        false,
+    )?;
     let deposit = data[0] == 13;
     let amount = u64::from_le_bytes(data[12..20].try_into().unwrap());
     let floors = indexed::transfer_collateral(
@@ -419,10 +445,25 @@ fn collateral(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
         )?;
     }
     let after = [
-        token_amount(base, bm.address().as_ref(), authority.address().as_ref(), true)?,
-        token_amount(quote, qm.address().as_ref(), authority.address().as_ref(), true)?,
+        token_amount(
+            base,
+            bm.address().as_ref(),
+            authority.address().as_ref(),
+            true,
+        )?,
+        token_amount(
+            quote,
+            qm.address().as_ref(),
+            authority.address().as_ref(),
+            true,
+        )?,
     ];
-    let external_after = token_amount(external, mint.address().as_ref(), maker.address().as_ref(), false)?;
+    let external_after = token_amount(
+        external,
+        mint.address().as_ref(),
+        maker.address().as_ref(),
+        false,
+    )?;
     let expected_vault = if deposit {
         balances[asset].checked_add(amount)
     } else {
@@ -494,11 +535,10 @@ fn settle(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Progra
     if view.sponsor() != sponsor.address().as_ref() {
         return Err(ProgramError::InvalidSeeds);
     }
-    let (expected, bump) =
-        Pubkey::find_program_address(
-            &[b"vault-authority", market.address().as_ref()],
-            &Pubkey::new_from_array(*program_id.as_array()),
-        );
+    let (expected, bump) = Pubkey::find_program_address(
+        &[b"vault-authority", market.address().as_ref()],
+        &Pubkey::new_from_array(*program_id.as_array()),
+    );
     let decimals = [mint_decimals(bm)?, mint_decimals(qm)?];
     if authority.address().as_array() != &expected.to_bytes()
         || next[9] != bump
@@ -515,8 +555,18 @@ fn settle(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Progra
     let vaults = [base, quote];
     let external = [eb, eq];
     let before = [
-        token_amount(base, bm.address().as_ref(), authority.address().as_ref(), true)?,
-        token_amount(quote, qm.address().as_ref(), authority.address().as_ref(), true)?,
+        token_amount(
+            base,
+            bm.address().as_ref(),
+            authority.address().as_ref(),
+            true,
+        )?,
+        token_amount(
+            quote,
+            qm.address().as_ref(),
+            authority.address().as_ref(),
+            true,
+        )?,
     ];
     let external_before = [
         token_amount(eb, bm.address().as_ref(), actor.address().as_ref(), false)?,
@@ -782,11 +832,10 @@ fn batch_settle(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> 
     if view.sponsor() != sponsor.address().as_ref() {
         return Err(ProgramError::InvalidSeeds);
     }
-    let (expected, bump) =
-        Pubkey::find_program_address(
-            &[b"vault-authority", market.address().as_ref()],
-            &Pubkey::new_from_array(*program_id.as_array()),
-        );
+    let (expected, bump) = Pubkey::find_program_address(
+        &[b"vault-authority", market.address().as_ref()],
+        &Pubkey::new_from_array(*program_id.as_array()),
+    );
     let decimals = [mint_decimals(bm)?, mint_decimals(qm)?];
     if authority.address().as_array() != &expected.to_bytes()
         || next[9] != bump
@@ -802,8 +851,18 @@ fn batch_settle(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> 
     let mints = [bm, qm];
     let vaults = [base, quote];
     let balances = [
-        token_amount(base, bm.address().as_ref(), authority.address().as_ref(), true)?,
-        token_amount(quote, qm.address().as_ref(), authority.address().as_ref(), true)?,
+        token_amount(
+            base,
+            bm.address().as_ref(),
+            authority.address().as_ref(),
+            true,
+        )?,
+        token_amount(
+            quote,
+            qm.address().as_ref(),
+            authority.address().as_ref(),
+            true,
+        )?,
     ];
     let mut requests = Vec::with_capacity(count);
     let mut assets = [0usize; 6];
@@ -815,7 +874,10 @@ fn batch_settle(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> 
             return Err(ProgramError::MissingRequiredSignature);
         }
         if !dest.is_writable()
-            || rows.iter().step_by(2).any(|a| a.address() == dest.address())
+            || rows
+                .iter()
+                .step_by(2)
+                .any(|a| a.address() == dest.address())
             || rows[..i * 2]
                 .iter()
                 .skip(1)
@@ -830,8 +892,12 @@ fn batch_settle(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> 
             return Err(ProgramError::InvalidInstructionData);
         }
         assets[i] = asset;
-        expected_dest[i] =
-            token_amount(dest, mints[asset].address().as_ref(), owner.address().as_ref(), false)?;
+        expected_dest[i] = token_amount(
+            dest,
+            mints[asset].address().as_ref(),
+            owner.address().as_ref(),
+            false,
+        )?;
         requests.push(HotBatchClaim {
             index: u16::from_le_bytes(row[1..3].try_into().unwrap()),
             generation: u64::from_le_bytes(row[3..11].try_into().unwrap()),
@@ -918,7 +984,11 @@ fn batch_settle(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> 
     Ok(())
 }
 
-pub(super) fn process(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> ProgramResult {
+pub(super) fn process(
+    program_id: &Address,
+    accounts: &[AccountView],
+    data: &[u8],
+) -> ProgramResult {
     match data.first() {
         Some(47) => initialize(program_id, accounts, data),
         Some(6..=9 | 12) => ordinary(program_id, accounts, data),

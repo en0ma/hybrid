@@ -416,3 +416,19 @@ m87-native-indexed-probe cannot be combined with default entrypoints.
 Funded matrix now runs all three fixtures on both backends, using
 separate exact-head artifacts. Native SBF build, funded parity and
 CU improvements not yet verified. No default dispatch change.
+
+## First native funded result and parity fixture correction
+
+At f5e65bd, both native eight-maker lanes and all three AccountInfo
+lanes passed (48353696688). Native fee lane 87942 settlement CU
+(47034 execute, 25927 batch six, 14981 batch two), lifecycle
+375708 CU, versus same-head AccountInfo 111804 and 470426 CU.
+Fees 60000 settlement and 170000 lifecycle, footprints unchanged.
+Native full lifecycle aborted in simulation at the deliberately
+invalid opcode-255 rollback sentinel (InvalidInstructionData vs
+NotEnoughAccountKeys on the codec control). Replace all four
+sentinels with supported register opcode 12 lacking accounts,
+which both ordinary handlers reject as NotEnoughAccountKeys.
+Exact error and rollback checks retained; apply 13 rustfmt hunks.
+Independent review finding 4860246355 addressed; rerun pending.
+No default change or competitive acceptance.

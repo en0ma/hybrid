@@ -132,7 +132,7 @@ try{
  await exact([100,0,900,1000,1000,1000]);
  // Force a later instruction to fail after the real trade, resize and
  // token CPIs succeeded. Runtime must roll the entire transaction back.
- await send("late-trade-rollback",[trade(false,10000000),ix([],Buffer.from([255]))],[taker,sponsor],{InstructionError:[2,"NotEnoughAccountKeys"]});
+ await send("late-trade-rollback",[trade(false,10000000),ix([],Buffer.from([12]))],[taker,sponsor],{InstructionError:[2,"NotEnoughAccountKeys"]});
  const late=await snapshot("late-trade-rollback",524,100,900);
  fail(late.marketHash===preAsk.marketHash&&late.sponsorLamports===preAsk.sponsorLamports,"Late trade rollback mismatch");
  await exact([100,0,900,1000,1000,1000]);
@@ -140,7 +140,7 @@ try{
  const pending=await snapshot("ask-pending",636,0,900);
  fail(preAsk.sponsorLamports-pending.sponsorLamports===pending.rent-preAsk.rent,"Trade growth rent mismatch");
  await exact([0,101,900,1000,1100,899]);
- await send("late-claim-rollback",[claim(1),ix([],Buffer.from([255]))],[maker],{InstructionError:[2,"NotEnoughAccountKeys"]});
+ await send("late-claim-rollback",[claim(1),ix([],Buffer.from([12]))],[maker],{InstructionError:[2,"NotEnoughAccountKeys"]});
  const claimRollback=await snapshot("late-claim-rollback",636,0,900);
  fail(claimRollback.marketHash===pending.marketHash&&claimRollback.sponsorLamports===pending.sponsorLamports,"Late claim rollback mismatch");
  await exact([0,101,900,1000,1100,899]);
@@ -183,7 +183,7 @@ try{
  const invalid=await snapshot("invalid-batch-rollback",780,101,899);
  fail(invalid.marketHash===both.marketHash&&invalid.sponsorLamports===both.sponsorLamports,"Invalid batch mutated state");
  await exact([101,102,899,900,1000,998]);
- await send("late-batch-rollback",[batch(),ix([],Buffer.from([255]))],[maker],{InstructionError:[2,"NotEnoughAccountKeys"]});
+ await send("late-batch-rollback",[batch(),ix([],Buffer.from([12]))],[maker],{InstructionError:[2,"NotEnoughAccountKeys"]});
  const lateBatch=await snapshot("late-batch-rollback",780,101,899);
  fail(lateBatch.marketHash===both.marketHash&&lateBatch.sponsorLamports===both.sponsorLamports,"Late batch mutated state");
  await exact([101,102,899,900,1000,998]);
@@ -209,7 +209,7 @@ try{
  await send("mixed-ask-place",[ordinary(place(10000000),true)],[maker,sponsor]);
  const mixedRest=await snapshot("mixed-resting",892,602,398);
  const mixed=settlement(taker,takerBase,takerQuote,Buffer.concat([Buffer.from([57,2]),u64(202),u64(101),u64(10000000),Buffer.from([0]),u64(100),Buffer.from([1]),u64(101)]),true);
- await send("late-mixed-rollback",[mixed,ix([],Buffer.from([255]))],[taker,sponsor],{InstructionError:[2,"NotEnoughAccountKeys"]});
+ await send("late-mixed-rollback",[mixed,ix([],Buffer.from([12]))],[taker,sponsor],{InstructionError:[2,"NotEnoughAccountKeys"]});
  const mixedFail=await snapshot("mixed-rollback",892,602,398);
  fail(mixedFail.marketHash===mixedRest.marketHash&&mixedFail.sponsorLamports===mixedRest.sponsorLamports,"Mixed rollback mismatch");
  await exact([602,602,398,400,1000,998]);
