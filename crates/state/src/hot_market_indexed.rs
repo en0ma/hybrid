@@ -996,6 +996,437 @@ pub fn execute_active(
     })
 }
 
+/// Convert ordinary free custody into a funded passive range.
+pub fn open_range(
+    data: &mut [u8],
+    used: usize,
+    market: &[u8; 32],
+    identity: SeatIdentity,
+    range: hybrid_engine::range_position::RangePosition,
+    vaults: [u64; 2],
+) -> Result<(usize, [u64; 2]), StateError> {
+    let view = IndexedMarket::load(data.get(..used).ok_or(StateError::BufferSize)?, market)?;
+    view.validate_ordinary()?;
+    let seat = view.authenticated_seat(identity)?;
+    let index = usize::from(identity.index);
+    if view.row(Record::Range, index)?.is_some() {
+        return Err(StateError::Full);
+    }
+    let (base, quote) = range
+        .required_deposit(view.sqrt_price())
+        .map_err(|_| StateError::InvalidAsk)?;
+    if base == 0 && quote == 0 {
+        return Err(StateError::InvalidAsk);
+    }
+    let floors = view.floors()?;
+    if vaults[0] < floors[0] || vaults[1] < floors[1] {
+        return Err(StateError::Unauthorized);
+    }
+    let amounts = [base, quote];
+    let mut free = [0; 2];
+    let mut custody = [0; 2];
+    let mut pool = [0; 2];
+    let mut liquidity = range.liquidity;
+    for i in 0..view.count {
+        if let Some(row) = view.row(Record::Range, i)? {
+            liquidity = liquidity
+                .checked_add(get_u128(row, 32))
+                .ok_or(StateError::Corrupt)?;
+        }
+    }
+    for (a, amount) in amounts.into_iter().enumerate() {
+        free[a] = get_u64(view.data, seat + 40 + a * 16)
+            .checked_sub(amount)
+            .ok_or(StateError::Unauthorized)?;
+        custody[a] = get_u64(view.data, 176 + a * 8)
+            .checked_sub(amount)
+            .ok_or(StateError::Unauthorized)?;
+        pool[a] = get_u64(view.data, 256 + a * 8)
+            .checked_add(amount)
+            .ok_or(StateError::Corrupt)?;
+    }
+    let mut row = [0; HOT_PASSIVE_ROW];
+    put_u128(&mut row, 0, range.lower_sqrt_price_x64);
+    put_u128(&mut row, 16, range.upper_sqrt_price_x64);
+    put_u128(&mut row, 32, range.liquidity);
+    put_u64(&mut row, 48, base);
+    put_u64(&mut row, 56, quote);
+    let next = edit_row(data, used, market, Record::Range, index, Some(&row))?;
+    for a in 0..2 {
+        put_u64(data, seat + 40 + a * 16, free[a]);
+        put_u64(data, 176 + a * 8, custody[a]);
+        put_u64(data, 256 + a * 8, pool[a]);
+    }
+    Ok((next, amounts))
+}
+
+/// Return the range's current principal and attributed fees to free
+/// custody. No external token payout is authorized by redemption.
+pub fn redeem_range(
+    data: &mut [u8],
+    used: usize,
+    market: &[u8; 32],
+    identity: SeatIdentity,
+    vaults: [u64; 2],
+) -> Result<(usize, [u64; 2]), StateError> {
+    let view = IndexedMarket::load(data.get(..used).ok_or(StateError::BufferSize)?, market)?;
+    view.validate_ordinary()?;
+    let seat = view.authenticated_seat(identity)?;
+    let index = usize::from(identity.index);
+    let row = view.row(Record::Range, index)?.ok_or(StateError::NotFound)?;
+    let floors = view.floors()?;
+    if vaults[0] < floors[0] || vaults[1] < floors[1] {
+        return Err(StateError::Unauthorized);
+    }
+    let mut amounts = [0; 2];
+    let mut free = [0; 2];
+    let mut custody = [0; 2];
+    let mut pool = [0; 2];
+    for (a, amount) in amounts.iter_mut().enumerate() {
+        *amount = get_u64(row, 48 + a * 8)
+            .checked_add(get_u64(row, 64 + a * 8))
+            .ok_or(StateError::Corrupt)?;
+        free[a] = get_u64(view.data, seat + 40 + a * 16)
+            .checked_add(*amount)
+            .ok_or(StateError::Corrupt)?;
+        custody[a] = get_u64(view.data, 176 + a * 8)
+            .checked_add(*amount)
+            .ok_or(StateError::Corrupt)?;
+        pool[a] = get_u64(view.data, 256 + a * 8)
+            .checked_sub(*amount)
+            .ok_or(StateError::Corrupt)?;
+    }
+    let next = edit_row(data, used, market, Record::Range, index, None)?;
+    for a in 0..2 {
+        put_u64(data, seat + 40 + a * 16, free[a]);
+        put_u64(data, 176 + a * 8, custody[a]);
+        put_u64(data, 256 + a * 8, pool[a]);
+    }
+    Ok((next, amounts))
+}
+
+impl IndexedMarket<'_> {
+    fn active_edge(&self, buy: bool) -> Result<(Option<u128>, u64), StateError> {
+        let spot =
+            hybrid_engine::spot_price_x64(self.sqrt_price()).map_err(|_| StateError::InvalidAsk)?;
+        let rows = self.count * MULTI_ORDER_SLOTS;
+        let start = if buy { 0 } else { rows };
+        let mut best: Option<u128> = None;
+        let mut eligible = 0u64;
+        for i in start..start + rows {
+            let Some(row) = self.row(Record::Order, i)? else {
+                continue;
+            };
+            let price = get_u128(row, 0);
+            best = Some(match best {
+                None => price,
+                Some(old) if buy => old.min(price),
+                Some(old) => old.max(price),
+            });
+            if (buy && price <= spot) || (!buy && price >= spot) {
+                checked_accumulate(&mut eligible, get_u64(row, 32))?;
+            }
+        }
+        Ok((best, eligible))
+    }
+
+    // Materialize only the at-most-eight occupied passive positions for
+    // the existing segmented pricing engine, never the entire market.
+    fn passive_book(
+        &self,
+    ) -> Result<(crate::passive_segments::SegmentedPool, Vec<usize>), StateError> {
+        use crate::passive::PassivePool;
+        use crate::passive_segments::{RangeClaim, SegmentedPool};
+        use hybrid_engine::range_position::RangePosition;
+        let mut pool = PassivePool::default();
+        let mut positions = Vec::with_capacity(self.count);
+        let mut offsets = Vec::with_capacity(self.count);
+        for i in 0..self.count {
+            let Some(row) = self.row(Record::Range, i)? else {
+                continue;
+            };
+            let p = RangeClaim {
+                range: RangePosition {
+                    lower_sqrt_price_x64: get_u128(row, 0),
+                    upper_sqrt_price_x64: get_u128(row, 16),
+                    liquidity: get_u128(row, 32),
+                },
+                base: get_u64(row, 48),
+                quote: get_u64(row, 56),
+                base_fees: get_u64(row, 64),
+                quote_fees: get_u64(row, 72),
+            };
+            pool.total_liquidity = pool
+                .total_liquidity
+                .checked_add(p.range.liquidity)
+                .ok_or(StateError::Corrupt)?;
+            checked_accumulate(&mut pool.base_reserve, p.base)?;
+            checked_accumulate(&mut pool.quote_reserve, p.quote)?;
+            checked_accumulate(&mut pool.accrued_base_fees, p.base_fees)?;
+            checked_accumulate(&mut pool.accrued_quote_fees, p.quote_fees)?;
+            positions.push(p);
+            offsets.push(self.locate(Record::Range, i)?.1);
+        }
+        let book = SegmentedPool { pool, positions };
+        book.verify().map_err(|_| StateError::Corrupt)?;
+        Ok((book, offsets))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PassiveRequest {
+    pub buy: bool,
+    pub gross: u64,
+    pub min_out: u64,
+    pub vaults: [u64; 2],
+}
+
+/// Standalone passive execution cannot bypass any active order on the
+/// executable side. This is a state-only transition.
+pub fn swap_passive(
+    data: &mut [u8],
+    used: usize,
+    market: &[u8; 32],
+    request: PassiveRequest,
+) -> Result<(crate::passive_execution::PricedSegment, [u64; 2]), StateError> {
+    let view = IndexedMarket::load(data.get(..used).ok_or(StateError::BufferSize)?, market)?;
+    view.validate_ordinary()?;
+    if view.active_edge(request.buy)?.0.is_some() {
+        return Err(StateError::InvalidAsk);
+    }
+    passive_segment(data, used, market, request)
+}
+
+// Private segment helper, only reached through guarded standalone or
+// mixed execution. Prepare all fallible calculations before mutation.
+fn passive_segment(
+    data: &mut [u8],
+    used: usize,
+    market: &[u8; 32],
+    request: PassiveRequest,
+) -> Result<(crate::passive_execution::PricedSegment, [u64; 2]), StateError> {
+    use crate::passive_execution::{apply_priced_segment, Direction};
+    let view = IndexedMarket::load(data.get(..used).ok_or(StateError::BufferSize)?, market)?;
+    view.validate_ordinary()?;
+    let old = view.floors()?;
+    if request.vaults[0] < old[0] || request.vaults[1] < old[1] {
+        return Err(StateError::Unauthorized);
+    }
+    let (mut book, offsets) = view.passive_book()?;
+    let mut sqrt = view.sqrt_price();
+    let result = apply_priced_segment(
+        &mut book,
+        &mut sqrt,
+        if request.buy {
+            Direction::BuyBase
+        } else {
+            Direction::SellBase
+        },
+        request.gross,
+        100,
+        request.min_out,
+    )
+    .map_err(|_| StateError::InvalidAsk)?;
+    let input = usize::from(request.buy);
+    let output = 1 - input;
+    let totals = [
+        book.pool
+            .base_reserve
+            .checked_add(book.pool.accrued_base_fees)
+            .ok_or(StateError::Corrupt)?,
+        book.pool
+            .quote_reserve
+            .checked_add(book.pool.accrued_quote_fees)
+            .ok_or(StateError::Corrupt)?,
+    ];
+    let mut floors = [0; 2];
+    for (a, floor) in floors.iter_mut().enumerate() {
+        *floor = old[a]
+            .checked_sub(get_u64(view.data, 256 + a * 8))
+            .and_then(|n| n.checked_add(totals[a]))
+            .ok_or(StateError::Corrupt)?;
+    }
+    let mut projected = request.vaults;
+    projected[input] = projected[input]
+        .checked_add(request.gross)
+        .ok_or(StateError::Corrupt)?;
+    projected[output] = projected[output]
+        .checked_sub(result.output)
+        .ok_or(StateError::Unauthorized)?;
+    if floors[input]
+        != old[input]
+            .checked_add(request.gross)
+            .ok_or(StateError::Corrupt)?
+        || floors[output]
+            != old[output]
+                .checked_sub(result.output)
+                .ok_or(StateError::Corrupt)?
+        || projected[0] < floors[0]
+        || projected[1] < floors[1]
+    {
+        return Err(StateError::Unauthorized);
+    }
+    // Existing engine preserves the position ordering and count.
+    // No fallible calculations or changes of geometry remain.
+    put_u128(data, SQRT_OFFSET, sqrt);
+    for (offset, p) in offsets.into_iter().zip(book.positions) {
+        for (j, value) in [p.base, p.quote, p.base_fees, p.quote_fees]
+            .into_iter()
+            .enumerate()
+        {
+            put_u64(data, offset + 48 + j * 8, value);
+        }
+    }
+    put_u64(data, 256, totals[0]);
+    put_u64(data, 264, totals[1]);
+    Ok((result, floors))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MixedRequest<'a> {
+    pub buy: bool,
+    pub legs: &'a [HotMixedLeg],
+    pub max_input: u64,
+    pub min_output: u64,
+    pub vaults: [u64; 2],
+}
+
+/// Atomically replay a bounded mixed route against compact scratch.
+/// Two caller-owned buffers are reused across all legs. No layout-6
+/// reconstruction or intermediate token CPI. The future processor
+/// must authenticate and settle the aggregate external amounts.
+pub fn execute_mixed(
+    data: &mut [u8],
+    used: usize,
+    market: &[u8; 32],
+    request: MixedRequest<'_>,
+    scratch: &mut [u8],
+    transition: &mut [u8],
+) -> Result<(usize, HotMixedResult), StateError> {
+    if request.legs.len() < 2
+        || request.legs.len() > 4
+        || request.max_input == 0
+        || request.min_output == 0
+        || !request.legs.iter().any(|l| matches!(l, HotMixedLeg::Active { .. }))
+        || !request.legs.iter().any(|l| matches!(l, HotMixedLeg::Passive { .. }))
+    {
+        return Err(StateError::InvalidAsk);
+    }
+    let view = IndexedMarket::load(data.get(..used).ok_or(StateError::BufferSize)?, market)?;
+    view.validate_ordinary()?;
+    let old = view.floors()?;
+    if request.vaults[0] < old[0] || request.vaults[1] < old[1] {
+        return Err(StateError::Unauthorized);
+    }
+    scratch
+        .get_mut(..used)
+        .ok_or(StateError::BufferSize)?
+        .copy_from_slice(view.data);
+    let mut next = used;
+    let input = usize::from(request.buy);
+    let output = 1 - input;
+    let mut projected = request.vaults;
+    let mut total_in = 0u64;
+    let mut total_out = 0u64;
+    let mut epochs = Vec::with_capacity(HOT_LAZY_EPOCHS);
+    for leg in request.legs {
+        let view = IndexedMarket::load(&scratch[..next], market)?;
+        let (best, eligible) = view.active_edge(request.buy)?;
+        let (spent, received, floors) = match *leg {
+            HotMixedLeg::Active { base } => {
+                if base == 0 || base > eligible {
+                    return Err(StateError::InvalidAsk);
+                }
+                let result = execute_active(
+                    scratch,
+                    next,
+                    market,
+                    ActiveRequest {
+                        bid: !request.buy,
+                        fill: base,
+                        limit: if request.buy { u64::MAX } else { 1 },
+                        vaults: projected,
+                    },
+                    transition,
+                )?;
+                next = result.used;
+                epochs.extend(result.epochs);
+                if request.buy {
+                    (result.quote, base, result.floors)
+                } else {
+                    (base, result.quote, result.floors)
+                }
+            }
+            HotMixedLeg::Passive { gross } => {
+                if gross == 0 || eligible != 0 {
+                    return Err(StateError::InvalidAsk);
+                }
+                let (priced, floors) = passive_segment(
+                    scratch,
+                    next,
+                    market,
+                    PassiveRequest {
+                        buy: request.buy,
+                        gross,
+                        min_out: 1,
+                        vaults: projected,
+                    },
+                )?;
+                let view = IndexedMarket::load(&scratch[..next], market)?;
+                let end = hybrid_engine::spot_price_x64(view.sqrt_price())
+                    .map_err(|_| StateError::InvalidAsk)?;
+                if best.is_some_and(|p| if request.buy { end > p } else { end < p }) {
+                    return Err(StateError::InvalidAsk);
+                }
+                (gross, priced.output, floors)
+            }
+        };
+        checked_accumulate(&mut total_in, spent)?;
+        checked_accumulate(&mut total_out, received)?;
+        if total_in > request.max_input {
+            return Err(StateError::Unauthorized);
+        }
+        projected[input] = projected[input]
+            .checked_add(spent)
+            .ok_or(StateError::Corrupt)?;
+        projected[output] = projected[output]
+            .checked_sub(received)
+            .ok_or(StateError::Unauthorized)?;
+        if projected[0] < floors[0] || projected[1] < floors[1] {
+            return Err(StateError::Unauthorized);
+        }
+    }
+    if total_out < request.min_output {
+        return Err(StateError::Unauthorized);
+    }
+    let view = IndexedMarket::load(&scratch[..next], market)?;
+    view.validate_ordinary()?;
+    let floors = view.floors()?;
+    if floors[input] != old[input].checked_add(total_in).ok_or(StateError::Corrupt)?
+        || floors[output] != old[output].checked_sub(total_out).ok_or(StateError::Corrupt)?
+        || projected[0] < floors[0]
+        || projected[1] < floors[1]
+    {
+        return Err(StateError::Corrupt);
+    }
+    if next > data.len() {
+        return Err(StateError::BufferSize);
+    }
+    data[..next].copy_from_slice(&scratch[..next]);
+    if next < used {
+        data[next..used].fill(0);
+    }
+    Ok((
+        next,
+        HotMixedResult {
+            input: total_in,
+            output: total_out,
+            floors,
+            epochs,
+        },
+    ))
+}
+
 /// Direct indexed claim transition. This does not perform token CPIs,
 /// authenticate signer flags, or resize the account; it is a state
 /// transition for a future authenticated processor. The exclusive
@@ -1841,6 +2272,168 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn indexed_passive_and_four_leg_mixed_match_fixed() {
+        use hybrid_engine::range_position::RangePosition;
+        let q = hybrid_engine::Q64;
+        for buy in [false, true] {
+            let mut fixed = fixture(8);
+            let mut vaults = [0u64; 2];
+            let mut indexed = vec![0; MAX_INDEXED_BYTES];
+            let mut used = import_fixed(&mut fixed, &MARKET, &SPONSOR, &mut indexed).unwrap();
+            let compare = |fixed: &mut [u8], indexed: &[u8], used: usize| {
+                let mut expected = vec![0; MAX_INDEXED_BYTES];
+                let len = import_fixed(fixed, &MARKET, &SPONSOR, &mut expected).unwrap();
+                assert_eq!(used, len);
+                assert_eq!(&indexed[..used], &expected[..len]);
+                IndexedMarket::load(&indexed[..used], &MARKET)
+                    .unwrap()
+                    .validate_ordinary()
+                    .unwrap();
+            };
+            let range = RangePosition {
+                lower_sqrt_price_x64: q / 2,
+                upper_sqrt_price_x64: q * 2,
+                liquidity: 1000,
+            };
+            for i in 0..8u16 {
+                let owner = [7 + i as u8; 32];
+                let identity = SeatIdentity {
+                    index: i,
+                    generation: 1,
+                    owner,
+                };
+                used = register_seat(&mut indexed, used, &MARKET, i, &owner).unwrap();
+                HotPassiveMarket::load(&mut fixed, &MARKET)
+                    .unwrap()
+                    .claim_seat(i, &owner)
+                    .unwrap();
+                for asset in 0..2u8 {
+                    transfer_collateral(
+                        &mut indexed,
+                        used,
+                        &MARKET,
+                        CollateralChange {
+                            seat: identity,
+                            asset,
+                            amount: 2000,
+                            deposit: true,
+                        },
+                        vaults,
+                    )
+                    .unwrap();
+                    HotPassiveMarket::load(&mut fixed, &MARKET)
+                        .unwrap()
+                        .credit(asset, i, 1, &owner, 2000, vaults)
+                        .unwrap();
+                    vaults[usize::from(asset)] += 2000;
+                }
+                let (next, amounts) =
+                    open_range(&mut indexed, used, &MARKET, identity, range, vaults).unwrap();
+                let expected = HotPassiveMarket::load(&mut fixed, &MARKET)
+                    .unwrap()
+                    .open_range(i, 1, &owner, range, vaults)
+                    .unwrap();
+                assert_eq!(amounts, expected);
+                used = next;
+                compare(&mut fixed, &indexed, used);
+            }
+            let passive = PassiveRequest {
+                buy,
+                gross: 101,
+                min_out: 1,
+                vaults,
+            };
+            // Exercise standalone swapping on independent copies.
+            let mut passive_fixed = fixed.clone();
+            let mut passive_indexed = indexed.clone();
+            let actual = swap_passive(&mut passive_indexed, used, &MARKET, passive).unwrap();
+            let expected = HotPassiveMarket::load(&mut passive_fixed, &MARKET)
+                .unwrap()
+                .swap_passive(buy, 101, 1, vaults)
+                .unwrap();
+            assert_eq!(actual, expected);
+            compare(&mut passive_fixed, &passive_indexed, used);
+            let maker = SeatIdentity {
+                index: 0,
+                generation: 1,
+                owner: [7; 32],
+            };
+            used = place_order(
+                &mut indexed,
+                used,
+                &MARKET,
+                OrderRequest {
+                    seat: maker,
+                    bid: !buy,
+                    qty: 100,
+                    price: q,
+                    sqrt: q,
+                },
+            )
+            .unwrap();
+            HotPassiveMarket::load(&mut fixed, &MARKET)
+                .unwrap()
+                .place(!buy, 0, 1, &[7; 32], 100, q, q)
+                .unwrap();
+            let legs = [
+                HotMixedLeg::Active { base: 100 },
+                HotMixedLeg::Passive { gross: 101 },
+                HotMixedLeg::Passive { gross: 101 },
+                HotMixedLeg::Passive { gross: 101 },
+            ];
+            let mut scratch = vec![0; MAX_INDEXED_BYTES];
+            let mut transition = vec![0; MAX_INDEXED_BYTES];
+            let before = indexed.clone();
+            assert!(swap_passive(&mut indexed, used, &MARKET, passive).is_err());
+            let request = MixedRequest {
+                buy,
+                legs: &legs,
+                max_input: 1000,
+                min_output: 1,
+                vaults,
+            };
+            let late = MixedRequest {
+                min_output: u64::MAX,
+                ..request
+            };
+            assert!(execute_mixed(
+                &mut indexed,
+                used,
+                &MARKET,
+                late,
+                &mut scratch,
+                &mut transition,
+            )
+            .is_err());
+            assert_eq!(indexed, before);
+            let (next, result) = execute_mixed(
+                &mut indexed,
+                used,
+                &MARKET,
+                request,
+                &mut scratch,
+                &mut transition,
+            )
+            .unwrap();
+            let expected = HotPassiveMarket::load(&mut fixed, &MARKET)
+                .unwrap()
+                .execute_mixed(buy, &legs, 1000, 1, vaults)
+                .unwrap();
+            assert_eq!(result, expected);
+            used = next;
+            compare(&mut fixed, &indexed, used);
+            let (next, amounts) =
+                redeem_range(&mut indexed, used, &MARKET, maker, result.floors).unwrap();
+            let expected = HotPassiveMarket::load(&mut fixed, &MARKET)
+                .unwrap()
+                .redeem(0, 1, &[7; 32], result.floors)
+                .unwrap();
+            assert_eq!(amounts, expected);
+            compare(&mut fixed, &indexed, next);
         }
     }
 

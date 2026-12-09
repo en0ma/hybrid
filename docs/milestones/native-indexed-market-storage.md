@@ -117,3 +117,24 @@ both sides, two price ticks, 14 fill sizes and four limits (112 cases),
 including exact successful bytes and rejection atomicity. New tests
 and independent review pending. No passive/mixed execution, live CPI,
 rent recovery, or default activation enabled.
+
+## Indexed passive and mixed execution
+
+Head 0a02247 received a clean exact-head review and existing empirical
+benchmarks passed. Core CI stopped at rustfmt, corrected at 0ff0b0e.
+Do not treat the new active differential cases as passed yet.
+
+Implement direct funded-range accounting (state only), redemption of
+principal and attributed fees to free custody, and passive swaps using
+only the occupied range rows and existing segmented pricing engine.
+Standalone swaps reject any executable-side active order. Mixed routes
+reuse two caller-owned compact buffers, enforce active-at-or-better-
+than-spot priority and next-active-price guards, check aggregate limits
+and both projected vault floors, and commit once. No full fixed-layout
+reconstruction. New tests exercise eight LPs, standalone swaps, active
+plus three passive legs in both directions, late-limit rollback, and
+redemption, with exact layout-6 state and output parity. SBF allocator
+and compute limits remain unmeasured. No live account authentication,
+CPI, rent changes or layout-7 dispatch yet. Remaining work: exact-head
+verification, bounded runtime profiling, initializer and authenticated
+resize/settlement processor, SDK and signed funded evidence.
