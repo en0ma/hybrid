@@ -511,9 +511,7 @@ pub fn claim_batch(
         credits[asset] = credits[asset]
             .checked_sub(amount)
             .ok_or(StateError::Corrupt)?;
-        debits[side] = debits[side]
-            .checked_sub(spent)
-            .ok_or(StateError::Corrupt)?;
+        debits[side] = debits[side].checked_sub(spent).ok_or(StateError::Corrupt)?;
         pending[index][side] = pending[index][side]
             .checked_sub(spent)
             .ok_or(StateError::Corrupt)?;
@@ -894,8 +892,8 @@ mod tests {
         );
         assert_eq!(batch, initial);
         assert_eq!(payouts, [sentinel; 3]);
-        let batch_len = claim_batch(&mut batch, used, &MARKET, &requests, vaults, &mut payouts)
-            .unwrap();
+        let batch_len =
+            claim_batch(&mut batch, used, &MARKET, &requests, vaults, &mut payouts).unwrap();
         let mut batch_reference = fixed.clone();
         let reference_payouts = HotPassiveMarket::load(&mut batch_reference, &MARKET)
             .unwrap()
