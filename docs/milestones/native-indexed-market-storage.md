@@ -573,3 +573,18 @@ LP positions, redeemed with principal; splitting passive legs
 cannot reduce the protocol's three quote atoms from active fills.
 Restore exact final protocol balances [2,3] for both layouts.
 No runtime or financial checks relaxed. Full funded rerun pending.
+
+## Claimant-funded settlement diagnostic
+
+7da852b passed all eight funded lanes (48399235065), including
+four-leg mixed buy (55150 CU), wrong-asset rollback (8709 CU)
+and final LP withdrawal. Layout 8 settlement 75043 CU, lifecycle
+360775 CU, fees 60000/170000. Main Verification and PR Gate passed;
+empirical paired workflow still running at inspection.
+For the derived fee lane only, choose an already-required claimant
+as fee payer for each batch, including the failed batch. Preserve
+all eight owner signatures, sponsor identity, token destinations,
+ALT and rent checks. Record actual fee payer per receipt and normalize
+sponsor rent ledger using only fees actually paid by sponsor.
+Expected successful settlement fees 50000, lifecycle 160000 lamports;
+not measured yet. Other lanes unchanged. No runtime or default change.

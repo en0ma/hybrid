@@ -26,6 +26,7 @@ const actor=()=>Keypair.generate();
 const feeOptimized=process.env.M87_INDEXED_FEE_OPTIMIZED==="1";
 const derivedPending=process.env.M87_INDEXED_DERIVED_PENDING==="1";
 const layout=derivedPending?8:7;
+const claimantPays=derivedPending&&feeOptimized;
 const [payer,independentSponsor,market,baseKeypair,quoteKeypair,taker]=Array.from({length:6},actor);
 const sponsor=feeOptimized?payer:independentSponsor;
 const seedDomain=hash(market.publicKey.toBuffer()).slice(0,20);
@@ -37,7 +38,7 @@ const bm=actor().publicKey,qm=actor().publicKey;
 const actors=[...makers,taker].map(owner=>({owner,base:actor().publicKey,quote:actor().publicKey}));
 const [authority,authorityBump]=PublicKey.findProgramAddressSync([Buffer.from("vault-authority"),market.publicKey.toBuffer()],P);
 const elf=await readFile(process.env.M87_INDEXED_SBF_PATH);
-const report={kind:"m87-indexed-eight",variant:feeOptimized?"sponsor-payer-seeded":"separate-sponsor",head,layout,authorityBump,program:P.toBase58(),elfSha256:hash(elf),elfBytes:elf.length,genesis:await rpc.getGenesisHash(),receipts:[],snapshots:[],complete:false};
+const report={kind:"m87-indexed-eight",variant:claimantPays?"derived-claimant-payer":feeOptimized?"sponsor-payer-seeded":"separate-sponsor",head,layout,authorityBump,program:P.toBase58(),elfSha256:hash(elf),elfBytes:elf.length,genesis:await rpc.getGenesisHash(),receipts:[],snapshots:[],complete:false};
 await mkdir(".m87-indexed-evidence",{recursive:true});
 const save=()=>writeFile(".m87-indexed-evidence/"+(feeOptimized?"eight-fees":"eight")+".json",JSON.stringify(report,null,2)+"\n");
 async function cheat(method,params){
@@ -50,10 +51,10 @@ async function seed(key,owner,data){
  await cheat("surfnet_setAccount",[key.toBase58(),surfpoolAccountPayload({owner:owner.toBase58(),data},rent)]);
  const a=await rpc.getAccountInfo(key,"confirmed");fail(a?.owner.equals(owner)&&a.data.equals(data),"Fixture seed mismatch");
 }
-async function send(name,instructions,signers=[],expectedError=null,tables=[]){
+async function send(name,instructions,signers=[],expectedError=null,tables=[],feePayer=payer){
  const {blockhash}=await rpc.getLatestBlockhash("confirmed");
- const message=new TransactionMessage({payerKey:payer.publicKey,recentBlockhash:blockhash,instructions:[ComputeBudgetProgram.setComputeUnitLimit({units:400000+report.receipts.length}),...instructions]}).compileToV0Message(tables);
- const unique=[...new Map([payer,...signers].map(a=>[a.publicKey.toBase58(),a])).values()];
+ const message=new TransactionMessage({payerKey:feePayer.publicKey,recentBlockhash:blockhash,instructions:[ComputeBudgetProgram.setComputeUnitLimit({units:400000+report.receipts.length}),...instructions]}).compileToV0Message(tables);
+ const unique=[...new Map([feePayer,...signers].map(a=>[a.publicKey.toBase58(),a])).values()];
  fail(message.header.numRequiredSignatures===unique.length,"Unexpected signer count");
  const tx=new VersionedTransaction(message);tx.sign(unique);
  const wire=Buffer.from(tx.serialize()),signature=bs58.encode(tx.signatures[0]);
@@ -62,7 +63,7 @@ async function send(name,instructions,signers=[],expectedError=null,tables=[]){
  fail(JSON.stringify(sim.value.err)===JSON.stringify(expectedError),name+" unexpected simulation: "+JSON.stringify(sim.value.err)+" "+JSON.stringify(sim.value.logs));
  fail(await rpc.sendRawTransaction(wire,{maxRetries:0,skipPreflight:expectedError!==null})===signature,"Signature mismatch");
  const receipt=await waitForFinalized(rpc,signature,{expectedError});
- report.receipts.push({name,signature,slot:receipt.slot,wireSha256:hash(wire),wireBytes:wire.length,signers:unique.length,computeUnits:receipt.meta.computeUnitsConsumed,fee:receipt.meta.fee,error:receipt.meta.err,logs:receipt.meta.logMessages});
+ report.receipts.push({name,signature,slot:receipt.slot,wireSha256:hash(wire),wireBytes:wire.length,feePayer:feePayer.publicKey.toBase58(),signers:unique.length,computeUnits:receipt.meta.computeUnitsConsumed,fee:receipt.meta.fee,error:receipt.meta.err,logs:receipt.meta.logMessages});
  console.log(JSON.stringify(report.receipts.at(-1)));
  await save();
 }
@@ -78,7 +79,7 @@ const batch=(indices,wrong=false)=>ix([
 // For the co-sponsor variant, distinguish the sponsor's market-rent
 // movements from its separate transaction fees and lookup-table rent.
 // Never substitute normalized balances for actual account observations.
-const totalFees=()=>report.receipts.reduce((sum,r)=>sum+r.fee,0);
+const totalFees=()=>report.receipts.filter(r=>r.feePayer===sponsor.publicKey.toBase58()).reduce((sum,r)=>sum+r.fee,0);
 const normalizedSponsor=lamports=>lamports+(feeOptimized?totalFees()+(report.lookupTable?.lamports||0):0);
 async function snapshot(name,bytes,expectedBase,expectedQuote,paidCount){
  const keys=[market.publicKey,sponsor.publicKey,base.publicKey,quote.publicKey,...actors.flatMap(a=>[a.base,a.quote])];
@@ -148,21 +149,21 @@ try{
  const pending=await snapshot("pending",derivedPending?1684:1812,0,808,0);
  fail(resting.sponsorMarketRentLedger-pending.sponsorMarketRentLedger===pending.marketRent-resting.marketRent,"Execution rent mismatch");
  const first=[0,1,2,3,4,5],last=[6,7];
- await send("bad-last-batch",[batch(first,true)],makers.slice(0,6),{InstructionError:[1,"InvalidAccountData"]},[lookup]);
+ await send("bad-last-batch",[batch(first,true)],makers.slice(0,6),{InstructionError:[1,"InvalidAccountData"]},[lookup],claimantPays?makers[0]:payer);
  const failed=await snapshot("bad-batch-rollback",derivedPending?1684:1812,0,808,0);
  fail(failed.marketHash===pending.marketHash&&failed.sponsorMarketRentLedger===pending.sponsorMarketRentLedger,"Bad batch changed state");
- await send("batch-6",[batch(first)],makers.slice(0,6),null,[lookup]);
+ await send("batch-6",[batch(first)],makers.slice(0,6),null,[lookup],claimantPays?makers[0]:payer);
  const six=await snapshot("six-paid",derivedPending?1684:1716,0,208,6);
  fail(six.sponsorMarketRentLedger-pending.sponsorMarketRentLedger===pending.marketRent-six.marketRent,"Six claim refund mismatch");
- await send("batch-2",[batch(last)],makers.slice(6),null,[lookup]);
+ await send("batch-2",[batch(last)],makers.slice(6),null,[lookup],claimantPays?makers[6]:payer);
  const paid=await snapshot("paid",1684,0,8,8);
  fail(paid.sponsorMarketRentLedger-six.sponsorMarketRentLedger===six.marketRent-paid.marketRent,"Final refund mismatch");
  const success=report.receipts.filter(r=>r.error===null),settle=success.filter(r=>["execute","batch-6","batch-2"].includes(r.name));
  if(feeOptimized){
   fail(success.filter(r=>r.name==="vault-init").every(r=>r.signers===1),"Seeded vault signature mismatch");
   fail(success.filter(r=>r.name.startsWith("maker-setup-")).every(r=>r.signers===2),"Sponsor/payer signature mismatch");
-  fail(settle[0].signers===2&&settle[1].signers===7&&settle[2].signers===3,"Settlement signature mismatch");
-  fail(success.reduce((n,r)=>n+r.fee,0)===170000,"Unexpected optimized lifecycle network fees");
+  fail(settle[0].signers===2&&settle[1].signers===(claimantPays?6:7)&&settle[2].signers===(claimantPays?2:3),"Settlement signature mismatch");
+  fail(success.reduce((n,r)=>n+r.fee,0)===(claimantPays?160000:170000),"Unexpected optimized lifecycle network fees");
  }
  const totals=rows=>({transactions:rows.length,computeUnits:rows.reduce((n,r)=>n+r.computeUnits,0),feesLamports:rows.reduce((n,r)=>n+r.fee,0),wireBytes:rows.reduce((n,r)=>n+r.wireBytes,0),maxPacketBytes:Math.max(...rows.map(r=>r.wireBytes))});
  report.metrics={settlement:totals(settle),fullLifecycleIncludingLookup:totals(success),lookupSetup:totals(success.filter(r=>r.name.startsWith("alt-"))),footprint:{resting:resting.footprintBytes,pending:pending.footprintBytes,paid:paid.footprintBytes,restingLamports:resting.footprintLamports,paidLamports:paid.footprintLamports},failedTransactions:totals(report.receipts.filter(r=>r.error!==null)),scope:"isolated indexed diagnostic; not paired Manifest acceptance; lookup rent reported separately"};
