@@ -6,6 +6,9 @@ use solana_program::{
 };
 
 pub fn process(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> ProgramResult {
+    if matches!(data.first(), Some(6..=9 | 12..=14 | 47)) {
+        return super::indexed_market_probe::process(program_id, accounts, data);
+    }
     if matches!(data.first(), Some(1..=3)) {
         return resize_snapshot(program_id, accounts, data);
     }

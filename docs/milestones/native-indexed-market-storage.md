@@ -158,3 +158,22 @@ recovery. The runtime adapter must derive next state only from authenticated
 instructions, source observations from actual accounts/sysvars, perform
 System CPI for growth, resize and refund, verify token CPI balances and
 rollback on failure. Layout-7 remains excluded from default dispatch.
+
+## Isolated signed runtime slice
+
+04ae60e passed all five PR workflows and clean independent review.
+Extend the existing isolated compact-storage probe ELF (not default)
+with explicit layout-7 initialization (47,7,count,sqrt), signed seat
+registration (12), placement/cancellation (6–9) with trailing u64
+growth cap, and classic SPL TransferChecked deposits/withdrawals
+(13/14, asset,index,generation,amount). Initialization validates
+distinct graph, canonical vault PDA, mint/vault shape, empty vaults,
+rent and both market/sponsor signatures. Ordinary growth uses actual
+Rent::get, signed System transfer, AccountInfo::resize, bound refund,
+surplus preservation and exact post-lamport checks. Collateral validates
+the actual two vaults and external token account and verifies exact
+post-CPI balances and floors. All errors propagate to runtime rollback.
+No arbitrary replacement or new default dispatch. The isolated
+entrypoint accepts only this subset, not trade/claim/passive routes yet.
+A dedicated signed funded fixture and exact ELF verification remain
+required before claiming live resize or token CPI evidence.

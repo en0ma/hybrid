@@ -41,6 +41,8 @@ compile_error!(
 #[cfg(all(feature = "m87-compact-storage-probe", not(feature = "no-entrypoint")))]
 mod compact_storage_probe;
 #[cfg(all(feature = "m87-compact-storage-probe", not(feature = "no-entrypoint")))]
+mod indexed_market_probe;
+#[cfg(all(feature = "m87-compact-storage-probe", not(feature = "no-entrypoint")))]
 use compact_storage_probe::process as process_compact_storage_probe;
 #[cfg(all(feature = "m87-compact-storage-probe", not(feature = "no-entrypoint")))]
 solana_program::entrypoint!(process_compact_storage_probe);
