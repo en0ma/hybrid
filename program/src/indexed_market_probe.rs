@@ -146,10 +146,7 @@ fn commit_resize<'a>(
     cap: u64,
 ) -> ProgramResult {
     sponsor_account(sponsor)?;
-    if market.key == sponsor.key
-        || system.key != &Pubkey::default()
-        || !system.executable
-    {
+    if market.key == sponsor.key || system.key != &Pubkey::default() || !system.executable {
         return Err(ProgramError::InvalidAccountData);
     }
     let rent = Rent::get()?;
@@ -345,7 +342,15 @@ fn collateral(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> Pro
         bump_seed.as_slice(),
     ];
     if deposit {
-        transfer_checked(external, mint, vault, maker, token, (amount, decimals), None)?;
+        transfer_checked(
+            external,
+            mint,
+            vault,
+            maker,
+            token,
+            (amount, decimals),
+            None,
+        )?;
     } else {
         transfer_checked(
             vault,
@@ -384,11 +389,7 @@ fn collateral(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> Pro
     Ok(())
 }
 
-pub(super) fn process(
-    program_id: &Pubkey,
-    accounts: &[AccountInfo],
-    data: &[u8],
-) -> ProgramResult {
+pub(super) fn process(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> ProgramResult {
     match data.first() {
         Some(47) => initialize(program_id, accounts, data),
         Some(6..=9 | 12) => ordinary(program_id, accounts, data),
