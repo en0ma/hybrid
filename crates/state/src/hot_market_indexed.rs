@@ -431,6 +431,138 @@ pub fn claim(
     ))
 }
 
+/// Atomic indexed batch claims, without decoding or copying the market.
+/// Plan on the original immutable view, accumulating bounded per-seat
+/// debits, per-epoch claim masks and per-asset credits. No writes until
+/// every row and both vault floors have passed. Historical rows remain
+/// intact. The caller must authenticate all signers and destinations and
+/// perform the actual token transfers atomically.
+pub fn claim_batch(
+    data: &mut [u8],
+    used: usize,
+    market: &[u8; 32],
+    requests: &[HotBatchClaim],
+    vaults: [u64; 2],
+    payouts: &mut [HotBatchPayout],
+) -> Result<usize, StateError> {
+    if requests.is_empty()
+        || requests.len() > HOT_BATCH_CLAIM_MAX
+        || payouts.len() != requests.len()
+    {
+        return Err(StateError::Corrupt);
+    }
+    let view = IndexedMarket::load(data.get(..used).ok_or(StateError::BufferSize)?, market)?;
+    view.validate_liabilities()?;
+    let mut floors = view.floors()?;
+    if vaults[0] < floors[0] || vaults[1] < floors[1] {
+        return Err(StateError::Unauthorized);
+    }
+    let mut credits = [get_u64(view.data, 192), get_u64(view.data, 200)];
+    let mut debits = [get_u64(view.data, 272), get_u64(view.data, 280)];
+    let mut pending = [[0u64; 2]; 8];
+    let mut claimed = [0u64; HOT_LAZY_EPOCHS];
+    let mut epoch_offsets = [0usize; HOT_LAZY_EPOCHS];
+    let mut ids = [0u64; HOT_LAZY_EPOCHS];
+    let pending_mask = view.masks[2];
+    let epoch_mask = view.masks[3];
+    let mut next_mask = pending_mask;
+    for (i, amounts) in pending.iter_mut().enumerate().take(view.count) {
+        if let Some(row) = view.row(Record::Pending, i)? {
+            *amounts = [get_u64(row, 0), get_u64(row, 8)];
+        }
+    }
+    for (slot, id) in ids.iter_mut().enumerate() {
+        if let Some(epoch) = view.row(Record::Epoch, slot)? {
+            *id = get_u64(epoch, 0);
+            claimed[slot] = get_u64(epoch, 48);
+            epoch_offsets[slot] = view.locate(Record::Epoch, slot)?.1;
+        }
+    }
+    let mut staged = [HotBatchPayout {
+        asset: 0,
+        amount: 0,
+        floors: [0, 0],
+    }; HOT_BATCH_CLAIM_MAX];
+    for (j, request) in requests.iter().enumerate() {
+        let index = usize::from(request.index);
+        if index >= view.count || request.epoch == 0 || request.generation == 0 {
+            return Err(StateError::Corrupt);
+        }
+        let slot = ids
+            .iter()
+            .position(|id| *id == request.epoch)
+            .ok_or(StateError::NotFound)?;
+        let epoch = view.row(Record::Epoch, slot)?.ok_or(StateError::Corrupt)?;
+        let row = view
+            .row(Record::EpochRow(slot), index)?
+            .ok_or(StateError::InvalidOwner)?;
+        let bit = 1u64 << index;
+        if claimed[slot] & bit != 0
+            || request.owner == [0; 32]
+            || row[..32] != request.owner
+            || get_u64(row, 32) != request.generation
+        {
+            return Err(StateError::InvalidOwner);
+        }
+        let side = usize::from(epoch[8]);
+        let asset = 1 - side;
+        let spent = get_u64(row, 56);
+        let amount = get_u64(row, 64);
+        credits[asset] = credits[asset]
+            .checked_sub(amount)
+            .ok_or(StateError::Corrupt)?;
+        debits[side] = debits[side]
+            .checked_sub(spent)
+            .ok_or(StateError::Corrupt)?;
+        pending[index][side] = pending[index][side]
+            .checked_sub(spent)
+            .ok_or(StateError::Corrupt)?;
+        floors[asset] = floors[asset]
+            .checked_sub(amount)
+            .ok_or(StateError::Corrupt)?;
+        claimed[slot] |= bit;
+        if pending[index] == [0, 0] {
+            next_mask &= !(1u32 << index);
+        }
+        staged[j] = HotBatchPayout {
+            asset: asset as u8,
+            amount,
+            floors,
+        };
+    }
+    // Offsets are from the validated pre-state. First update epoch bits
+    // at their original positions, then compact the pending section once.
+    // Every deletion is before every epoch; the whole suffix moves as
+    // one contiguous region. There is no fallible work after this point.
+    let pending_start = view.starts[2];
+    let pending_end = view.starts[3];
+    let removed = (pending_mask & !next_mask).count_ones() as usize * 16;
+    let next_used = used - removed;
+    for (slot, bits) in claimed.iter().enumerate() {
+        if epoch_mask & (1 << slot) != 0 {
+            put_u64(data, epoch_offsets[slot] + 48, *bits);
+        }
+    }
+    let mut dest = pending_start;
+    for (i, amounts) in pending.iter().enumerate() {
+        if next_mask & (1 << i) != 0 {
+            put_u64(data, dest, amounts[0]);
+            put_u64(data, dest + 8, amounts[1]);
+            dest += 16;
+        }
+    }
+    data.copy_within(pending_end..used, dest);
+    data[next_used..used].fill(0);
+    let m = mask_at(2);
+    data[m..m + 4].copy_from_slice(&next_mask.to_le_bytes());
+    for asset in 0..2 {
+        put_u64(data, 192 + asset * 8, credits[asset]);
+        put_u64(data, 272 + asset * 8, debits[asset]);
+    }
+    payouts.copy_from_slice(&staged[..requests.len()]);
+    Ok(next_used)
+}
+
 /// Storage edit only, for exclusively owned transition scratch or an
 /// already resized account in a future authenticated transaction. 'used'
 /// is the exact logical length; capacity tail is disposable. All errors
@@ -740,6 +872,43 @@ mod tests {
             owner: [8; 32],
             ..requests[0]
         };
+        let mut batch = indexed.clone();
+        let sentinel = HotBatchPayout {
+            asset: 255,
+            amount: u64::MAX,
+            floors: [u64::MAX; 2],
+        };
+        let mut payouts = [sentinel; 3];
+        let mut invalid = requests;
+        invalid[2] = requests[0];
+        assert_eq!(
+            claim_batch(&mut batch, used, &MARKET, &invalid, vaults, &mut payouts),
+            Err(StateError::InvalidOwner)
+        );
+        assert_eq!(batch, initial);
+        assert_eq!(payouts, [sentinel; 3]);
+        invalid[2] = wrong;
+        assert_eq!(
+            claim_batch(&mut batch, used, &MARKET, &invalid, vaults, &mut payouts),
+            Err(StateError::InvalidOwner)
+        );
+        assert_eq!(batch, initial);
+        assert_eq!(payouts, [sentinel; 3]);
+        let batch_len = claim_batch(&mut batch, used, &MARKET, &requests, vaults, &mut payouts)
+            .unwrap();
+        let mut batch_reference = fixed.clone();
+        let reference_payouts = HotPassiveMarket::load(&mut batch_reference, &MARKET)
+            .unwrap()
+            .claim_batch(&requests, vaults)
+            .unwrap();
+        assert_eq!(payouts.as_slice(), reference_payouts.as_slice());
+        let mut expected_batch = vec![0; MAX_INDEXED_BYTES];
+        let expected_batch_len =
+            import_fixed(&mut batch_reference, &MARKET, &SPONSOR, &mut expected_batch).unwrap();
+        assert_eq!(batch_len, expected_batch_len);
+        assert_eq!(&batch[..batch_len], &expected_batch[..expected_batch_len]);
+        assert!(batch[batch_len..used].iter().all(|byte| *byte == 0));
+
         assert_eq!(
             claim(&mut indexed, used, &MARKET, wrong, vaults),
             Err(StateError::InvalidOwner)

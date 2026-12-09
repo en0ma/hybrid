@@ -67,3 +67,21 @@ recovery. Ordinary active seat/order accounting, batch atomicity,
 passive/mixed transitions, on-chain account authentication, signed
 growth and shrink, and funded exact-head CU/rent tests remain. No new
 default layout selection. No production authorization.
+
+## Atomic indexed batch claims
+
+Head 6150f2e passed core CI and independent review; the review gate
+rejected draft status. Add a bounded batch planner on the immutable
+indexed view. It stages at most eight payouts, four epoch bitmaps and
+eight pending pairs, with checked reserve and floor reductions and
+duplicate-claim rejection. Only after all rows validate does it update
+epoch bits, compact the pending section once, shift the remaining suffix
+once and publish payouts. No fixed-layout reconstruction or full-account
+scratch buffer. Historical rosters are retained. Tests compare payouts and
+exact bytes to the layout-6 batch reference and require unchanged
+account/output on late invalid owner or duplicate claim.
+
+Ready for review does not enable layout 7, imply funded rent recovery
+or authorize merge of an incomplete live trading implementation.
+Direct active order transitions, passive/mixed execution, on-chain
+authentication and actual resize remain outstanding under #87.
