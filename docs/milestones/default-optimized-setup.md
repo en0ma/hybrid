@@ -39,3 +39,19 @@ No on-chain code changes in this initial increment.
 Keep #87 open: allocated footprint/rent, serial/partial/stress CU,
 packet/fee parity and differentiated workload acceptance remain.
 M85 independent production security/launch authorization separate.
+
+
+## Exact-head verification and benchmark build identity (2026-12-09)
+
+Head 3a628bf passed all eight ordinary PR workflows and clean independent
+code review. All 12 funded setup probes passed in run
+[48175754602](https://github.com/en0ma/hybrid/actions/runs/48175754602),
+but the strict comparison correctly rejected mixed Hybrid ELF hashes
+(0b6a3e64… and d45a0f84…). Manifest ELF hash was identical. Do not
+attribute the divergence to any specific compiler or runner variable
+without evidence, and do not aggregate this run into a competitive claim.
+Build the ordinary default and pinned Manifest executables once in a
+dedicated job, seal both ELFs, Surfpool and head identity with SHA-256,
+then download and verify the same artifact in every paired probe.
+Keep exact-head, bytecode and identical-build auditor checks unchanged.
+New complete distribution verification pending.
