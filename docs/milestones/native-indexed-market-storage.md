@@ -390,3 +390,29 @@ fees projected 65000 to 60000. These are not measurements or
 acceptance; six independent maker signatures remain mandatory.
 ALT rent/setup remains separately accounted. The original fixture
 and fee variant have separate runners and exact-head artifacts.
+
+## Isolated native indexed backend
+
+bab61d7 passed all seven PR checks, independent review and all
+three funded lanes (48346511327). Separate-sponsor settlement
+107308 CU / 65000 lamports; co-sponsor seeded settlement 107304
+CU / 60000 lamports / 2136 wire bytes. Successful lifecycle
+452426 CU / 170000 lamports / 10480 wire bytes in fee lane;
+failed batch separately 19503 CU / 35000 lamports. Resting
+1694 B, pending 2142 B, paid 2014 B unchanged.
+
+Port the isolated indexed instruction graph to Pinocchio 0.10.2,
+using the existing dependency's checked AccountView borrow/resize
+API, actual runtime Rent, checked native System transfer and SPL
+TransferChecked, with stack-bounded PDA signer seeds. Preserve
+account aliases, exact lengths, owner/signer/writable/executable
+checks, token balances, growth cap, refunds and error mapping.
+No raw-pointer adapter, unchecked resizing or arbitrary replacement
+bytes. Same shared indexed financial state machine and instruction
+formats. The initial separate native module deliberately mirrors
+the AccountInfo control for independent comparison; consolidate
+common runtime checks only after verified parity. Isolated feature
+m87-native-indexed-probe cannot be combined with default entrypoints.
+Funded matrix now runs all three fixtures on both backends, using
+separate exact-head artifacts. Native SBF build, funded parity and
+CU improvements not yet verified. No default dispatch change.

@@ -20,6 +20,8 @@ test-sbf = []
 cu-profile = []
 # Isolated, read-only codec measurement ELF. Never deploy.
 m87-compact-storage-probe = ["hybrid-state/compact-storage-probe"]
+# Isolated native layout-7 runtime, same ABI as AccountInfo control.
+m87-native-indexed-probe = ["dep:pinocchio", "dep:pinocchio-token", "hybrid-state/compact-storage-probe"]
 # Research only: not part of production/default builds.
 cu-cached-pda = []
 cu-inplace-book = []
