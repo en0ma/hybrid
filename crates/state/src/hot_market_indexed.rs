@@ -323,7 +323,8 @@ impl<'a> IndexedMarket<'a> {
     /// Also validate the LP liability ledger. Ordinary order and seat
     /// balance transitions require their own reconciliation before dispatch.
     pub fn validate_liabilities(&self) -> Result<u8, StateError> {
-        self.validate_liabilities_and_pending().map(|(slots, _)| slots)
+        self.validate_liabilities_and_pending()
+            .map(|(slots, _)| slots)
     }
 
     fn validate_liabilities_and_pending(&self) -> Result<(u8, [[u64; 2]; 8]), StateError> {
@@ -2335,7 +2336,10 @@ mod tests {
         let new = execute_active(&mut derived, used, &MARKET, request, &mut scratch).unwrap();
         assert_eq!(old.used, new.used + 128);
         assert_eq!(new.used + 330, 2014);
-        assert_eq!((old.quote, old.floors, old.epochs), (new.quote, new.floors, new.epochs));
+        assert_eq!(
+            (old.quote, old.floors, old.epochs),
+            (new.quote, new.floors, new.epochs)
+        );
         assert_eq!(&derived[..new.used], derived_reference(&legacy[..old.used]));
         let requests: Vec<_> = (0..8u16)
             .map(|index| HotBatchClaim {
@@ -2345,12 +2349,30 @@ mod tests {
                 owner: [7 + index as u8; 32],
             })
             .collect();
-        let mut a = [HotBatchPayout { asset: 0, amount: 0, floors: [0, 0] }; 8];
+        let mut a = [HotBatchPayout {
+            asset: 0,
+            amount: 0,
+            floors: [0, 0],
+        }; 8];
         let mut b = a;
-        let len = claim_batch(&mut legacy, old.used, &MARKET, &requests, old.floors, &mut a)
-            .unwrap();
-        let compact_len =
-            claim_batch(&mut derived, new.used, &MARKET, &requests, new.floors, &mut b).unwrap();
+        let len = claim_batch(
+            &mut legacy,
+            old.used,
+            &MARKET,
+            &requests,
+            old.floors,
+            &mut a,
+        )
+        .unwrap();
+        let compact_len = claim_batch(
+            &mut derived,
+            new.used,
+            &MARKET,
+            &requests,
+            new.floors,
+            &mut b,
+        )
+        .unwrap();
         assert_eq!(a, b);
         assert_eq!(compact_len, new.used);
         assert_eq!(len, compact_len);
@@ -2363,7 +2385,14 @@ mod tests {
         assert_eq!(derived, original);
         // Derived layout cannot accept a persisted pending row or mask.
         assert_eq!(
-            edit_row(&mut derived, compact_len, &MARKET, Record::Pending, 0, Some(&[1; 16])),
+            edit_row(
+                &mut derived,
+                compact_len,
+                &MARKET,
+                Record::Pending,
+                0,
+                Some(&[1; 16])
+            ),
             Err(StateError::Corrupt)
         );
         assert_eq!(derived, original);
@@ -2589,7 +2618,14 @@ mod tests {
         let before_derived = derived.clone();
         let mut derived_payouts = [sentinel; 3];
         assert_eq!(
-            claim_batch(&mut derived, derived_len, &MARKET, &invalid, vaults, &mut derived_payouts),
+            claim_batch(
+                &mut derived,
+                derived_len,
+                &MARKET,
+                &invalid,
+                vaults,
+                &mut derived_payouts
+            ),
             Err(StateError::InvalidOwner)
         );
         assert_eq!(derived, before_derived);
