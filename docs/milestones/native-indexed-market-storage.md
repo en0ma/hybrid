@@ -85,3 +85,18 @@ Ready for review does not enable layout 7, imply funded rent recovery
 or authorize merge of an incomplete live trading implementation.
 Direct active order transitions, passive/mixed execution, on-chain
 authentication and actual resize remain outstanding under #87.
+
+## Ordinary indexed trading transitions
+
+Head 9714a0d passed exact-head Main Verification and clean independent
+review. Add ordinary custody/lock reconciliation, including unique
+append-only seat owners, order sequences, same-maker price ticks, crossed
+book rejection, per-seat resting locks and aggregate ordinary custody.
+Direct registration, collateral deposit/withdrawal, place and cancel
+operate on indexed records, preserving epoch and LP ledgers. All fallible
+arithmetic, authorization and capacity checks precede mutation. Pending
+spent balances cannot be withdrawn or cancelled. Tests compare exact
+bytes and floor outputs with layout 6, exercise both sides, and require
+unchanged state on duplicate owner/tick, wrong sequence and locked
+withdrawal. State-only; matching/fill and funded processor integration
+remain outstanding. No default activation or acceptance claim.

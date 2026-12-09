@@ -310,6 +310,110 @@ impl<'a> IndexedMarket<'a> {
         ])
     }
 
+    /// Reconcile ordinary custody and resting locks independently of the
+    /// historical pending ledger. Pending spent collateral is NOT part of
+    /// ordinary custody and can never be cancelled or withdrawn.
+    pub fn validate_active(&self) -> Result<(), StateError> {
+        let mut totals = [0u64; 2];
+        let mut owners = [[0u8; 32]; 8];
+        let mut locks = [[0u64; 2]; 8];
+        let mut sequences = [0u64; 32];
+        let mut prices = [[0u128; 2]; 16];
+        let mut best_ask = None;
+        let mut best_bid = None;
+        for (i, owner) in owners.iter_mut().enumerate().take(self.count) {
+            let Some(seat) = self.row(Record::Seat, i)? else {
+                continue;
+            };
+            if seat[..32] == [0; 32] || get_u64(seat, 32) != 1 {
+                return Err(StateError::Corrupt);
+            }
+            owner.copy_from_slice(&seat[..32]);
+            for (asset, total) in totals.iter_mut().enumerate() {
+                checked_accumulate(total, get_u64(seat, 40 + asset * 16))?;
+                checked_accumulate(total, get_u64(seat, 48 + asset * 16))?;
+            }
+        }
+        for (i, owner) in owners.iter().enumerate().take(self.count) {
+            if *owner != [0; 32] && owners[..i].contains(owner) {
+                return Err(StateError::Corrupt);
+            }
+        }
+        let per_side = self.count * MULTI_ORDER_SLOTS;
+        let next_sequence = get_u64(self.data, 288);
+        for (i, sequence) in sequences.iter_mut().enumerate().take(per_side * 2) {
+            let Some(row) = self.row(Record::Order, i)? else {
+                continue;
+            };
+            let side = i / per_side;
+            let seat = (i % per_side) / MULTI_ORDER_SLOTS;
+            let price = get_u128(row, 0);
+            let qty = get_u64(row, 32);
+            *sequence = get_u64(row, 40);
+            if owners[seat] == [0; 32] || *sequence >= next_sequence {
+                return Err(StateError::Corrupt);
+            }
+            hot_validate_row(AskEntry {
+                price_x64: price,
+                sqrt_price_x64: get_u128(row, 16),
+                base_qty: qty,
+                sequence: *sequence,
+            })?;
+            let pair = &mut prices[side * self.count + seat];
+            if pair.contains(&price) {
+                return Err(StateError::Corrupt);
+            }
+            pair[i % MULTI_ORDER_SLOTS] = price;
+            let lock = order_lock(side, qty, price)?;
+            checked_accumulate(&mut locks[seat][side], lock)?;
+            if side == 0 {
+                best_ask = Some(best_ask.map_or(price, |p: u128| p.min(price)));
+            } else {
+                best_bid = Some(best_bid.map_or(price, |p: u128| p.max(price)));
+            }
+        }
+        for (i, sequence) in sequences.iter().enumerate() {
+            if *sequence != 0 && sequences[..i].contains(sequence) {
+                return Err(StateError::Corrupt);
+            }
+        }
+        if matches!((best_ask, best_bid), (Some(ask), Some(bid)) if bid >= ask) {
+            return Err(StateError::Corrupt);
+        }
+        for (i, expected) in locks.iter().enumerate().take(self.count) {
+            let actual = self
+                .row(Record::Seat, i)?
+                .map_or([0, 0], |row| [get_u64(row, 48), get_u64(row, 64)]);
+            if *expected != actual {
+                return Err(StateError::Corrupt);
+            }
+        }
+        if totals != [get_u64(self.data, 176), get_u64(self.data, 184)] {
+            return Err(StateError::Corrupt);
+        }
+        Ok(())
+    }
+
+    fn authenticated_seat(&self, identity: SeatIdentity) -> Result<usize, StateError> {
+        let i = usize::from(identity.index);
+        if i >= self.count || identity.generation == 0 {
+            return Err(StateError::Corrupt);
+        }
+        let row = self.row(Record::Seat, i)?.ok_or(StateError::InvalidOwner)?;
+        if identity.owner == [0; 32]
+            || row[..32] != identity.owner
+            || get_u64(row, 32) != identity.generation
+        {
+            return Err(StateError::InvalidOwner);
+        }
+        Ok(self.locate(Record::Seat, i)?.1)
+    }
+
+    fn validate_ordinary(&self) -> Result<(), StateError> {
+        self.validate_liabilities()?;
+        self.validate_active()
+    }
+
     /// Explicit exhaustive structural validation for import and audit.
     /// Hot row lookup does not substitute this for financial validation.
     pub fn validate_rows(&self) -> Result<(), StateError> {
@@ -328,6 +432,238 @@ impl<'a> IndexedMarket<'a> {
 fn checked_accumulate(total: &mut u64, amount: u64) -> Result<(), StateError> {
     *total = total.checked_add(amount).ok_or(StateError::Corrupt)?;
     Ok(())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SeatIdentity {
+    pub index: u16,
+    pub generation: u64,
+    pub owner: [u8; 32],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CollateralChange {
+    pub seat: SeatIdentity,
+    pub asset: u8,
+    pub amount: u64,
+    pub deposit: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OrderRequest {
+    pub seat: SeatIdentity,
+    pub bid: bool,
+    pub qty: u64,
+    pub price: u128,
+    pub sqrt: u128,
+}
+
+fn order_lock(side: usize, qty: u64, price: u128) -> Result<u64, StateError> {
+    let lock = if side == 1 {
+        hybrid_engine::quote_for_base_at_price(qty, price)
+            .map_err(|_| StateError::InvalidAsk)?
+    } else {
+        qty
+    };
+    if lock == 0 {
+        return Err(StateError::InvalidAsk);
+    }
+    Ok(lock)
+}
+
+/// Register a previously unused seat. The caller must authenticate the
+/// signer and fund growth before persisting the returned exact length.
+pub fn register_seat(
+    data: &mut [u8],
+    used: usize,
+    market: &[u8; 32],
+    index: u16,
+    owner: &[u8; 32],
+) -> Result<usize, StateError> {
+    let view = IndexedMarket::load(data.get(..used).ok_or(StateError::BufferSize)?, market)?;
+    view.validate_ordinary()?;
+    let index = usize::from(index);
+    if index >= view.count || *owner == [0; 32] {
+        return Err(StateError::Corrupt);
+    }
+    if view.row(Record::Seat, index)?.is_some() {
+        return Err(StateError::InvalidOwner);
+    }
+    for i in 0..view.count {
+        if view
+            .row(Record::Seat, i)?
+            .is_some_and(|row| row[..32] == *owner)
+        {
+            return Err(StateError::InvalidOwner);
+        }
+    }
+    let mut row = [0; SEAT];
+    row[..32].copy_from_slice(owner);
+    put_u64(&mut row, 32, 1);
+    edit_row(data, used, market, Record::Seat, index, Some(&row))
+}
+
+/// State-only deposit or withdrawal. Both actual pre-CPI vaults and
+/// projected post-CPI floors must cover all liabilities. Only free
+/// collateral can be withdrawn; pending and resting locks are untouched.
+pub fn transfer_collateral(
+    data: &mut [u8],
+    used: usize,
+    market: &[u8; 32],
+    change: CollateralChange,
+    vaults: [u64; 2],
+) -> Result<[u64; 2], StateError> {
+    let view = IndexedMarket::load(data.get(..used).ok_or(StateError::BufferSize)?, market)?;
+    view.validate_ordinary()?;
+    if change.asset > 1 || change.amount == 0 {
+        return Err(StateError::Corrupt);
+    }
+    let seat = view.authenticated_seat(change.seat)?;
+    let asset = usize::from(change.asset);
+    let free_offset = seat + 40 + asset * 16;
+    let total_offset = 176 + asset * 8;
+    let free = get_u64(view.data, free_offset);
+    let total = get_u64(view.data, total_offset);
+    let mut floors = view.floors()?;
+    if vaults[0] < floors[0] || vaults[1] < floors[1] {
+        return Err(StateError::Unauthorized);
+    }
+    let (free, total, floor, projected) = if change.deposit {
+        (
+            free.checked_add(change.amount).ok_or(StateError::Corrupt)?,
+            total.checked_add(change.amount).ok_or(StateError::Corrupt)?,
+            floors[asset]
+                .checked_add(change.amount)
+                .ok_or(StateError::Corrupt)?,
+            vaults[asset]
+                .checked_add(change.amount)
+                .ok_or(StateError::Corrupt)?,
+        )
+    } else {
+        (
+            free.checked_sub(change.amount).ok_or(StateError::Unauthorized)?,
+            total.checked_sub(change.amount).ok_or(StateError::Corrupt)?,
+            floors[asset]
+                .checked_sub(change.amount)
+                .ok_or(StateError::Corrupt)?,
+            vaults[asset]
+                .checked_sub(change.amount)
+                .ok_or(StateError::Unauthorized)?,
+        )
+    };
+    if projected < floor {
+        return Err(StateError::Unauthorized);
+    }
+    floors[asset] = floor;
+    put_u64(data, free_offset, free);
+    put_u64(data, total_offset, total);
+    Ok(floors)
+}
+
+/// Place a checked resting order in the same logical slot as layout 6.
+/// All fallible validation and space checks precede any seat mutation.
+pub fn place_order(
+    data: &mut [u8],
+    used: usize,
+    market: &[u8; 32],
+    request: OrderRequest,
+) -> Result<usize, StateError> {
+    let view = IndexedMarket::load(data.get(..used).ok_or(StateError::BufferSize)?, market)?;
+    view.validate_ordinary()?;
+    let seat = view.authenticated_seat(request.seat)?;
+    let seq = get_u64(view.data, 288);
+    AskEntry {
+        price_x64: request.price,
+        sqrt_price_x64: request.sqrt,
+        base_qty: request.qty,
+        sequence: seq,
+    }
+    .validate()?;
+    let next_sequence = seq.checked_add(1).ok_or(StateError::Corrupt)?;
+    let side = usize::from(request.bid);
+    let per_side = view.count * MULTI_ORDER_SLOTS;
+    let start = side * per_side + usize::from(request.seat.index) * MULTI_ORDER_SLOTS;
+    let mut target = None;
+    for i in start..start + MULTI_ORDER_SLOTS {
+        match view.row(Record::Order, i)? {
+            Some(row) if get_u128(row, 0) == request.price => {
+                return Err(StateError::InvalidAsk);
+            }
+            None if target.is_none() => target = Some(i),
+            _ => {}
+        }
+    }
+    let target = target.ok_or(StateError::Full)?;
+    let opposite = (1 - side) * per_side;
+    for i in opposite..opposite + per_side {
+        if let Some(row) = view.row(Record::Order, i)? {
+            let price = get_u128(row, 0);
+            if (request.bid && price <= request.price) || (!request.bid && price >= request.price) {
+                return Err(StateError::InvalidAsk);
+            }
+        }
+    }
+    let lock = order_lock(side, request.qty, request.price)?;
+    let free_offset = seat + 40 + side * 16;
+    let free = get_u64(view.data, free_offset)
+        .checked_sub(lock)
+        .ok_or(StateError::Unauthorized)?;
+    let locked = get_u64(view.data, free_offset + 8)
+        .checked_add(lock)
+        .ok_or(StateError::Corrupt)?;
+    let mut row = [0; ORDER];
+    put_u128(&mut row, 0, request.price);
+    put_u128(&mut row, 16, request.sqrt);
+    put_u64(&mut row, 32, request.qty);
+    put_u64(&mut row, 40, seq);
+    // Insertion is after all seat records, so their offsets are stable.
+    let next_used = edit_row(data, used, market, Record::Order, target, Some(&row))?;
+    put_u64(data, free_offset, free);
+    put_u64(data, free_offset + 8, locked);
+    put_u64(data, 288, next_sequence);
+    Ok(next_used)
+}
+
+/// Cancel only the authenticated resting sequence. Pending historical
+/// obligations stay in their own ledger, including for the same maker.
+pub fn cancel_order(
+    data: &mut [u8],
+    used: usize,
+    market: &[u8; 32],
+    identity: SeatIdentity,
+    bid: bool,
+    sequence: u64,
+) -> Result<usize, StateError> {
+    let view = IndexedMarket::load(data.get(..used).ok_or(StateError::BufferSize)?, market)?;
+    view.validate_ordinary()?;
+    let seat = view.authenticated_seat(identity)?;
+    if sequence == 0 {
+        return Err(StateError::NotFound);
+    }
+    let side = usize::from(bid);
+    let start = side * view.count * MULTI_ORDER_SLOTS
+        + usize::from(identity.index) * MULTI_ORDER_SLOTS;
+    let mut target = None;
+    for i in start..start + MULTI_ORDER_SLOTS {
+        if let Some(row) = view.row(Record::Order, i)? {
+            if get_u64(row, 40) == sequence {
+                target = Some((i, order_lock(side, get_u64(row, 32), get_u128(row, 0))?));
+                break;
+            }
+        }
+    }
+    let (target, lock) = target.ok_or(StateError::NotFound)?;
+    let free_offset = seat + 40 + side * 16;
+    let free = get_u64(view.data, free_offset)
+        .checked_add(lock)
+        .ok_or(StateError::Corrupt)?;
+    let locked = get_u64(view.data, free_offset + 8)
+        .checked_sub(lock)
+        .ok_or(StateError::Corrupt)?;
+    let next_used = edit_row(data, used, market, Record::Order, target, None)?;
+    put_u64(data, free_offset, free);
+    put_u64(data, free_offset + 8, locked);
+    Ok(next_used)
 }
 
 /// Direct indexed claim transition. This does not perform token CPIs,
@@ -958,6 +1294,150 @@ mod tests {
             );
             assert_eq!(indexed, before);
         }
+    }
+
+    #[test]
+    fn indexed_ordinary_transitions_match_fixed_and_reject_locked_withdrawal() {
+        let q = hybrid_engine::Q64;
+        let mut fixed = fixture(8);
+        let mut indexed = vec![0; MAX_INDEXED_BYTES];
+        let mut used = import_fixed(&mut fixed, &MARKET, &SPONSOR, &mut indexed).unwrap();
+        let mut vaults = [0, 0];
+        let ask = SeatIdentity {
+            index: 7,
+            generation: 1,
+            owner: [7; 32],
+        };
+        let bid = SeatIdentity {
+            index: 0,
+            generation: 1,
+            owner: [8; 32],
+        };
+        let compare = |fixed: &mut [u8], indexed: &[u8], used: usize| {
+            let mut expected = vec![0; MAX_INDEXED_BYTES];
+            let len = import_fixed(fixed, &MARKET, &SPONSOR, &mut expected).unwrap();
+            assert_eq!(used, len);
+            assert_eq!(&indexed[..used], &expected[..len]);
+            IndexedMarket::load(&indexed[..used], &MARKET)
+                .unwrap()
+                .validate_ordinary()
+                .unwrap();
+        };
+        for identity in [ask, bid] {
+            used = register_seat(&mut indexed, used, &MARKET, identity.index, &identity.owner)
+                .unwrap();
+            HotPassiveMarket::load(&mut fixed, &MARKET)
+                .unwrap()
+                .claim_seat(identity.index, &identity.owner)
+                .unwrap();
+            compare(&mut fixed, &indexed, used);
+            for asset in 0..2u8 {
+                let change = CollateralChange {
+                    seat: identity,
+                    asset,
+                    amount: 200,
+                    deposit: true,
+                };
+                let floors = transfer_collateral(&mut indexed, used, &MARKET, change, vaults)
+                    .unwrap();
+                let expected = HotPassiveMarket::load(&mut fixed, &MARKET)
+                    .unwrap()
+                    .credit(asset, identity.index, 1, &identity.owner, 200, vaults)
+                    .unwrap();
+                assert_eq!(floors, expected);
+                vaults[usize::from(asset)] += 200;
+                compare(&mut fixed, &indexed, used);
+            }
+        }
+        let orders = [
+            OrderRequest {
+                seat: ask,
+                bid: false,
+                qty: 100,
+                price: q * 4,
+                sqrt: q * 2,
+            },
+            OrderRequest {
+                seat: bid,
+                bid: true,
+                qty: 100,
+                price: q,
+                sqrt: q,
+            },
+        ];
+        for request in orders {
+            used = place_order(&mut indexed, used, &MARKET, request).unwrap();
+            HotPassiveMarket::load(&mut fixed, &MARKET)
+                .unwrap()
+                .place(
+                    request.bid,
+                    request.seat.index,
+                    1,
+                    &request.seat.owner,
+                    request.qty,
+                    request.price,
+                    request.sqrt,
+                )
+                .unwrap();
+            compare(&mut fixed, &indexed, used);
+        }
+        let before = indexed.clone();
+        let locked = CollateralChange {
+            seat: ask,
+            asset: 0,
+            amount: 101,
+            deposit: false,
+        };
+        assert_eq!(
+            transfer_collateral(&mut indexed, used, &MARKET, locked, vaults),
+            Err(StateError::Unauthorized)
+        );
+        assert_eq!(
+            place_order(&mut indexed, used, &MARKET, orders[0]),
+            Err(StateError::InvalidAsk)
+        );
+        assert_eq!(
+            register_seat(&mut indexed, used, &MARKET, 1, &ask.owner),
+            Err(StateError::InvalidOwner)
+        );
+        assert_eq!(
+            cancel_order(&mut indexed, used, &MARKET, ask, false, 2),
+            Err(StateError::NotFound)
+        );
+        assert_eq!(indexed, before);
+        for (request, sequence) in orders.into_iter().zip([1, 2]) {
+            used = cancel_order(
+                &mut indexed,
+                used,
+                &MARKET,
+                request.seat,
+                request.bid,
+                sequence,
+            )
+            .unwrap();
+            HotPassiveMarket::load(&mut fixed, &MARKET)
+                .unwrap()
+                .cancel(
+                    request.bid,
+                    request.seat.index,
+                    1,
+                    &request.seat.owner,
+                    sequence,
+                )
+                .unwrap();
+            compare(&mut fixed, &indexed, used);
+        }
+        let withdraw = CollateralChange {
+            amount: 200,
+            ..locked
+        };
+        let floors = transfer_collateral(&mut indexed, used, &MARKET, withdraw, vaults).unwrap();
+        let expected = HotPassiveMarket::load(&mut fixed, &MARKET)
+            .unwrap()
+            .debit(0, ask.index, 1, &ask.owner, 200, vaults)
+            .unwrap();
+        assert_eq!(floors, expected.floor_after);
+        compare(&mut fixed, &indexed, used);
     }
 
     #[test]
