@@ -235,7 +235,11 @@ pub fn edit_row(
         }
         (false, None) => return Ok(used),
     }
-    let mask = if row.is_some() { mask | bit } else { mask & !bit };
+    let mask = if row.is_some() {
+        mask | bit
+    } else {
+        mask & !bit
+    };
     let m = mask_at(section);
     data[m..m + 4].copy_from_slice(&mask.to_le_bytes());
     Ok(next)
@@ -285,7 +289,13 @@ pub fn import_fixed(
             HOT_LAZY_EPOCHS,
             epoch_width,
         ),
-        (Record::Range, suffix + 16, HOT_PASSIVE_ROW, count, HOT_PASSIVE_ROW),
+        (
+            Record::Range,
+            suffix + 16,
+            HOT_PASSIVE_ROW,
+            count,
+            HOT_PASSIVE_ROW,
+        ),
     ] {
         for i in 0..rows {
             let row = &fixed[start + i * stride..start + i * stride + width];
@@ -345,7 +355,13 @@ mod tests {
             (Record::Order, orders, ORDER, n * 4, ORDER),
             (Record::Pending, pending, 16, n, 16),
             (Record::Epoch, epochs, HOT_LAZY_EPOCH_HEADER, 4, stride),
-            (Record::Range, suffix + 16, HOT_PASSIVE_ROW, n, HOT_PASSIVE_ROW),
+            (
+                Record::Range,
+                suffix + 16,
+                HOT_PASSIVE_ROW,
+                n,
+                HOT_PASSIVE_ROW,
+            ),
         ];
         for slot in 0..4 {
             sections.push((
@@ -390,7 +406,9 @@ mod tests {
             {
                 let mut market = HotPassiveMarket::load(&mut fixed, &MARKET).unwrap();
                 let fill = 100 * n as u64;
-                let (_, floors, ids) = market.execute_active(false, fill, fill + fill / 100, vaults).unwrap();
+                let (_, floors, ids) = market
+                    .execute_active(false, fill, fill + fill / 100, vaults)
+                    .unwrap();
                 assert_eq!(ids, vec![1]);
                 vaults = floors;
             }
@@ -424,13 +442,35 @@ mod tests {
         assert_eq!(view.row(Record::Order, 31).unwrap(), Some(&order[..]));
         assert_eq!(view.row(Record::Seat, 1).unwrap(), None);
         let before = data.clone();
-        assert!(edit_row(&mut data[..used], used, &MARKET, Record::Seat, 1, Some(&first)).is_err());
-        assert!(edit_row(&mut data, used, &MARKET, Record::EpochRow(0), 0, Some(&[1; HOT_LAZY_ROW])).is_err());
+        assert!(edit_row(
+            &mut data[..used],
+            used,
+            &MARKET,
+            Record::Seat,
+            1,
+            Some(&first)
+        )
+        .is_err());
+        assert!(edit_row(
+            &mut data,
+            used,
+            &MARKET,
+            Record::EpochRow(0),
+            0,
+            Some(&[1; HOT_LAZY_ROW])
+        )
+        .is_err());
         assert!(edit_row(&mut data, used, &[2; 32], Record::Seat, 0, None).is_err());
         assert!(edit_row(&mut data, used, &MARKET, Record::Order, 32, Some(&order)).is_err());
         assert_eq!(data, before);
         let used = edit_row(&mut data, used, &MARKET, Record::Seat, 0, None).unwrap();
-        assert_eq!(IndexedMarket::load(&data[..used], &MARKET).unwrap().row(Record::Seat, 7).unwrap(), Some(&last[..]));
+        assert_eq!(
+            IndexedMarket::load(&data[..used], &MARKET)
+                .unwrap()
+                .row(Record::Seat, 7)
+                .unwrap(),
+            Some(&last[..])
+        );
         assert!(data[used..used + SEAT].iter().all(|b| *b == 0));
         assert!(IndexedMarket::load(&data[..used + 1], &MARKET).is_err());
     }
