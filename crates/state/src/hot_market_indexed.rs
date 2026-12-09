@@ -460,8 +460,7 @@ pub struct OrderRequest {
 
 fn order_lock(side: usize, qty: u64, price: u128) -> Result<u64, StateError> {
     let lock = if side == 1 {
-        hybrid_engine::quote_for_base_at_price(qty, price)
-            .map_err(|_| StateError::InvalidAsk)?
+        hybrid_engine::quote_for_base_at_price(qty, price).map_err(|_| StateError::InvalidAsk)?
     } else {
         qty
     };
@@ -531,7 +530,9 @@ pub fn transfer_collateral(
     let (free, total, floor, projected) = if change.deposit {
         (
             free.checked_add(change.amount).ok_or(StateError::Corrupt)?,
-            total.checked_add(change.amount).ok_or(StateError::Corrupt)?,
+            total
+                .checked_add(change.amount)
+                .ok_or(StateError::Corrupt)?,
             floors[asset]
                 .checked_add(change.amount)
                 .ok_or(StateError::Corrupt)?,
@@ -541,8 +542,11 @@ pub fn transfer_collateral(
         )
     } else {
         (
-            free.checked_sub(change.amount).ok_or(StateError::Unauthorized)?,
-            total.checked_sub(change.amount).ok_or(StateError::Corrupt)?,
+            free.checked_sub(change.amount)
+                .ok_or(StateError::Unauthorized)?,
+            total
+                .checked_sub(change.amount)
+                .ok_or(StateError::Corrupt)?,
             floors[asset]
                 .checked_sub(change.amount)
                 .ok_or(StateError::Corrupt)?,
@@ -641,8 +645,8 @@ pub fn cancel_order(
         return Err(StateError::NotFound);
     }
     let side = usize::from(bid);
-    let start = side * view.count * MULTI_ORDER_SLOTS
-        + usize::from(identity.index) * MULTI_ORDER_SLOTS;
+    let start =
+        side * view.count * MULTI_ORDER_SLOTS + usize::from(identity.index) * MULTI_ORDER_SLOTS;
     let mut target = None;
     for i in start..start + MULTI_ORDER_SLOTS {
         if let Some(row) = view.row(Record::Order, i)? {
@@ -1338,8 +1342,8 @@ mod tests {
                     amount: 200,
                     deposit: true,
                 };
-                let floors = transfer_collateral(&mut indexed, used, &MARKET, change, vaults)
-                    .unwrap();
+                let floors =
+                    transfer_collateral(&mut indexed, used, &MARKET, change, vaults).unwrap();
                 let expected = HotPassiveMarket::load(&mut fixed, &MARKET)
                     .unwrap()
                     .credit(asset, identity.index, 1, &identity.owner, 200, vaults)
