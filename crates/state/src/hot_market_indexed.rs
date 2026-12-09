@@ -859,8 +859,15 @@ pub fn execute_active(
     request: ActiveRequest,
     scratch: &mut [u8],
 ) -> Result<ActiveResult, StateError> {
-    execute_active_inner(data, used, market, request, scratch, |_, _| Ok(()))
-        .map(|(result, ())| result)
+    let (result, ()) = stage_active_inner(
+        data.get(..used).ok_or(StateError::BufferSize)?,
+        market,
+        request,
+        scratch,
+        |_, _| Ok(()),
+    )?;
+    commit_active_stage(data, used, scratch, result.used)?;
+    Ok(result)
 }
 
 /// Actual runtime observations; the minimum function must be derived
@@ -886,7 +893,32 @@ pub fn execute_active_with_rent(
     observation: ActiveRentObservation,
     rent_minimum: impl Fn(usize) -> u64,
 ) -> Result<(ActiveResult, RentPlan), StateError> {
-    execute_active_inner(data, used, market, request, scratch, |before, after| {
+    let (result, plan) = stage_active_with_rent(
+        data.get(..used).ok_or(StateError::BufferSize)?,
+        market,
+        request,
+        scratch,
+        observation,
+        rent_minimum,
+    )?;
+    commit_active_stage(data, used, scratch, result.used)?;
+    Ok((result, plan))
+}
+
+/// Produce an exact reconciled next-state prefix and rent plan directly
+/// from immutable account bytes. The caller must discard scratch on any
+/// error and apply only scratch[..result.used] on success. No input copy
+/// or capacity-sized output account is required; all existing financial
+/// and growth checks run before returning success.
+pub fn stage_active_with_rent(
+    data: &[u8],
+    market: &[u8; 32],
+    request: ActiveRequest,
+    scratch: &mut [u8],
+    observation: ActiveRentObservation,
+    rent_minimum: impl Fn(usize) -> u64,
+) -> Result<(ActiveResult, RentPlan), StateError> {
+    stage_active_inner(data, market, request, scratch, |before, after| {
         plan_reconciled_rent(
             before,
             after,
@@ -903,15 +935,31 @@ pub fn execute_active_with_rent(
     })
 }
 
-fn execute_active_inner<T>(
+fn commit_active_stage(
     data: &mut [u8],
     used: usize,
+    scratch: &[u8],
+    next: usize,
+) -> Result<(), StateError> {
+    if next > data.len() {
+        return Err(StateError::BufferSize);
+    }
+    data[..next].copy_from_slice(&scratch[..next]);
+    if next < used {
+        data[next..used].fill(0);
+    }
+    Ok(())
+}
+
+fn stage_active_inner<T>(
+    data: &[u8],
     market: &[u8; 32],
     request: ActiveRequest,
     scratch: &mut [u8],
     before_write: impl FnOnce(&IndexedMarket<'_>, &IndexedMarket<'_>) -> Result<T, StateError>,
 ) -> Result<(ActiveResult, T), StateError> {
-    let view = IndexedMarket::load(data.get(..used).ok_or(StateError::BufferSize)?, market)?;
+    let used = data.len();
+    let view = IndexedMarket::load(data, market)?;
     let reusable = view.reconcile_journal()?;
     view.validate_active()?;
     if request.fill == 0 || request.limit == 0 {
@@ -921,10 +969,12 @@ fn execute_active_inner<T>(
     let asset = 1 - side;
     let per_side = view.count * MULTI_ORDER_SLOTS;
     let mut orders = Vec::with_capacity(per_side);
-    for i in side * per_side..(side + 1) * per_side {
-        if let Some(row) = view.row(Record::Order, i)? {
-            orders.push((AskEntry::decode_from(row), i));
-        }
+    let mut occupied_orders = view.masks[1] & (mask_limit(per_side) << (side * per_side));
+    while occupied_orders != 0 {
+        let i = occupied_orders.trailing_zeros() as usize;
+        occupied_orders &= occupied_orders - 1;
+        let row = view.row(Record::Order, i)?.ok_or(StateError::Corrupt)?;
+        orders.push((AskEntry::decode_from(row), i));
     }
     if orders.is_empty() {
         return Err(StateError::NotFound);
@@ -1188,14 +1238,7 @@ fn execute_active_inner<T>(
     if projected[0] < floors[0] || projected[1] < floors[1] {
         return Err(StateError::Unauthorized);
     }
-    if next > data.len() {
-        return Err(StateError::BufferSize);
-    }
     let prepared = before_write(&view, &after)?;
-    data[..next].copy_from_slice(&scratch[..next]);
-    if next < used {
-        data[next..used].fill(0);
-    }
     Ok((
         ActiveResult {
             used: next,
@@ -2774,6 +2817,31 @@ mod tests {
                                 (result, expected_rent)
                             );
                             assert_eq!(staged, data);
+                            let mut direct = vec![0; MAX_INDEXED_BYTES];
+                            let (direct_result, direct_plan) = stage_active_with_rent(
+                                &original[..used],
+                                &MARKET,
+                                request,
+                                &mut direct,
+                                observed,
+                                minimum,
+                            )
+                            .unwrap();
+                            assert_eq!(direct_result.used, len);
+                            assert_eq!(direct_plan, expected_rent);
+                            assert_eq!(&direct[..len], &data[..len]);
+                            assert!(stage_active_with_rent(
+                                &original[..used],
+                                &MARKET,
+                                request,
+                                &mut direct,
+                                ActiveRentObservation {
+                                    sponsor: [98; 32],
+                                    ..observed
+                                },
+                                minimum,
+                            )
+                            .is_err());
                         }
                         (Err(_), Err(_)) => assert_eq!(data, original),
                         (a, b) => panic!("bid={bid} fill={fill} limit={bound}: {a:?} != {b:?}"),

@@ -545,24 +545,30 @@ fn settle(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Progra
         return Err(ProgramError::InvalidAccountData);
     }
     let mut next = vec![0; MAX_INDEXED_BYTES];
-    next[..used].copy_from_slice(&market.try_borrow()?);
-    let view = indexed::IndexedMarket::load(&next[..used], &key).map_err(state_error)?;
+    let current = market.try_borrow()?;
+    let view = indexed::IndexedMarket::load(&current, &key).map_err(state_error)?;
     if view.sponsor() != sponsor.address().as_ref() {
         return Err(ProgramError::InvalidSeeds);
     }
-    let bump = next[9];
+    let bump = current[9];
     let expected = stored_vault_authority(program_id, market, bump)?;
     let decimals = [mint_decimals(bm)?, mint_decimals(qm)?];
     if authority.address().as_array() != &expected.to_bytes()
-        || next[10..12] != decimals
-        || next[48..80] != *bm.address().as_array()
-        || next[80..112] != *qm.address().as_array()
-        || next[112..144] != *base.address().as_array()
-        || next[144..176] != *quote.address().as_array()
-        || next[224..256] != *authority.address().as_array()
+        || current[10..12] != decimals
+        || current[48..80] != *bm.address().as_array()
+        || current[80..112] != *qm.address().as_array()
+        || current[112..144] != *base.address().as_array()
+        || current[144..176] != *quote.address().as_array()
+        || current[224..256] != *authority.address().as_array()
     {
         return Err(ProgramError::InvalidAccountData);
     }
+    // Active fills stage directly from the actual immutable account.
+    // Other routes retain their existing disposable mutable copy.
+    if !matches!(opcode, 50 | 51) {
+        next[..used].copy_from_slice(&current);
+    }
+    drop(current);
     let mints = [bm, qm];
     let vaults = [base, quote];
     let external = [eb, eq];
@@ -690,11 +696,10 @@ fn settle(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Progra
         let fill = u64::from_le_bytes(data[1..9].try_into().unwrap());
         let limit = u64::from_le_bytes(data[9..17].try_into().unwrap());
         let cap = u64::from_le_bytes(data[17..25].try_into().unwrap());
-        let mut scratch = vec![0; MAX_INDEXED_BYTES];
         let rent = runtime_rent()?;
-        let (result, plan) = indexed::execute_active_with_rent(
-            &mut next,
-            used,
+        let current = market.try_borrow()?;
+        let (result, plan) = indexed::stage_active_with_rent(
+            &current,
             &key,
             indexed::ActiveRequest {
                 bid,
@@ -702,7 +707,7 @@ fn settle(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Progra
                 limit,
                 vaults: before,
             },
-            &mut scratch,
+            &mut next,
             indexed::ActiveRentObservation {
                 sponsor: *sponsor.address().as_array(),
                 market_lamports: market.lamports(),
@@ -713,6 +718,7 @@ fn settle(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Progra
             |len| rent.minimum_balance(len),
         )
         .map_err(state_error)?;
+        drop(current);
         active_rent = Some((rent, plan));
         let out = usize::from(bid);
         let (incoming, outgoing) = if bid {

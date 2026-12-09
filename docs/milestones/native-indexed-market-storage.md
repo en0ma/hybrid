@@ -458,3 +458,30 @@ Funded snapshots now verify the canonical bump and bound authority,
 record the bump in reports, and include a signed substituted-authority
 rejection and exact rollback. New CI, review and measurements pending.
 No default activation.
+
+## Native direct active staging
+
+9958b53 passed all seven PR checks, clean independent review and
+all six funded lanes (48362657463). Native fee lane 88059 settlement
+CU, 380589 lifecycle CU; same-head AccountInfo 120804 / 506426.
+Native settlement fees 60000 and lifecycle fees 170000 lamports.
+All wrong-authority and rollback checks passed.
+
+Split active matching into immutable-source staging and a checked
+copy-back wrapper. Existing state APIs and mixed routes retain their
+behavior, full pre/post reconciliation and failure atomicity. Native
+standalone active instructions now borrow the authenticated account
+and stage directly into one 6100-byte buffer; release the borrow
+before resizing or CPI. Avoid extra full-sized allocation and
+copy-back. Walk only occupied orders on the requested side. Enable
+the existing default hot-ask-prefix-fast state feature in the
+isolated native backend (AccountInfo control retains its feature
+set). Extend existing differential tests to compare direct staging,
+rent plans and wrong-sponsor rejection. Exact-head verification pending.
+
+Pending footprint remains 2142 B. Removing redundant pending debit
+rows could theoretically save 128 B at eight makers but would require
+a separately versioned representation and deriving per-seat liabilities
+from historical epochs; no such change is made. Preserve full owner
+binding, generation, claimed bits, prices and financial reconciliation.
+Do not claim a pending footprint reduction before funded evidence.
