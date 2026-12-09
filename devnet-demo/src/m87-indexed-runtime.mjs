@@ -26,9 +26,9 @@ const actor=()=>Keypair.generate();
 const [payer,sponsor,maker,market,base,quote,taker]=Array.from({length:7},actor);
 const bm=actor().publicKey,qm=actor().publicKey,external=actor().publicKey;
 const makerQuote=actor().publicKey,takerBase=actor().publicKey,takerQuote=actor().publicKey;
-const [authority]=PublicKey.findProgramAddressSync([Buffer.from("vault-authority"),market.publicKey.toBuffer()],P);
+const [authority,authorityBump]=PublicKey.findProgramAddressSync([Buffer.from("vault-authority"),market.publicKey.toBuffer()],P);
 const elf=await readFile(process.env.M87_INDEXED_SBF_PATH);
-const report={kind:"m87-indexed-runtime",head,program:P.toBase58(),elfSha256:hash(elf),elfBytes:elf.length,genesis:await rpc.getGenesisHash(),receipts:[],snapshots:[],complete:false};
+const report={kind:"m87-indexed-runtime",head,authorityBump,program:P.toBase58(),elfSha256:hash(elf),elfBytes:elf.length,genesis:await rpc.getGenesisHash(),receipts:[],snapshots:[],complete:false};
 await mkdir(".m87-indexed-evidence",{recursive:true});
 const save=()=>writeFile(".m87-indexed-evidence/runtime.json",JSON.stringify(report,null,2)+"\n");
 async function cheat(method,params){
@@ -56,7 +56,7 @@ async function send(name,instructions,signers=[],expectedError=null){
 }
 async function snapshot(name,bytes,baseAtoms,externalAtoms){
  const [m,s,b,e]=await rpc.getMultipleAccountsInfo([market.publicKey,sponsor.publicKey,base.publicKey,external],"finalized");
- fail(m?.owner.equals(P)&&m.data.length===bytes&&m.data[296]===7&&m.data.subarray(320,352).equals(sponsor.publicKey.toBuffer()),name+" market mismatch");
+ fail(m?.owner.equals(P)&&m.data.length===bytes&&m.data[296]===7&&m.data[9]===authorityBump&&m.data.subarray(224,256).equals(authority.toBuffer())&&m.data.subarray(320,352).equals(sponsor.publicKey.toBuffer()),name+" market mismatch");
  const rent=await rpc.getMinimumBalanceForRentExemption(bytes);
  fail(m.lamports===rent+37,name+" rent/surplus mismatch");
  fail(b.data.readBigUInt64LE(64)===BigInt(baseAtoms)&&e.data.readBigUInt64LE(64)===BigInt(externalAtoms),name+" token mismatch");
@@ -125,6 +125,14 @@ try{
  await send("ask-deposit",[collateral(13,100)],[maker]);
  await send("ask-place",[ordinary(place(10000000),true)],[maker,sponsor]);
  const preAsk=await snapshot("ask-resting",524,100,900);
+ await exact([100,0,900,1000,1000,1000]);
+ // A real, existing but noncanonical authority must be rejected
+ // before rent or token movement, on both runtime backends.
+ const wrongAuthority=trade(false,10000000);
+ wrongAuthority.keys[8]=meta(payer.publicKey);
+ await send("wrong-vault-authority",[wrongAuthority],[taker,sponsor],{InstructionError:[1,"InvalidAccountData"]});
+ const wrongAuthorityRollback=await snapshot("wrong-authority-rollback",524,100,900);
+ fail(wrongAuthorityRollback.marketHash===preAsk.marketHash&&wrongAuthorityRollback.sponsorLamports===preAsk.sponsorLamports,"Wrong authority mutated state");
  await exact([100,0,900,1000,1000,1000]);
  await send("trade-growth-cap",[trade(false,0)],[taker],denied);
  const capRollback=await snapshot("trade-cap-rollback",524,100,900);

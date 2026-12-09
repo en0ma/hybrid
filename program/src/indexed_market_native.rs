@@ -184,6 +184,24 @@ fn initialize(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
     .map_err(state_error)
 }
 
+// Canonical initialization is the only writer of the bump. Every route
+// first authenticates program ownership and the layout-7 market binding;
+// no migration, arbitrary replacement or reinitialization is supported.
+// Re-derive the PDA with that immutable bump instead of repeating the
+// canonical search. The caller still checks the persisted authority,
+// supplied authority, vault owners, mints and exact token balances.
+fn stored_vault_authority(
+    program_id: &Address,
+    market: &AccountView,
+    bump: u8,
+) -> Result<Pubkey, ProgramError> {
+    Pubkey::create_program_address(
+        &[b"vault-authority", market.address().as_ref(), &[bump]],
+        &Pubkey::new_from_array(*program_id.as_array()),
+    )
+    .map_err(|_| ProgramError::InvalidAccountData)
+}
+
 // No external instruction can supply next bytes. Every caller creates
 // them with a checked indexed transition from the actual owned market.
 fn commit_resize(
@@ -358,12 +376,9 @@ fn collateral(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
     }
     let mut next = market.try_borrow()?.to_vec();
     indexed::IndexedMarket::load(&next, &key).map_err(state_error)?;
-    let (expected, bump) = Pubkey::find_program_address(
-        &[b"vault-authority", market.address().as_ref()],
-        &Pubkey::new_from_array(*program_id.as_array()),
-    );
+    let bump = next[9];
+    let expected = stored_vault_authority(program_id, market, bump)?;
     if authority.address().as_array() != &expected.to_bytes()
-        || next[9] != bump
         || next[48..80] != *bm.address().as_array()
         || next[80..112] != *qm.address().as_array()
         || next[112..144] != *base.address().as_array()
@@ -535,13 +550,10 @@ fn settle(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Progra
     if view.sponsor() != sponsor.address().as_ref() {
         return Err(ProgramError::InvalidSeeds);
     }
-    let (expected, bump) = Pubkey::find_program_address(
-        &[b"vault-authority", market.address().as_ref()],
-        &Pubkey::new_from_array(*program_id.as_array()),
-    );
+    let bump = next[9];
+    let expected = stored_vault_authority(program_id, market, bump)?;
     let decimals = [mint_decimals(bm)?, mint_decimals(qm)?];
     if authority.address().as_array() != &expected.to_bytes()
-        || next[9] != bump
         || next[10..12] != decimals
         || next[48..80] != *bm.address().as_array()
         || next[80..112] != *qm.address().as_array()
@@ -832,13 +844,10 @@ fn batch_settle(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> 
     if view.sponsor() != sponsor.address().as_ref() {
         return Err(ProgramError::InvalidSeeds);
     }
-    let (expected, bump) = Pubkey::find_program_address(
-        &[b"vault-authority", market.address().as_ref()],
-        &Pubkey::new_from_array(*program_id.as_array()),
-    );
+    let bump = next[9];
+    let expected = stored_vault_authority(program_id, market, bump)?;
     let decimals = [mint_decimals(bm)?, mint_decimals(qm)?];
     if authority.address().as_array() != &expected.to_bytes()
-        || next[9] != bump
         || next[10..12] != decimals
         || next[48..80] != *bm.address().as_array()
         || next[80..112] != *qm.address().as_array()

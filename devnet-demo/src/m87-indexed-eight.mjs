@@ -33,9 +33,9 @@ const quote=feeOptimized?{publicKey:await PublicKey.createWithSeed(payer.publicK
 const makers=Array.from({length:8},actor);
 const bm=actor().publicKey,qm=actor().publicKey;
 const actors=[...makers,taker].map(owner=>({owner,base:actor().publicKey,quote:actor().publicKey}));
-const [authority]=PublicKey.findProgramAddressSync([Buffer.from("vault-authority"),market.publicKey.toBuffer()],P);
+const [authority,authorityBump]=PublicKey.findProgramAddressSync([Buffer.from("vault-authority"),market.publicKey.toBuffer()],P);
 const elf=await readFile(process.env.M87_INDEXED_SBF_PATH);
-const report={kind:"m87-indexed-eight",variant:feeOptimized?"sponsor-payer-seeded":"separate-sponsor",head,program:P.toBase58(),elfSha256:hash(elf),elfBytes:elf.length,genesis:await rpc.getGenesisHash(),receipts:[],snapshots:[],complete:false};
+const report={kind:"m87-indexed-eight",variant:feeOptimized?"sponsor-payer-seeded":"separate-sponsor",head,authorityBump,program:P.toBase58(),elfSha256:hash(elf),elfBytes:elf.length,genesis:await rpc.getGenesisHash(),receipts:[],snapshots:[],complete:false};
 await mkdir(".m87-indexed-evidence",{recursive:true});
 const save=()=>writeFile(".m87-indexed-evidence/"+(feeOptimized?"eight-fees":"eight")+".json",JSON.stringify(report,null,2)+"\n");
 async function cheat(method,params){
@@ -83,7 +83,7 @@ async function snapshot(name,bytes,expectedBase,expectedQuote,paidCount){
  const {context,value:rows}=await rpc.getMultipleAccountsInfoAndContext(keys,{commitment:"finalized"});
  fail(rows.every(Boolean),"Missing finalized account");
  const [m,s,b,c,...external]=rows;
- fail(m.owner.equals(P)&&m.data.length===bytes&&m.data[296]===7&&m.data.subarray(320,352).equals(sponsor.publicKey.toBuffer()),name+" market mismatch");
+ fail(m.owner.equals(P)&&m.data.length===bytes&&m.data[296]===7&&m.data[9]===authorityBump&&m.data.subarray(224,256).equals(authority.toBuffer())&&m.data.subarray(320,352).equals(sponsor.publicKey.toBuffer()),name+" market mismatch");
  const rent=await rpc.getMinimumBalanceForRentExemption(bytes);
  fail(m.lamports===rent&&b.owner.equals(T)&&c.owner.equals(T)&&b.data.length===165&&c.data.length===165,name+" rent/vault mismatch");
  const amounts=[b,c,...external].map(a=>Number(a.data.readBigUInt64LE(64)));

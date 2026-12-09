@@ -432,3 +432,29 @@ which both ordinary handlers reject as NotEnoughAccountKeys.
 Exact error and rollback checks retained; apply 13 rustfmt hunks.
 Independent review finding 4860246355 addressed; rerun pending.
 No default change or competitive acceptance.
+
+## Native parity verified and cached canonical authority
+
+f111784 passed all six funded lanes (48359255449), including
+four finalized late-failure rollback receipts in the native runtime.
+Exact-head Main Verification and core PR Gate technical job passed;
+independent review clean. The prior rollback thread was resolved
+after confirming funded evidence. Native fee-optimized settlement
+92442 CU (48534 execute, 27427 batch six, 16481 batch two),
+393708 lifecycle CU; fees 60000/170000 lamports. The earlier
+native 87942 CU was one diagnostic, not a median; differences
+between random market keys may include canonical PDA search cost.
+
+Native initializer still performs canonical PDA search and only
+initializes a zeroed, owned signed market. Layout 7's bump and
+authority fields are immutable in checked state transitions. No
+migration/replacement instruction exists. For subsequent collateral,
+settlement and batch paths use create_program_address with the stored
+bump, after ownership and layout binding validation, and continue
+checking derived/persisted/supplied authority and exact vault fields.
+This avoids repeated variable-length bump searches without trusting
+instruction-supplied bumps. AccountInfo control remains unchanged.
+Funded snapshots now verify the canonical bump and bound authority,
+record the bump in reports, and include a signed substituted-authority
+rejection and exact rollback. New CI, review and measurements pending.
+No default activation.
