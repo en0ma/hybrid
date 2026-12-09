@@ -132,7 +132,7 @@ try{
  await exact([100,0,900,1000,1000,1000]);
  // Force a later instruction to fail after the real trade, resize and
  // token CPIs succeeded. Runtime must roll the entire transaction back.
- await send("late-trade-rollback",[trade(false,10000000),ix([],Buffer.from([255]))],[taker,sponsor],{InstructionError:[2,"InvalidInstructionData"]});
+ await send("late-trade-rollback",[trade(false,10000000),ix([],Buffer.from([255]))],[taker,sponsor],{InstructionError:[2,"NotEnoughAccountKeys"]});
  const late=await snapshot("late-trade-rollback",524,100,900);
  fail(late.marketHash===preAsk.marketHash&&late.sponsorLamports===preAsk.sponsorLamports,"Late trade rollback mismatch");
  await exact([100,0,900,1000,1000,1000]);
@@ -140,7 +140,7 @@ try{
  const pending=await snapshot("ask-pending",636,0,900);
  fail(preAsk.sponsorLamports-pending.sponsorLamports===pending.rent-preAsk.rent,"Trade growth rent mismatch");
  await exact([0,101,900,1000,1100,899]);
- await send("late-claim-rollback",[claim(1),ix([],Buffer.from([255]))],[maker],{InstructionError:[2,"InvalidInstructionData"]});
+ await send("late-claim-rollback",[claim(1),ix([],Buffer.from([255]))],[maker],{InstructionError:[2,"NotEnoughAccountKeys"]});
  const claimRollback=await snapshot("late-claim-rollback",636,0,900);
  fail(claimRollback.marketHash===pending.marketHash&&claimRollback.sponsorLamports===pending.sponsorLamports,"Late claim rollback mismatch");
  await exact([0,101,900,1000,1100,899]);

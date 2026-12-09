@@ -199,3 +199,14 @@ transaction failure after real resize and token CPIs. Expected sizes
 524 -> 636 -> 620 (ask) and 668 -> 636 -> 620 (bid with reuse).
 These extended results are pending. No default routing or production
 authorization. Batch payout and passive/mixed runtime remain.
+
+The cc2c987 isolated funded run 48304242442 reached the late-trade
+simulation: System CPI, both SPL CPIs and the indexed trade returned
+success (38,728 program CU in that simulation); the deliberate empty-
+account invalid opcode returned NotEnoughAccountKeys rather than
+InvalidInstructionData. Correct the expected second-instruction error
+for both late-failure cases. This is a fixture assertion correction,
+not a successful finalized late-failure receipt yet. Main Verification
+also stopped at one rustfmt hunk, corrected here. Independent review
+of cc2c987 reported no major issues. Existing funded layout-6 and
+empirical paired regression workflows passed.

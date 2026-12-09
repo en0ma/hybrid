@@ -396,8 +396,7 @@ fn collateral(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> Pro
 // 50/51: fill, limit, growth cap (u64 each).
 // 52: seat index (u16), generation and epoch (u64 each).
 fn settle(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> ProgramResult {
-    let [market, actor, bm, qm, base, quote, eb, eq, authority, token, sponsor, system] =
-        accounts
+    let [market, actor, bm, qm, base, quote, eb, eq, authority, token, sponsor, system] = accounts
     else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
