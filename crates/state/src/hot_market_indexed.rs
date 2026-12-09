@@ -2310,7 +2310,7 @@ mod tests {
         let mut rent_payouts = [sentinel; 3];
         for observation in [
             ClaimRentObservation {
-                sponsor: [99; 32],
+                sponsor: [98; 32],
                 ..observed
             },
             ClaimRentObservation {
