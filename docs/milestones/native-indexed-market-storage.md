@@ -540,3 +540,23 @@ rounding accounted for; the old two-leg controls remain unchanged.
 Full lifecycle result and exact-head core tests pending. This is
 a single-maker live-range fixture, not the eight-maker/live-LP
 four-leg acceptance workload. No migration/default change.
+
+## Direct fixed-length native batch claim
+
+d91b2c0 passed Main Verification and independent review; eight-lane
+funded workflow and remaining PR checks still running at this change.
+For layout 8 only, authenticate against the borrowed actual market
+then run the shared fully checked batch/rent transition in the
+program-owned writable account. No allocation of a market-sized
+copy, no copy-back and no resize. Check exact unchanged length,
+zero rent movement, observed balances and exemption. Release all
+account borrows before CPI. Preserve the layout-7 copy/compaction
+path, signed claim and destination binding, journal/ordinary
+reconciliation, per-step floors, checked amounts and exact token
+postbalances. Any error after mutation depends on runtime atomic
+rollback, as existing late-CPI failures do. The full lifecycle fixture
+now swaps the two payout asset tags and matching distinct valid
+destination accounts; state claims succeed but payout-asset checks
+must fail before token CPI. Verify finalized error, exact market hash,
+sponsor rent and token balances. Prior four-lane late rollback checks
+remain. New funded verification pending; no default change.

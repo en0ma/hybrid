@@ -852,24 +852,31 @@ fn batch_settle(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> 
     if used > MAX_INDEXED_BYTES {
         return Err(ProgramError::InvalidAccountData);
     }
-    let mut next = market.try_borrow()?.to_vec();
-    let view = indexed::IndexedMarket::load(&next, &key).map_err(state_error)?;
+    let current = market.try_borrow()?;
+    let view = indexed::IndexedMarket::load(&current, &key).map_err(state_error)?;
     if view.sponsor() != sponsor.address().as_ref() {
         return Err(ProgramError::InvalidSeeds);
     }
-    let bump = next[9];
+    let bump = current[9];
     let expected = stored_vault_authority(program_id, market, bump)?;
     let decimals = [mint_decimals(bm)?, mint_decimals(qm)?];
     if authority.address().as_array() != &expected.to_bytes()
-        || next[10..12] != decimals
-        || next[48..80] != *bm.address().as_array()
-        || next[80..112] != *qm.address().as_array()
-        || next[112..144] != *base.address().as_array()
-        || next[144..176] != *quote.address().as_array()
-        || next[224..256] != *authority.address().as_array()
+        || current[10..12] != decimals
+        || current[48..80] != *bm.address().as_array()
+        || current[80..112] != *qm.address().as_array()
+        || current[112..144] != *base.address().as_array()
+        || current[144..176] != *quote.address().as_array()
+        || current[224..256] != *authority.address().as_array()
     {
         return Err(ProgramError::InvalidAccountData);
     }
+    let derived = current[296] == indexed::DERIVED_PENDING_LAYOUT;
+    let mut next = if derived {
+        Vec::new()
+    } else {
+        current.to_vec()
+    };
+    drop(current);
     let mints = [bm, qm];
     let vaults = [base, quote];
     let balances = [
@@ -933,20 +940,39 @@ fn batch_settle(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> 
         floors: [0, 0],
     }; 6];
     let rent = runtime_rent()?;
-    let (new_len, rent_plan) = indexed::claim_batch_with_rent(
-        &mut next,
-        used,
-        &key,
-        &requests,
-        balances,
-        &mut payouts[..count],
-        indexed::ClaimRentObservation {
-            sponsor: *sponsor.address().as_array(),
-            market_lamports: market.lamports(),
-            sponsor_lamports: sponsor.lamports(),
-        },
-        |len| rent.minimum_balance(len),
-    )
+    let observation = indexed::ClaimRentObservation {
+        sponsor: *sponsor.address().as_array(),
+        market_lamports: market.lamports(),
+        sponsor_lamports: sponsor.lamports(),
+    };
+    // Layout 8 has no pending rows to compact. The shared transition
+    // validates every claim and rent observation before its first write.
+    // Use the actual writable, program-owned account only for this
+    // fixed-length path; any later error rolls back the instruction.
+    let (new_len, rent_plan) = if derived {
+        let mut bytes = market.try_borrow_mut()?;
+        indexed::claim_batch_with_rent(
+            &mut bytes,
+            used,
+            &key,
+            &requests,
+            balances,
+            &mut payouts[..count],
+            observation,
+            |len| rent.minimum_balance(len),
+        )
+    } else {
+        indexed::claim_batch_with_rent(
+            &mut next,
+            used,
+            &key,
+            &requests,
+            balances,
+            &mut payouts[..count],
+            observation,
+            |len| rent.minimum_balance(len),
+        )
+    }
     .map_err(state_error)?;
     let mut expected_vault = balances;
     for (i, payout) in payouts[..count].iter().enumerate() {
@@ -964,7 +990,22 @@ fn batch_settle(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> 
             return Err(ProgramError::InsufficientFunds);
         }
     }
-    apply_resize_plan(market, sponsor, system, &next[..new_len], &rent, rent_plan)?;
+    if derived {
+        // Reject any unexpected change in geometry or rent; all
+        // borrows have been released before the first token CPI.
+        if new_len != used
+            || market.data_len() != used
+            || rent_plan.top_up != 0
+            || rent_plan.refund != 0
+            || market.lamports() != rent_plan.market_after
+            || sponsor.lamports() != rent_plan.sponsor_after
+            || !rent.is_exempt(market.lamports(), used)
+        {
+            return Err(ProgramError::InvalidAccountData);
+        }
+    } else {
+        apply_resize_plan(market, sponsor, system, &next[..new_len], &rent, rent_plan)?;
+    }
     let bump_seed = [bump];
     let seeds = [
         b"vault-authority".as_slice(),

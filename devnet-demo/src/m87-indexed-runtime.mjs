@@ -196,6 +196,19 @@ try{
  const lateBatch=await snapshot("late-batch-rollback",layout===8?764:780,101,899);
  fail(lateBatch.marketHash===both.marketHash&&lateBatch.sponsorLamports===both.sponsorLamports,"Late batch mutated state");
  await exact([101,102,899,900,1000,998]);
+ // Both rows can be individually valid SPL destinations but the
+ // instructed asset can disagree with the historical epoch's payout.
+ // In the direct layout-8 path this fails after state mutation,
+ // before token CPI; finalized rollback must restore all balances.
+ const wrongAsset=batch();
+ wrongAsset.data[2]=0;
+ wrongAsset.data[21]=1;
+ wrongAsset.keys[10]=meta(external,true);
+ wrongAsset.keys[12]=meta(makerQuote,true);
+ await send("wrong-batch-assets",[wrongAsset],[maker],{InstructionError:[1,"InvalidAccountData"]});
+ const wrongAssetRollback=await snapshot("wrong-batch-assets-rollback",layout===8?764:780,101,899);
+ fail(wrongAssetRollback.marketHash===both.marketHash&&wrongAssetRollback.sponsorLamports===both.sponsorLamports,"Wrong payout asset mutated state");
+ await exact([101,102,899,900,1000,998]);
  await send("batch-claim",[batch()],[maker]);
  const batchPaid=await snapshot("batch-paid",764,2,998);
  fail(batchPaid.sponsorLamports-both.sponsorLamports===both.rent-batchPaid.rent,"Batch rent refund mismatch");
