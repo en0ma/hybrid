@@ -2676,8 +2676,8 @@ mod tests {
                     match (expected, actual) {
                         (Ok((quote, floors, epochs)), Ok(result)) => {
                             assert_eq!(
-                                (result.quote, result.floors, result.epochs),
-                                (quote, floors, epochs)
+                                (result.quote, result.floors, &result.epochs),
+                                (quote, floors, &epochs)
                             );
                             let mut encoded = vec![0; MAX_INDEXED_BYTES];
                             let len =
