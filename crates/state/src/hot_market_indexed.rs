@@ -87,6 +87,11 @@ impl<'a> IndexedMarket<'a> {
             || data[14..16] != [0; 2]
             || data[297..304] != [0; 7]
             || data[312..320] != [0; 8]
+            || data[48..80] == data[80..112]
+            || data[112..144] == data[144..176]
+            || [48, 80, 112, 144, 224]
+                .iter()
+                .any(|i| data[*i..*i + 32] == [0; 32])
             || get_u64(data, 288) == 0
             || get_u64(data, 304) == 0
             || get_u128(data, SQRT_OFFSET) == 0
@@ -166,6 +171,145 @@ impl<'a> IndexedMarket<'a> {
         Ok(Some(row))
     }
 
+    /// Reconcile immutable epoch rosters, claim bits and pending debits
+    /// against the persisted aggregate counters without a layout-6 copy.
+    /// Also validate the LP liability ledger. Ordinary order and seat
+    /// balance transitions require their own reconciliation before dispatch.
+    pub fn validate_liabilities(&self) -> Result<u8, StateError> {
+        self.validate_rows()?;
+        let mut reusable = 0u8;
+        let mut ids = [0u64; HOT_LAZY_EPOCHS];
+        let mut credits = [0u64; 2];
+        let mut debits = [0u64; 2];
+        let mut pending = [[0u64; 2]; 8];
+        let next_id = get_u64(self.data, 304);
+        let next_sequence = get_u64(self.data, 288);
+        for (slot, id_slot) in ids.iter_mut().enumerate() {
+            let Some(epoch) = self.row(Record::Epoch, slot)? else {
+                reusable |= 1 << slot;
+                continue;
+            };
+            let id = get_u64(epoch, 0);
+            let side = usize::from(epoch[8]);
+            let claimed = get_u64(epoch, 48);
+            let roster = u64::from(self.masks[4 + slot]);
+            if id == 0
+                || id >= next_id
+                || side > 1
+                || epoch[9..16] != [0; 7]
+                || get_u64(epoch, 56) != 0
+                || roster == 0
+                || claimed & !roster != 0
+            {
+                return Err(StateError::Corrupt);
+            }
+            *id_slot = id;
+            let price = get_u128(epoch, 16);
+            let sqrt = get_u128(epoch, 32);
+            let mut first = true;
+            for (i, amounts) in pending.iter_mut().enumerate().take(self.count) {
+                let Some(row) = self.row(Record::EpochRow(slot), i)? else {
+                    continue;
+                };
+                let seat = self.row(Record::Seat, i)?.ok_or(StateError::Corrupt)?;
+                let generation = get_u64(row, 32);
+                let sequence = get_u64(row, 40);
+                let weight = get_u64(row, 48);
+                let spent = get_u64(row, 56);
+                let payout = get_u64(row, 64);
+                let fee = get_u64(row, 72);
+                if first || sequence == 0 || weight == 0 {
+                    hot_validate_row(AskEntry {
+                        price_x64: price,
+                        sqrt_price_x64: sqrt,
+                        base_qty: weight,
+                        sequence,
+                    })?;
+                    first = false;
+                }
+                if row[..32] != seat[..32]
+                    || row[..32] == [0; 32]
+                    || generation == 0
+                    || generation != get_u64(seat, 32)
+                    || sequence >= next_sequence
+                    || (side == 0 && spent > weight)
+                    || (side == 1 && payout.checked_add(fee).ok_or(StateError::Corrupt)? > weight)
+                    || spent == 0
+                    || payout == 0
+                {
+                    return Err(StateError::Corrupt);
+                }
+                if claimed & (1 << i) == 0 {
+                    checked_accumulate(&mut debits[side], spent)?;
+                    checked_accumulate(&mut credits[1 - side], payout)?;
+                    checked_accumulate(&mut amounts[side], spent)?;
+                }
+            }
+            if claimed == roster {
+                reusable |= 1 << slot;
+            }
+        }
+        for (i, id) in ids.iter().enumerate() {
+            if *id != 0 && ids[..i].contains(id) {
+                return Err(StateError::Corrupt);
+            }
+        }
+        if credits != [get_u64(self.data, 192), get_u64(self.data, 200)]
+            || debits != [get_u64(self.data, 272), get_u64(self.data, 280)]
+        {
+            return Err(StateError::Corrupt);
+        }
+        for (i, expected) in pending.iter().enumerate().take(self.count) {
+            let actual = self
+                .row(Record::Pending, i)?
+                .map_or([0, 0], |row| [get_u64(row, 0), get_u64(row, 8)]);
+            if *expected != actual {
+                return Err(StateError::Corrupt);
+            }
+        }
+        self.validate_pool()?;
+        Ok(reusable)
+    }
+
+    fn validate_pool(&self) -> Result<(), StateError> {
+        use hybrid_engine::range_position::RangePosition;
+        let mut total_liquidity = 0u128;
+        let mut totals = [0u64; 2];
+        for i in 0..self.count {
+            let Some(row) = self.row(Record::Range, i)? else {
+                continue;
+            };
+            let seat = self.row(Record::Seat, i)?.ok_or(StateError::Corrupt)?;
+            if seat[..32] == [0; 32] || get_u64(seat, 32) == 0 {
+                return Err(StateError::Corrupt);
+            }
+            let range = RangePosition {
+                lower_sqrt_price_x64: get_u128(row, 0),
+                upper_sqrt_price_x64: get_u128(row, 16),
+                liquidity: get_u128(row, 32),
+            };
+            range.validate().map_err(|_| StateError::Corrupt)?;
+            total_liquidity = total_liquidity
+                .checked_add(range.liquidity)
+                .ok_or(StateError::Corrupt)?;
+            checked_accumulate(&mut totals[0], get_u64(row, 48))?;
+            checked_accumulate(&mut totals[0], get_u64(row, 64))?;
+            checked_accumulate(&mut totals[1], get_u64(row, 56))?;
+            checked_accumulate(&mut totals[1], get_u64(row, 72))?;
+        }
+        if totals != [get_u64(self.data, 256), get_u64(self.data, 264)] {
+            return Err(StateError::Corrupt);
+        }
+        Ok(())
+    }
+
+    fn floors(&self) -> Result<[u64; 2], StateError> {
+        Ok([
+            HotLazyMarket::checked_floor(self.data, 0)?,
+            HotLazyMarket::checked_floor(self.data, 1)?,
+        ])
+    }
+
     /// Explicit exhaustive structural validation for import and audit.
     /// Hot row lookup does not substitute this for financial validation.
     pub fn validate_rows(&self) -> Result<(), StateError> {
@@ -179,6 +323,112 @@ impl<'a> IndexedMarket<'a> {
         }
         Ok(())
     }
+}
+
+fn checked_accumulate(total: &mut u64, amount: u64) -> Result<(), StateError> {
+    *total = total.checked_add(amount).ok_or(StateError::Corrupt)?;
+    Ok(())
+}
+
+/// Direct indexed claim transition. This does not perform token CPIs,
+/// authenticate signer flags, or resize the account; it is a state
+/// transition for a future authenticated processor. The exclusive
+/// buffer must be persisted at the returned logical length.
+/// Historical roster rows remain intact for replay detection. Only
+/// the pending row, claim bitmap and matching counters change.
+pub fn claim(
+    data: &mut [u8],
+    used: usize,
+    market: &[u8; 32],
+    request: HotBatchClaim,
+    vaults: [u64; 2],
+) -> Result<(usize, HotBatchPayout), StateError> {
+    let view = IndexedMarket::load(data.get(..used).ok_or(StateError::BufferSize)?, market)?;
+    view.validate_liabilities()?;
+    let index = usize::from(request.index);
+    if index >= view.count || request.epoch == 0 || request.generation == 0 {
+        return Err(StateError::Corrupt);
+    }
+    let mut found = None;
+    for slot in 0..HOT_LAZY_EPOCHS {
+        if let Some(epoch) = view.row(Record::Epoch, slot)? {
+            if get_u64(epoch, 0) == request.epoch {
+                found = Some((slot, epoch));
+                break;
+            }
+        }
+    }
+    let (slot, epoch) = found.ok_or(StateError::NotFound)?;
+    let row = view
+        .row(Record::EpochRow(slot), index)?
+        .ok_or(StateError::InvalidOwner)?;
+    let claimed = get_u64(epoch, 48);
+    let bit = 1u64 << index;
+    if claimed & bit != 0
+        || request.owner == [0; 32]
+        || row[..32] != request.owner
+        || get_u64(row, 32) != request.generation
+    {
+        return Err(StateError::InvalidOwner);
+    }
+    let side = usize::from(epoch[8]);
+    let asset = 1 - side;
+    let spent = get_u64(row, 56);
+    let amount = get_u64(row, 64);
+    let mut floors = view.floors()?;
+    if vaults[0] < floors[0] || vaults[1] < floors[1] {
+        return Err(StateError::Unauthorized);
+    }
+    let credit_offset = 192 + asset * 8;
+    let debit_offset = 272 + side * 8;
+    let credit = get_u64(view.data, credit_offset)
+        .checked_sub(amount)
+        .ok_or(StateError::Corrupt)?;
+    let debit = get_u64(view.data, debit_offset)
+        .checked_sub(spent)
+        .ok_or(StateError::Corrupt)?;
+    let pending = view
+        .row(Record::Pending, index)?
+        .ok_or(StateError::Corrupt)?;
+    let mut next_pending: [u8; 16] = pending.try_into().map_err(|_| StateError::Corrupt)?;
+    let balance = get_u64(pending, side * 8)
+        .checked_sub(spent)
+        .ok_or(StateError::Corrupt)?;
+    put_u64(&mut next_pending, side * 8, balance);
+    floors[asset] = floors[asset]
+        .checked_sub(amount)
+        .ok_or(StateError::Corrupt)?;
+    // Stage all offsets before mutation. Pending is before every epoch,
+    // so deletion shifts the epoch header by exactly 16 bytes.
+    let (_, pending_offset, _) = view.locate(Record::Pending, index)?;
+    let (_, epoch_offset, _) = view.locate(Record::Epoch, slot)?;
+    let remove = hot_all_zero(&next_pending);
+    let pending_mask = view.masks[2] & !(1u32 << index);
+    let (next_used, next_epoch) = if remove {
+        (used - 16, epoch_offset - 16)
+    } else {
+        (used, epoch_offset)
+    };
+    // No fallible work after this point.
+    if remove {
+        data.copy_within(pending_offset + 16..used, pending_offset);
+        data[next_used..used].fill(0);
+        let m = mask_at(2);
+        data[m..m + 4].copy_from_slice(&pending_mask.to_le_bytes());
+    } else {
+        data[pending_offset..pending_offset + 16].copy_from_slice(&next_pending);
+    }
+    put_u64(data, credit_offset, credit);
+    put_u64(data, debit_offset, debit);
+    put_u64(data, next_epoch + 48, claimed | bit);
+    Ok((
+        next_used,
+        HotBatchPayout {
+            asset: asset as u8,
+            amount,
+            floors,
+        },
+    ))
 }
 
 /// Storage edit only, for exclusively owned transition scratch or an
@@ -423,6 +673,123 @@ mod tests {
                 }
             }
             assert!(check(&mut fixed) < pending);
+        }
+    }
+
+    #[test]
+    fn indexed_claim_matches_fixed_bytes_and_rejects_replay() {
+        let q = hybrid_engine::Q64;
+        let mut fixed = fixture(8);
+        let mut vaults = [0, 0];
+        {
+            let mut m = HotPassiveMarket::load(&mut fixed, &MARKET).unwrap();
+            for i in 0..4u16 {
+                let owner = [7 + i as u8; 32];
+                m.claim_seat(i, &owner).unwrap();
+                for asset in 0..2u8 {
+                    m.credit(asset, i, 1, &owner, 2000, vaults).unwrap();
+                    vaults[usize::from(asset)] += 2000;
+                }
+            }
+            m.open_range(
+                3,
+                1,
+                &[10; 32],
+                hybrid_engine::range_position::RangePosition {
+                    lower_sqrt_price_x64: q / 2,
+                    upper_sqrt_price_x64: q * 2,
+                    liquidity: 1000,
+                },
+                vaults,
+            )
+            .unwrap();
+            m.place(false, 0, 1, &[7; 32], 100, q, q).unwrap();
+            m.place(false, 2, 1, &[9; 32], 100, q, q).unwrap();
+            let (_, floors, ids) = m.execute_active(false, 200, 202, vaults).unwrap();
+            assert_eq!(ids, vec![1]);
+            vaults = floors;
+            m.place(true, 0, 1, &[7; 32], 100, q, q).unwrap();
+            let (_, floors, ids) = m.execute_active(true, 100, 100, vaults).unwrap();
+            assert_eq!(ids, vec![2]);
+            vaults = floors;
+        }
+        let mut indexed = vec![0; MAX_INDEXED_BYTES];
+        let mut used = import_fixed(&mut fixed, &MARKET, &SPONSOR, &mut indexed).unwrap();
+        let initial = indexed.clone();
+        let requests = [
+            HotBatchClaim {
+                epoch: 1,
+                index: 0,
+                generation: 1,
+                owner: [7; 32],
+            },
+            HotBatchClaim {
+                epoch: 2,
+                index: 0,
+                generation: 1,
+                owner: [7; 32],
+            },
+            HotBatchClaim {
+                epoch: 1,
+                index: 2,
+                generation: 1,
+                owner: [9; 32],
+            },
+        ];
+        let wrong = HotBatchClaim {
+            owner: [8; 32],
+            ..requests[0]
+        };
+        assert_eq!(
+            claim(&mut indexed, used, &MARKET, wrong, vaults),
+            Err(StateError::InvalidOwner)
+        );
+        assert_eq!(
+            claim(&mut indexed, used, &MARKET, requests[0], [0, 0]),
+            Err(StateError::Unauthorized)
+        );
+        assert_eq!(indexed, initial);
+        // Corrupt an aggregate liability without touching any roster.
+        let mut corrupt = indexed.clone();
+        corrupt[192] ^= 1;
+        let before = corrupt.clone();
+        assert_eq!(
+            claim(&mut corrupt, used, &MARKET, requests[0], vaults),
+            Err(StateError::Corrupt)
+        );
+        assert_eq!(corrupt, before);
+        for request in requests {
+            let (next, payout) = claim(&mut indexed, used, &MARKET, request, vaults).unwrap();
+            let mut reference = HotPassiveMarket::load(&mut fixed, &MARKET).unwrap();
+            let (asset, amount, floors) = reference
+                .claim(
+                    request.epoch,
+                    request.index,
+                    request.generation,
+                    &request.owner,
+                    vaults,
+                )
+                .unwrap();
+            assert_eq!(
+                payout,
+                HotBatchPayout {
+                    asset,
+                    amount,
+                    floors,
+                }
+            );
+            vaults[usize::from(asset)] -= amount;
+            used = next;
+            let mut expected = vec![0; MAX_INDEXED_BYTES];
+            let expected_len = import_fixed(&mut fixed, &MARKET, &SPONSOR, &mut expected).unwrap();
+            assert_eq!(used, expected_len);
+            assert_eq!(&indexed[..used], &expected[..used]);
+            let before = indexed.clone();
+            assert_eq!(
+                claim(&mut indexed, used, &MARKET, request, vaults),
+                Err(StateError::InvalidOwner)
+            );
+            assert_eq!(indexed, before);
         }
     }
 

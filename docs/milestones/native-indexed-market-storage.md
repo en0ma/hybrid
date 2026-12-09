@@ -45,3 +45,25 @@ preservation and CPI rollback. Only then enable new live markets,
 verify full funded workloads and compare exact-head binary/CU/rent
 results. Preserve layout 6 and legacy routing. #87 remains open;
 M85 independent security/launch acceptance remains separate.
+
+## Direct claim transition increment
+
+Head 735a256 passed ordinary exact-head verification, core CI, empirical
+paired benchmarks and independent review. The merge gate rejected the
+intentional draft state only. Implement direct indexed journal and LP
+liability reconciliation, including duplicate IDs, historical owner and
+generation, shared price validity, claimed roster masks, per-seat pending
+debits and aggregate reserve equality. Claim computes all checked
+accounting and both vault-floor checks before any writes. It changes
+only the claim bitmap, pending row and two aggregate counters; an empty
+pending row is removed in place and the shifted epoch offset adjusted.
+Historical rows remain present. The test compares the exact imported
+layout-6 bytes after every direct claim across both assets, two epochs,
+an overlapping maker and a live LP range, with wrong owner, insufficient
+vaults, corrupted aggregate and replay failure atomicity.
+
+This is state-level execution, not live token transfer or rent
+recovery. Ordinary active seat/order accounting, batch atomicity,
+passive/mixed transitions, on-chain account authentication, signed
+growth and shrink, and funded exact-head CU/rent tests remain. No new
+default layout selection. No production authorization.
