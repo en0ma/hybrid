@@ -4,6 +4,8 @@
 use super::*;
 
 pub const LAYOUT: u8 = 7;
+/// Explicit candidate with epoch-derived pending debits, no pending rows.
+pub const DERIVED_PENDING_LAYOUT: u8 = 8;
 pub const SPONSOR_OFFSET: usize = HEADER;
 pub const SQRT_OFFSET: usize = SPONSOR_OFFSET + 32;
 const MASK_OFFSET: usize = SQRT_OFFSET + 16;
@@ -221,7 +223,7 @@ impl<'a> IndexedMarket<'a> {
             || data.len() > MAX_INDEXED_BYTES
             || data[..8] != MAGIC
             || data[8] != 2
-            || data[296] != LAYOUT
+            || !matches!(data[296], LAYOUT | DERIVED_PENDING_LAYOUT)
             || data[16..48] != *market
             || *market == [0; 32]
             || data[SPONSOR_OFFSET..SQRT_OFFSET] == [0; 32]
@@ -256,6 +258,9 @@ impl<'a> IndexedMarket<'a> {
             masks[section] = mask;
             starts[section] = end;
             end += mask.count_ones() as usize * WIDTHS[section];
+        }
+        if data[296] == DERIVED_PENDING_LAYOUT && masks[2] != 0 {
+            return Err(StateError::Corrupt);
         }
         if end != data.len() {
             return Err(StateError::BufferSize);
@@ -318,6 +323,10 @@ impl<'a> IndexedMarket<'a> {
     /// Also validate the LP liability ledger. Ordinary order and seat
     /// balance transitions require their own reconciliation before dispatch.
     pub fn validate_liabilities(&self) -> Result<u8, StateError> {
+        self.validate_liabilities_and_pending().map(|(slots, _)| slots)
+    }
+
+    fn validate_liabilities_and_pending(&self) -> Result<(u8, [[u64; 2]; 8]), StateError> {
         // Standalone liability callers do not reconcile ordinary locks.
         // Retain their structural checks for all occupied seat/order rows.
         for section in 0..2 {
@@ -328,7 +337,7 @@ impl<'a> IndexedMarket<'a> {
                 return Err(StateError::Corrupt);
             }
         }
-        self.reconcile_journal()
+        self.reconcile_journal_and_pending()
     }
 
     // Every occupied journal, pending and range row is visited via row(),
@@ -337,6 +346,10 @@ impl<'a> IndexedMarket<'a> {
     // reconcile every occupied seat and order, so no separate all-row scan
     // is required.
     fn reconcile_journal(&self) -> Result<u8, StateError> {
+        self.reconcile_journal_and_pending().map(|(slots, _)| slots)
+    }
+
+    fn reconcile_journal_and_pending(&self) -> Result<(u8, [[u64; 2]; 8]), StateError> {
         let mut reusable = 0u8;
         let mut ids = [0u64; HOT_LAZY_EPOCHS];
         let mut credits = [0u64; 2];
@@ -419,16 +432,21 @@ impl<'a> IndexedMarket<'a> {
         {
             return Err(StateError::Corrupt);
         }
-        for (i, expected) in pending.iter().enumerate().take(self.count) {
-            let actual = self
-                .row(Record::Pending, i)?
-                .map_or([0, 0], |row| [get_u64(row, 0), get_u64(row, 8)]);
-            if *expected != actual {
-                return Err(StateError::Corrupt);
+        // Layout 7 independently compares persisted seat debit rows.
+        // Layout 8 has no such rows; the checked roster sums must still
+        // match both persisted aggregate liability counters above.
+        if self.data[296] == LAYOUT {
+            for (i, expected) in pending.iter().enumerate().take(self.count) {
+                let actual = self
+                    .row(Record::Pending, i)?
+                    .map_or([0, 0], |row| [get_u64(row, 0), get_u64(row, 8)]);
+                if *expected != actual {
+                    return Err(StateError::Corrupt);
+                }
             }
         }
         self.validate_pool()?;
-        Ok(reusable)
+        Ok((reusable, pending))
     }
 
     fn validate_pool(&self) -> Result<(), StateError> {
@@ -960,7 +978,8 @@ fn stage_active_inner<T>(
 ) -> Result<(ActiveResult, T), StateError> {
     let used = data.len();
     let view = IndexedMarket::load(data, market)?;
-    let reusable = view.reconcile_journal()?;
+    let (reusable, mut derived_pending) = view.reconcile_journal_and_pending()?;
+    let derived = view.data[296] == DERIVED_PENDING_LAYOUT;
     view.validate_active()?;
     if request.fill == 0 || request.limit == 0 {
         return Err(StateError::Corrupt);
@@ -1137,13 +1156,17 @@ fn stage_active_inner<T>(
             put_u64(&mut new_seat, free_offset, new_free);
             put_u64(&mut new_seat, free_offset + 8, new_locked);
             let mut pending = [0u8; 16];
-            if let Some(row) = staged.row(Record::Pending, i)? {
-                pending.copy_from_slice(row);
+            if derived {
+                checked_accumulate(&mut derived_pending[i][side], spent)?;
+            } else {
+                if let Some(row) = staged.row(Record::Pending, i)? {
+                    pending.copy_from_slice(row);
+                }
+                let amount = get_u64(&pending, side * 8)
+                    .checked_add(spent)
+                    .ok_or(StateError::Corrupt)?;
+                put_u64(&mut pending, side * 8, amount);
             }
-            let amount = get_u64(&pending, side * 8)
-                .checked_add(spent)
-                .ok_or(StateError::Corrupt)?;
-            put_u64(&mut pending, side * 8, amount);
             let mut roster = [0u8; HOT_LAZY_ROW];
             roster[..40].copy_from_slice(&seat[..40]);
             for (j, value) in [order.sequence, order.base_qty, spent, payout, charged]
@@ -1167,7 +1190,9 @@ fn stage_active_inner<T>(
                 *logical,
                 (left != 0).then_some(&new_order[..]),
             )?;
-            cursor.edit(scratch, Record::Pending, i, Some(&pending))?;
+            if !derived {
+                cursor.edit(scratch, Record::Pending, i, Some(&pending))?;
+            }
             cursor.edit(scratch, Record::EpochRow(slot), i, Some(&roster))?;
             checked_accumulate(&mut spent_total, spent)?;
             checked_accumulate(&mut payout_total, payout)?;
@@ -1709,6 +1734,15 @@ pub fn claim(
     vaults: [u64; 2],
 ) -> Result<(usize, HotBatchPayout), StateError> {
     let view = IndexedMarket::load(data.get(..used).ok_or(StateError::BufferSize)?, market)?;
+    if view.data[296] == DERIVED_PENDING_LAYOUT {
+        let mut payouts = [HotBatchPayout {
+            asset: 0,
+            amount: 0,
+            floors: [0, 0],
+        }];
+        let next = claim_batch(data, used, market, &[request], vaults, &mut payouts)?;
+        return Ok((next, payouts[0]));
+    }
     view.validate_liabilities()?;
     let index = usize::from(request.index);
     if index >= view.count || request.epoch == 0 || request.generation == 0 {
@@ -1885,25 +1919,20 @@ fn claim_batch_inner<T>(
         return Err(StateError::Corrupt);
     }
     let view = IndexedMarket::load(data.get(..used).ok_or(StateError::BufferSize)?, market)?;
-    view.validate_liabilities()?;
+    let (_, mut pending) = view.validate_liabilities_and_pending()?;
+    let derived = view.data[296] == DERIVED_PENDING_LAYOUT;
     let mut floors = view.floors()?;
     if vaults[0] < floors[0] || vaults[1] < floors[1] {
         return Err(StateError::Unauthorized);
     }
     let mut credits = [get_u64(view.data, 192), get_u64(view.data, 200)];
     let mut debits = [get_u64(view.data, 272), get_u64(view.data, 280)];
-    let mut pending = [[0u64; 2]; 8];
     let mut claimed = [0u64; HOT_LAZY_EPOCHS];
     let mut epoch_offsets = [0usize; HOT_LAZY_EPOCHS];
     let mut ids = [0u64; HOT_LAZY_EPOCHS];
     let pending_mask = view.masks[2];
     let epoch_mask = view.masks[3];
     let mut next_mask = pending_mask;
-    for (i, amounts) in pending.iter_mut().enumerate().take(view.count) {
-        if let Some(row) = view.row(Record::Pending, i)? {
-            *amounts = [get_u64(row, 0), get_u64(row, 8)];
-        }
-    }
     for (slot, id) in ids.iter_mut().enumerate() {
         if let Some(epoch) = view.row(Record::Epoch, slot)? {
             *id = get_u64(epoch, 0);
@@ -1975,18 +2004,20 @@ fn claim_batch_inner<T>(
             put_u64(data, epoch_offsets[slot] + 48, *bits);
         }
     }
-    let mut dest = pending_start;
-    for (i, amounts) in pending.iter().enumerate() {
-        if next_mask & (1 << i) != 0 {
-            put_u64(data, dest, amounts[0]);
-            put_u64(data, dest + 8, amounts[1]);
-            dest += 16;
+    if !derived {
+        let mut dest = pending_start;
+        for (i, amounts) in pending.iter().enumerate() {
+            if next_mask & (1 << i) != 0 {
+                put_u64(data, dest, amounts[0]);
+                put_u64(data, dest + 8, amounts[1]);
+                dest += 16;
+            }
         }
+        data.copy_within(pending_end..used, dest);
+        data[next_used..used].fill(0);
+        let m = mask_at(2);
+        data[m..m + 4].copy_from_slice(&next_mask.to_le_bytes());
     }
-    data.copy_within(pending_end..used, dest);
-    data[next_used..used].fill(0);
-    let m = mask_at(2);
-    data[m..m + 4].copy_from_slice(&next_mask.to_le_bytes());
     for asset in 0..2 {
         put_u64(data, 192 + asset * 8, credits[asset]);
         put_u64(data, 272 + asset * 8, debits[asset]);
@@ -2057,6 +2088,9 @@ impl EditCursor {
         let (section, offset, present) = view.locate(record, index)?;
         let width = WIDTHS[section];
         if let Some(value) = row {
+            if record == Record::Pending && view.data[296] == DERIVED_PENDING_LAYOUT {
+                return Err(StateError::Corrupt);
+            }
             if value.len() != width || hot_all_zero(value) {
                 return Err(StateError::Corrupt);
             }
@@ -2252,6 +2286,90 @@ mod tests {
             }
         }
         used
+    }
+
+    // Test-only reference conversion. No runtime migration or
+    // conversion instruction is exposed.
+    fn derived_reference(data: &[u8]) -> Vec<u8> {
+        let view = IndexedMarket::load(data, &MARKET).unwrap();
+        view.validate_ordinary().unwrap();
+        let mut compact = data.to_vec();
+        compact.drain(view.starts[2]..view.starts[3]);
+        compact[296] = DERIVED_PENDING_LAYOUT;
+        let m = mask_at(2);
+        compact[m..m + 4].fill(0);
+        IndexedMarket::load(&compact, &MARKET)
+            .unwrap()
+            .validate_ordinary()
+            .unwrap();
+        compact
+    }
+
+    #[test]
+    fn derived_pending_eight_maker_matches_layout_seven() {
+        let q = hybrid_engine::Q64;
+        let mut fixed = fixture(8);
+        let mut vaults = [0, 0];
+        {
+            let mut m = HotPassiveMarket::load(&mut fixed, &MARKET).unwrap();
+            for i in 0..8u16 {
+                let owner = [7 + i as u8; 32];
+                m.claim_seat(i, &owner).unwrap();
+                m.credit(0, i, 1, &owner, 100, vaults).unwrap();
+                vaults[0] += 100;
+                m.place(false, i, 1, &owner, 100, q, q).unwrap();
+            }
+        }
+        let mut legacy = vec![0; MAX_INDEXED_BYTES];
+        let used = import_fixed(&mut fixed, &MARKET, &SPONSOR, &mut legacy).unwrap();
+        let mut derived = derived_reference(&legacy[..used]);
+        derived.resize(MAX_INDEXED_BYTES, 0);
+        let request = ActiveRequest {
+            bid: false,
+            fill: 800,
+            limit: 808,
+            vaults,
+        };
+        let mut scratch = vec![0; MAX_INDEXED_BYTES];
+        let old = execute_active(&mut legacy, used, &MARKET, request, &mut scratch).unwrap();
+        let new = execute_active(&mut derived, used, &MARKET, request, &mut scratch).unwrap();
+        assert_eq!(old.used, new.used + 128);
+        assert_eq!(new.used + 330, 2014);
+        assert_eq!((old.quote, old.floors, old.epochs), (new.quote, new.floors, new.epochs));
+        assert_eq!(&derived[..new.used], derived_reference(&legacy[..old.used]));
+        let requests: Vec<_> = (0..8u16)
+            .map(|index| HotBatchClaim {
+                epoch: 1,
+                index,
+                generation: 1,
+                owner: [7 + index as u8; 32],
+            })
+            .collect();
+        let mut a = [HotBatchPayout { asset: 0, amount: 0, floors: [0, 0] }; 8];
+        let mut b = a;
+        let len = claim_batch(&mut legacy, old.used, &MARKET, &requests, old.floors, &mut a)
+            .unwrap();
+        let compact_len =
+            claim_batch(&mut derived, new.used, &MARKET, &requests, new.floors, &mut b).unwrap();
+        assert_eq!(a, b);
+        assert_eq!(compact_len, new.used);
+        assert_eq!(len, compact_len);
+        assert_eq!(&derived[..compact_len], derived_reference(&legacy[..len]));
+        let original = derived.clone();
+        assert_eq!(
+            claim(&mut derived, compact_len, &MARKET, requests[0], b[7].floors),
+            Err(StateError::InvalidOwner)
+        );
+        assert_eq!(derived, original);
+        // Derived layout cannot accept a persisted pending row or mask.
+        assert_eq!(
+            edit_row(&mut derived, compact_len, &MARKET, Record::Pending, 0, Some(&[1; 16])),
+            Err(StateError::Corrupt)
+        );
+        assert_eq!(derived, original);
+        let mut wrong = original.clone();
+        wrong[mask_at(2)] = 1;
+        assert!(IndexedMarket::load(&wrong[..compact_len], &MARKET).is_err());
     }
 
     #[test]
@@ -2464,6 +2582,30 @@ mod tests {
         );
         assert_eq!(with_rent, batch);
         assert_eq!(rent_payouts, payouts);
+
+        // The mixed-asset, multi-epoch fixture also contains a live LP.
+        let mut derived = derived_reference(&initial[..used]);
+        let derived_len = derived.len();
+        let before_derived = derived.clone();
+        let mut derived_payouts = [sentinel; 3];
+        assert_eq!(
+            claim_batch(&mut derived, derived_len, &MARKET, &invalid, vaults, &mut derived_payouts),
+            Err(StateError::InvalidOwner)
+        );
+        assert_eq!(derived, before_derived);
+        assert_eq!(derived_payouts, [sentinel; 3]);
+        let compact_len = claim_batch(
+            &mut derived,
+            derived_len,
+            &MARKET,
+            &requests,
+            vaults,
+            &mut derived_payouts,
+        )
+        .unwrap();
+        assert_eq!(compact_len, derived_len);
+        assert_eq!(derived_payouts, payouts);
+        assert_eq!(derived, derived_reference(&batch[..batch_len]));
 
         assert_eq!(
             claim(&mut indexed, used, &MARKET, wrong, vaults),

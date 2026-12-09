@@ -129,7 +129,7 @@ fn initialize(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
     let [market, bm, qm, base, quote, authority, token, sponsor] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    if data.len() != 19 || data[..2] != [47, 7] {
+    if data.len() != 19 || data[0] != 47 || !matches!(data[1], 7 | 8) {
         return Err(ProgramError::InvalidInstructionData);
     }
     market_account(program_id, market)?;
@@ -165,8 +165,9 @@ fn initialize(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
     {
         return Err(ProgramError::InvalidAccountData);
     }
+    let mut bytes = market.try_borrow_mut()?;
     indexed::initialize_indexed(
-        &mut market.try_borrow_mut()?,
+        &mut bytes,
         usize::from(data[2]),
         [
             *market.address().as_array(),
@@ -181,7 +182,13 @@ fn initialize(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
         decimals,
         u128::from_le_bytes(data[3..19].try_into().unwrap()),
     )
-    .map_err(state_error)
+    .map_err(state_error)?;
+    // A signed, zero-only initializer may explicitly select layout 8.
+    // No instruction changes the representation of an existing market.
+    if data[1] == indexed::DERIVED_PENDING_LAYOUT {
+        bytes[296] = indexed::DERIVED_PENDING_LAYOUT;
+    }
+    Ok(())
 }
 
 // Canonical initialization is the only writer of the bump. Every route

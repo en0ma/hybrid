@@ -24,6 +24,8 @@ const u16=n=>{const b=Buffer.alloc(2);b.writeUInt16LE(n);return b;};
 const q=Buffer.concat([u64(0),u64(1)]);
 const actor=()=>Keypair.generate();
 const feeOptimized=process.env.M87_INDEXED_FEE_OPTIMIZED==="1";
+const derivedPending=process.env.M87_INDEXED_DERIVED_PENDING==="1";
+const layout=derivedPending?8:7;
 const [payer,independentSponsor,market,baseKeypair,quoteKeypair,taker]=Array.from({length:6},actor);
 const sponsor=feeOptimized?payer:independentSponsor;
 const seedDomain=hash(market.publicKey.toBuffer()).slice(0,20);
@@ -35,7 +37,7 @@ const bm=actor().publicKey,qm=actor().publicKey;
 const actors=[...makers,taker].map(owner=>({owner,base:actor().publicKey,quote:actor().publicKey}));
 const [authority,authorityBump]=PublicKey.findProgramAddressSync([Buffer.from("vault-authority"),market.publicKey.toBuffer()],P);
 const elf=await readFile(process.env.M87_INDEXED_SBF_PATH);
-const report={kind:"m87-indexed-eight",variant:feeOptimized?"sponsor-payer-seeded":"separate-sponsor",head,authorityBump,program:P.toBase58(),elfSha256:hash(elf),elfBytes:elf.length,genesis:await rpc.getGenesisHash(),receipts:[],snapshots:[],complete:false};
+const report={kind:"m87-indexed-eight",variant:feeOptimized?"sponsor-payer-seeded":"separate-sponsor",head,layout,authorityBump,program:P.toBase58(),elfSha256:hash(elf),elfBytes:elf.length,genesis:await rpc.getGenesisHash(),receipts:[],snapshots:[],complete:false};
 await mkdir(".m87-indexed-evidence",{recursive:true});
 const save=()=>writeFile(".m87-indexed-evidence/"+(feeOptimized?"eight-fees":"eight")+".json",JSON.stringify(report,null,2)+"\n");
 async function cheat(method,params){
@@ -83,7 +85,7 @@ async function snapshot(name,bytes,expectedBase,expectedQuote,paidCount){
  const {context,value:rows}=await rpc.getMultipleAccountsInfoAndContext(keys,{commitment:"finalized"});
  fail(rows.every(Boolean),"Missing finalized account");
  const [m,s,b,c,...external]=rows;
- fail(m.owner.equals(P)&&m.data.length===bytes&&m.data[296]===7&&m.data[9]===authorityBump&&m.data.subarray(224,256).equals(authority.toBuffer())&&m.data.subarray(320,352).equals(sponsor.publicKey.toBuffer()),name+" market mismatch");
+ fail(m.owner.equals(P)&&m.data.length===bytes&&m.data[296]===layout&&(!derivedPending||m.data.readUInt32LE(376)===0)&&m.data[9]===authorityBump&&m.data.subarray(224,256).equals(authority.toBuffer())&&m.data.subarray(320,352).equals(sponsor.publicKey.toBuffer()),name+" market mismatch");
  const rent=await rpc.getMinimumBalanceForRentExemption(bytes);
  fail(m.lamports===rent&&b.owner.equals(T)&&c.owner.equals(T)&&b.data.length===165&&c.data.length===165,name+" rent/vault mismatch");
  const amounts=[b,c,...external].map(a=>Number(a.data.readBigUInt64LE(64)));
@@ -116,7 +118,7 @@ try{
   await send("vault-init",[create,ix([meta(vault.publicKey,true),meta(mint)],Buffer.concat([Buffer.from([18]),authority.toBuffer()]),T)],feeOptimized?[]:[vault]);
  }
  const rent=await rpc.getMinimumBalanceForRentExemption(404);
- await send("market-init",[SystemProgram.createAccount({fromPubkey:payer.publicKey,newAccountPubkey:market.publicKey,lamports:rent,space:404,programId:P}),ix([meta(market.publicKey,true,true),meta(bm),meta(qm),meta(base.publicKey),meta(quote.publicKey),meta(authority),meta(T),meta(sponsor.publicKey,true,true)],Buffer.concat([Buffer.from([47,7,8]),q]))],[market,sponsor]);
+ await send("market-init",[SystemProgram.createAccount({fromPubkey:payer.publicKey,newAccountPubkey:market.publicKey,lamports:rent,space:404,programId:P}),ix([meta(market.publicKey,true,true),meta(bm),meta(qm),meta(base.publicKey),meta(quote.publicKey),meta(authority),meta(T),meta(sponsor.publicKey,true,true)],Buffer.concat([Buffer.from([47,layout,8]),q]))],[market,sponsor]);
  const sponsorStart=normalizedSponsor(await rpc.getBalance(sponsor.publicKey,"finalized"));
  for(let i=0;i<8;i++){
   const a=actors[i];
@@ -143,14 +145,14 @@ try{
  fail(altAccount,"Missing lookup account");
  report.lookupTable={address:tableKey.toBase58(),bytes:altAccount.data.length,lamports:altAccount.lamports,setupStages:["alt-create","alt-extend"]};
  await send("execute", [settlement()],[taker,sponsor]);
- const pending=await snapshot("pending",1812,0,808,0);
+ const pending=await snapshot("pending",derivedPending?1684:1812,0,808,0);
  fail(resting.sponsorMarketRentLedger-pending.sponsorMarketRentLedger===pending.marketRent-resting.marketRent,"Execution rent mismatch");
  const first=[0,1,2,3,4,5],last=[6,7];
  await send("bad-last-batch",[batch(first,true)],makers.slice(0,6),{InstructionError:[1,"InvalidAccountData"]},[lookup]);
- const failed=await snapshot("bad-batch-rollback",1812,0,808,0);
+ const failed=await snapshot("bad-batch-rollback",derivedPending?1684:1812,0,808,0);
  fail(failed.marketHash===pending.marketHash&&failed.sponsorMarketRentLedger===pending.sponsorMarketRentLedger,"Bad batch changed state");
  await send("batch-6",[batch(first)],makers.slice(0,6),null,[lookup]);
- const six=await snapshot("six-paid",1716,0,208,6);
+ const six=await snapshot("six-paid",derivedPending?1684:1716,0,208,6);
  fail(six.sponsorMarketRentLedger-pending.sponsorMarketRentLedger===pending.marketRent-six.marketRent,"Six claim refund mismatch");
  await send("batch-2",[batch(last)],makers.slice(6),null,[lookup]);
  const paid=await snapshot("paid",1684,0,8,8);

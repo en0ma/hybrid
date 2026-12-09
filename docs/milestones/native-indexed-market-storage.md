@@ -485,3 +485,32 @@ a separately versioned representation and deriving per-seat liabilities
 from historical epochs; no such change is made. Preserve full owner
 binding, generation, claimed bits, prices and financial reconciliation.
 Do not claim a pending footprint reduction before funded evidence.
+
+## Explicit derived-pending layout candidate
+
+41b6280 passed all seven PR workflows, six funded lanes and independent
+review. Native fee lane 81384 settlement CU (40402 execute, 25962
+batch six, 15020 batch two), 369414 lifecycle CU, 60000/170000
+lamports. AccountInfo control 107319 settlement CU. Not paired
+acceptance.
+
+Introduce opt-in layout 8, accepted by the indexed state loader
+alongside unchanged layout 7. The signed isolated native initializer
+selects the tag explicitly; no live migration or default change.
+Layout 8 forbids a persisted pending section, instead derives checked
+per-seat debits from the authenticated unclaimed epoch rosters.
+Preserve every owner/generation/sequence/weight/spent/payout/fee field,
+claimed bits, aggregate credit/debit counters, active and LP checks.
+The independent per-seat persisted debit redundancy is intentionally
+removed only in layout 8, not the aggregate reconciliation. Layout 7
+still checks its pending rows against the roster-derived totals.
+Batch claims reuse reconciled derived totals in both layouts; layout 8
+does not compact pending rows. Single claims use the same checked
+batch transition. Active fills retain checked per-seat debit arithmetic.
+Differential eight-maker and mixed-asset/epoch/live-LP batch tests,
+replay, forbidden pending row and malformed mask coverage. New seventh
+funded lane uses explicit layout 8 and fee-optimized setup, verifies
+unchanged 1684-byte market during pending and paid states, exact rent
+and token conservation, rollback, and zero pending mask. Projected
+market+vault pending footprint 2014 B vs 2142 B, not yet measured.
+No production deployment or migration. CI/review pending.
