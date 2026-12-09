@@ -167,6 +167,13 @@ jobs:
           echo "M84_SURFPOOL_SHA256=$(sha256sum surfpool | cut -d' ' -f1)" >> "$GITHUB_ENV"
           cd "$GITHUB_WORKSPACE"
           SBF_OUT_DIR="$RUNNER_TEMP/m84-deploy" bash ci/bytecode-check.sh
+      - name: Restore pinned Manifest source for receipt provenance
+        run: |
+          set -euo pipefail
+          git clone --filter=blob:none https://github.com/Bonasa-Tech/manifest.git "$MANIFEST_REPO"
+          git -C "$MANIFEST_REPO" checkout --detach d04b7aa90b098ba64ebcdf398e9a24d89a9114d8
+          test "$(git -C "$MANIFEST_REPO" rev-parse HEAD)" = d04b7aa90b098ba64ebcdf398e9a24d89a9114d8
+          # Do not rebuild either shared executable in probe jobs.
       - name: Install fixture runtime
         working-directory: devnet-demo
         run: npm install --omit=dev --no-save --no-audit --no-fund

@@ -55,3 +55,13 @@ dedicated job, seal both ELFs, Surfpool and head identity with SHA-256,
 then download and verify the same artifact in every paired probe.
 Keep exact-head, bytecode and identical-build auditor checks unchanged.
 New complete distribution verification pending.
+
+### Shared-build probe provenance fix
+
+At 507888f, the shared build and checksum verification succeeded, but
+all 12 probes failed before execution because the runner-local pinned
+Manifest source checkout was absent. Independent review identified this
+same P1 issue. Restore the pinned checkout in each probe, verify its
+HEAD, and continue using the sealed shared binaries without rebuilding.
+Retain the source identity checks in the receipt runner and the
+strict comparison auditor. No acceptance result from the failed run.
