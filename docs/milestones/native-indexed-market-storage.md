@@ -362,3 +362,31 @@ Differential ASK/BID partial and multitick tests compare exact state,
 payout and rent results, including invalid sponsor, underfunded
 market and unauthorized growth. Mixed/passive/ordinary routes retain
 their current rent path. No default activation. New funded data pending.
+
+## Fee-payer and seeded-vault diagnostic (PR 92)
+
+The e2b5576 active-rent change passed Main Verification and clean
+independent review, but core PR Gate found a partially moved epoch
+vector in its new differential test. 0294b95 borrows both vectors;
+no runtime logic changed. Exact-head verification pending.
+
+Add a third funded lane using the same eight-maker signed ABI:
+rent sponsor is also transaction fee payer, and both SPL vaults
+are created with payer-derived seeds and the unchanged vault PDA
+token authority. Keep all eight maker signatures, taker signature,
+market initialization signature, growth authorization, actual ALT
+provisioning and account-graph checks. Distinct sponsor baseline
+remains. Verify signer counts and real finalized fees, actual
+rent/token conservation and failed-batch rollback. When sponsor is
+payer, record both its raw lamport balance and a separate market
+rent ledger that adds back observed transaction fees (including
+failed transactions) and actual ALT rent; never treat fees as rent
+refunds. No public RPC or SDK/default change.
+
+Projected successful lifecycle fee savings: 60000 lamports
+(230000 to 170000) from 12 eliminated redundant signatures:
+2 vaults, 1 initialization, 8 maker bundles, 1 trade. Settlement
+fees projected 65000 to 60000. These are not measurements or
+acceptance; six independent maker signatures remain mandatory.
+ALT rent/setup remains separately accounted. The original fixture
+and fee variant have separate runners and exact-head artifacts.

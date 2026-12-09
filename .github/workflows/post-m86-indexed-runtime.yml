@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        fixture: [runtime, eight]
+        fixture: [runtime, eight, eight-fees]
     env:
       SOLANA_VERSION: v4.3.0
       SURFPOOL_VERSION: "1.8.0"
@@ -76,7 +76,15 @@ jobs:
           exit 1
       - name: Signed indexed maker lifecycle
         working-directory: devnet-demo
-        run: node src/m87-indexed-${{ matrix.fixture }}.mjs
+        env:
+          FIXTURE: ${{ matrix.fixture }}
+        run: |
+          set -euo pipefail
+          if [ "$FIXTURE" = eight-fees ]; then
+            M87_INDEXED_FEE_OPTIMIZED=1 node src/m87-indexed-eight.mjs
+          else
+            node "src/m87-indexed-$FIXTURE.mjs"
+          fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
