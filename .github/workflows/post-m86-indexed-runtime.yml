@@ -27,6 +27,8 @@ jobs:
         include:
           - backend: native
             fixture: eight-derived
+          - backend: native
+            fixture: runtime-derived
     env:
       SOLANA_VERSION: v4.3.0
       SURFPOOL_VERSION: "1.8.0"
@@ -90,7 +92,9 @@ jobs:
           FIXTURE: ${{ matrix.fixture }}
         run: |
           set -euo pipefail
-          if [ "$FIXTURE" = eight-derived ]; then
+          if [ "$FIXTURE" = runtime-derived ]; then
+            M87_INDEXED_DERIVED_PENDING=1 node src/m87-indexed-runtime.mjs
+          elif [ "$FIXTURE" = eight-derived ]; then
             M87_INDEXED_DERIVED_PENDING=1 M87_INDEXED_FEE_OPTIMIZED=1 node src/m87-indexed-eight.mjs
           elif [ "$FIXTURE" = eight-fees ]; then
             M87_INDEXED_FEE_OPTIMIZED=1 node src/m87-indexed-eight.mjs

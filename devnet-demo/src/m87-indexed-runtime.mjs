@@ -26,11 +26,12 @@ const actor=()=>Keypair.generate();
 const [payer,sponsor,maker,market,base,quote,taker]=Array.from({length:7},actor);
 const bm=actor().publicKey,qm=actor().publicKey,external=actor().publicKey;
 const makerQuote=actor().publicKey,takerBase=actor().publicKey,takerQuote=actor().publicKey;
+const layout=process.env.M87_INDEXED_DERIVED_PENDING==="1"?8:7;
 const [authority,authorityBump]=PublicKey.findProgramAddressSync([Buffer.from("vault-authority"),market.publicKey.toBuffer()],P);
 const elf=await readFile(process.env.M87_INDEXED_SBF_PATH);
-const report={kind:"m87-indexed-runtime",head,authorityBump,program:P.toBase58(),elfSha256:hash(elf),elfBytes:elf.length,genesis:await rpc.getGenesisHash(),receipts:[],snapshots:[],complete:false};
+const report={kind:"m87-indexed-runtime",head,layout,authorityBump,program:P.toBase58(),elfSha256:hash(elf),elfBytes:elf.length,genesis:await rpc.getGenesisHash(),receipts:[],snapshots:[],complete:false};
 await mkdir(".m87-indexed-evidence",{recursive:true});
-const save=()=>writeFile(".m87-indexed-evidence/runtime.json",JSON.stringify(report,null,2)+"\n");
+const save=()=>writeFile(".m87-indexed-evidence/"+(layout===8?"runtime-derived":"runtime")+".json",JSON.stringify(report,null,2)+"\n");
 async function cheat(method,params){
  const r=await fetch(endpoint.href,{method:"POST",signal:AbortSignal.timeout(10000),redirect:"error",headers:{"content-type":"application/json"},body:JSON.stringify({jsonrpc:"2.0",id:1,method,params})});
  const v=await r.json();fail(r.ok&&!v.error,"Offline fixture RPC failed: "+method);return v.result;
@@ -56,7 +57,7 @@ async function send(name,instructions,signers=[],expectedError=null){
 }
 async function snapshot(name,bytes,baseAtoms,externalAtoms){
  const [m,s,b,e]=await rpc.getMultipleAccountsInfo([market.publicKey,sponsor.publicKey,base.publicKey,external],"finalized");
- fail(m?.owner.equals(P)&&m.data.length===bytes&&m.data[296]===7&&m.data[9]===authorityBump&&m.data.subarray(224,256).equals(authority.toBuffer())&&m.data.subarray(320,352).equals(sponsor.publicKey.toBuffer()),name+" market mismatch");
+ fail(m?.owner.equals(P)&&m.data.length===bytes&&m.data[296]===layout&&(layout!==8||m.data.readUInt32LE(376)===0)&&m.data[9]===authorityBump&&m.data.subarray(224,256).equals(authority.toBuffer())&&m.data.subarray(320,352).equals(sponsor.publicKey.toBuffer()),name+" market mismatch");
  const rent=await rpc.getMinimumBalanceForRentExemption(bytes);
  fail(m.lamports===rent+37,name+" rent/surplus mismatch");
  fail(b.data.readBigUInt64LE(64)===BigInt(baseAtoms)&&e.data.readBigUInt64LE(64)===BigInt(externalAtoms),name+" token mismatch");
@@ -88,7 +89,7 @@ try{
   await send("vault-init",[SystemProgram.createAccount({fromPubkey:payer.publicKey,newAccountPubkey:vault.publicKey,lamports,space:165,programId:T}),ix([meta(vault.publicKey,true),meta(mint)],Buffer.concat([Buffer.from([18]),authority.toBuffer()]),T)],[vault]);
  }
  const rent=await rpc.getMinimumBalanceForRentExemption(404);
- await send("market-init",[SystemProgram.createAccount({fromPubkey:payer.publicKey,newAccountPubkey:market.publicKey,lamports:rent+37,space:404,programId:P}),ix([meta(market.publicKey,true,true),meta(bm),meta(qm),meta(base.publicKey),meta(quote.publicKey),meta(authority),meta(T),meta(sponsor.publicKey,true,true)],Buffer.concat([Buffer.from([47,7,8]),q]))],[market,sponsor]);
+ await send("market-init",[SystemProgram.createAccount({fromPubkey:payer.publicKey,newAccountPubkey:market.publicKey,lamports:rent+37,space:404,programId:P}),ix([meta(market.publicKey,true,true),meta(bm),meta(qm),meta(base.publicKey),meta(quote.publicKey),meta(authority),meta(T),meta(sponsor.publicKey,true,true)],Buffer.concat([Buffer.from([47,layout,8]),q]))],[market,sponsor]);
  const empty=await snapshot("empty",404,0,1000);
  await send("unsigned-growth",[ordinary(register(10000000),false)],[maker],denied);
  const unchanged=await snapshot("unsigned-growth-rollback",404,0,1000);
@@ -145,11 +146,11 @@ try{
  fail(late.marketHash===preAsk.marketHash&&late.sponsorLamports===preAsk.sponsorLamports,"Late trade rollback mismatch");
  await exact([100,0,900,1000,1000,1000]);
  await send("ask-trade",[trade(false,10000000)],[taker,sponsor]);
- const pending=await snapshot("ask-pending",636,0,900);
+ const pending=await snapshot("ask-pending",layout===8?620:636,0,900);
  fail(preAsk.sponsorLamports-pending.sponsorLamports===pending.rent-preAsk.rent,"Trade growth rent mismatch");
  await exact([0,101,900,1000,1100,899]);
  await send("late-claim-rollback",[claim(1),ix([],Buffer.from([12]))],[maker],{InstructionError:[2,"NotEnoughAccountKeys"]});
- const claimRollback=await snapshot("late-claim-rollback",636,0,900);
+ const claimRollback=await snapshot("late-claim-rollback",layout===8?620:636,0,900);
  fail(claimRollback.marketHash===pending.marketHash&&claimRollback.sponsorLamports===pending.sponsorLamports,"Late claim rollback mismatch");
  await exact([0,101,900,1000,1100,899]);
  await send("ask-claim",[claim(1)],[maker]);
@@ -167,7 +168,7 @@ try{
  await send("bid-trade",[trade(true,10000000)],[taker,sponsor]);
  // The first completely paid epoch slot is reused; the new roster
  // replaces the old one instead of growing a second epoch.
- const bidPending=await snapshot("bid-pending",636,100,900);
+ const bidPending=await snapshot("bid-pending",layout===8?620:636,100,900);
  fail(bidPending.sponsorLamports-preBid.sponsorLamports===preBid.rent-bidPending.rent,"Bid trade refund mismatch");
  await exact([100,1,900,1000,1000,999]);
  await send("bid-claim",[claim(2)],[maker]);
@@ -181,18 +182,18 @@ try{
  await send("batch-bid-deposit",[collateral(13,100,1)],[maker]);
  await send("batch-bid-place",[ordinary(place(10000000,true),true)],[maker,sponsor]);
  await send("batch-bid-trade",[trade(true,10000000)],[taker,sponsor]);
- const both=await snapshot("batch-pending",780,101,899);
+ const both=await snapshot("batch-pending",layout===8?764:780,101,899);
  await exact([101,102,899,900,1000,998]);
  const batch=(secondEpoch=4)=>ix([
   meta(market.publicKey,true),meta(bm),meta(qm),meta(base.publicKey,true),meta(quote.publicKey,true),meta(authority),meta(T),meta(sponsor.publicKey,true),meta(SYS),
   meta(maker.publicKey,false,true),meta(makerQuote,true),meta(maker.publicKey,false,true),meta(external,true),
  ],Buffer.concat([Buffer.from([59,2,1]),u16(0),u64(1),u64(3),Buffer.from([0]),u16(0),u64(1),u64(secondEpoch)]));
  await send("invalid-last-batch-claim",[batch(999)],[maker],{InstructionError:[1,"InvalidAccountData"]});
- const invalid=await snapshot("invalid-batch-rollback",780,101,899);
+ const invalid=await snapshot("invalid-batch-rollback",layout===8?764:780,101,899);
  fail(invalid.marketHash===both.marketHash&&invalid.sponsorLamports===both.sponsorLamports,"Invalid batch mutated state");
  await exact([101,102,899,900,1000,998]);
  await send("late-batch-rollback",[batch(),ix([],Buffer.from([12]))],[maker],{InstructionError:[2,"NotEnoughAccountKeys"]});
- const lateBatch=await snapshot("late-batch-rollback",780,101,899);
+ const lateBatch=await snapshot("late-batch-rollback",layout===8?764:780,101,899);
  fail(lateBatch.marketHash===both.marketHash&&lateBatch.sponsorLamports===both.sponsorLamports,"Late batch mutated state");
  await exact([101,102,899,900,1000,998]);
  await send("batch-claim",[batch()],[maker]);
@@ -216,7 +217,12 @@ try{
  await exact([602,602,398,400,1000,998]);
  await send("mixed-ask-place",[ordinary(place(10000000),true)],[maker,sponsor]);
  const mixedRest=await snapshot("mixed-resting",892,602,398);
- const mixed=settlement(taker,takerBase,takerQuote,Buffer.concat([Buffer.from([57,2]),u64(202),u64(101),u64(10000000),Buffer.from([0]),u64(100),Buffer.from([1]),u64(101)]),true);
+ // Layout 8 also exercises the four-leg bound (one active plus three
+ // passive segments) using the same total gross input. Other lanes
+ // retain the original two-leg control. Segment rounding may differ,
+ // so compare actual output and exact conserved balances.
+ const passiveLegs=layout===8?[34,34,33]:[101];
+ const mixed=settlement(taker,takerBase,takerQuote,Buffer.concat([Buffer.from([57,1+passiveLegs.length]),u64(202),u64(101),u64(10000000),Buffer.from([0]),u64(100),...passiveLegs.flatMap(gross=>[Buffer.from([1]),u64(gross)])]),true);
  await send("late-mixed-rollback",[mixed,ix([],Buffer.from([12]))],[taker,sponsor],{InstructionError:[2,"NotEnoughAccountKeys"]});
  const mixedFail=await snapshot("mixed-rollback",892,602,398);
  fail(mixedFail.marketHash===mixedRest.marketHash&&mixedFail.sponsorLamports===mixedRest.sponsorLamports,"Mixed rollback mismatch");
@@ -225,7 +231,7 @@ try{
  const afterMixed=await wallets();
  const mixedOutput=602-afterMixed[0];
  fail(mixedOutput>100&&afterMixed[1]===804&&afterMixed[2]===398&&afterMixed[3]===400&&afterMixed[4]===1000+mixedOutput&&afterMixed[5]===796,"Mixed token conservation mismatch");
- const mixedPending=await snapshot("mixed-pending",860,afterMixed[0],398);
+ const mixedPending=await snapshot("mixed-pending",layout===8?844:860,afterMixed[0],398);
  fail(mixedPending.sponsorLamports-mixedRest.sponsorLamports===mixedRest.rent-mixedPending.rent,"Mixed rent refund mismatch");
  await send("mixed-claim",[claim(5)],[maker]);
  const mixedPaid=await snapshot("mixed-paid",844,afterMixed[0],398);
@@ -243,11 +249,11 @@ try{
  await exact(afterSell);
  const state=(await rpc.getAccountInfo(market.publicKey,"finalized")).data;
  const freeBase=Number(state.readBigUInt64LE(176)),freeQuote=Number(state.readBigUInt64LE(184));
- fail(freeBase===afterSell[0]-2&&freeQuote===afterSell[1]-3,"Unexpected remaining custody or protocol fees");
+ fail(freeBase===afterSell[0]-2&&freeQuote===afterSell[1]-(layout===8?2:3),"Unexpected remaining custody or protocol fees");
  await send("lp-base-withdraw",[collateral(14,freeBase)],[maker]);
  await send("lp-quote-withdraw",[collateral(14,freeQuote,1)],[maker]);
  await snapshot("lp-withdrawn",764,2,398+freeBase);
- report.finalTokenAtoms=await exact([2,3,398+freeBase,500+freeQuote,afterSell[4],afterSell[5]]);
+ report.finalTokenAtoms=await exact([2,layout===8?2:3,398+freeBase,500+freeQuote,afterSell[4],afterSell[5]]);
  fail(report.finalTokenAtoms[0]+report.finalTokenAtoms[2]+report.finalTokenAtoms[4]===2000&&report.finalTokenAtoms[1]+report.finalTokenAtoms[3]+report.finalTokenAtoms[5]===2000,"Final mint conservation mismatch");
  report.complete=true;
 }catch(error){report.error=error.message;throw error;}finally{await save();}

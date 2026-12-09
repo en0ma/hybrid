@@ -514,3 +514,29 @@ unchanged 1684-byte market during pending and paid states, exact rent
 and token conservation, rollback, and zero pending mask. Projected
 market+vault pending footprint 2014 B vs 2142 B, not yet measured.
 No production deployment or migration. CI/review pending.
+
+## Layout-8 funded evidence and full lifecycle lane
+
+995689e passed all seven funded lanes (48390103284), clean
+independent review. Layout 8 fee lane: 75395 settlement CU
+(36689 execute, 24412 batch six, 14294 batch two), 364127
+lifecycle CU; same-head layout 7 native 80054 / 370365 CU.
+Settlement and successful lifecycle fees 60000 / 170000
+lamports; failure 12395 CU / 35000 lamports separately.
+Actual market+vault footprints 1694 resting, 2014 pending,
+2014 paid B; rent 10556240 resting and 12181840 pending/paid
+lamports. ALT allocation/rent excluded from those footprints.
+This meets the eight-maker market/vault storage diagnostic
+target, not paired Manifest acceptance. Main Verification and
+PR Gate failed five rustfmt hunks; 17993ba applies them.
+
+Add an eighth funded lane for full native layout-8 lifecycle,
+retaining old controls. Explicitly check tag and absent pending
+mask, known sizes at every snapshot, signed ASK/BID, single and
+mixed-asset multi-epoch batch claims, replay, rent surplus, and
+late rollback. The mixed route exercises one active plus three
+passive legs (four-leg bound), with segment-specific fee
+rounding accounted for; the old two-leg controls remain unchanged.
+Full lifecycle result and exact-head core tests pending. This is
+a single-maker live-range fixture, not the eight-maker/live-LP
+four-leg acceptance workload. No migration/default change.
