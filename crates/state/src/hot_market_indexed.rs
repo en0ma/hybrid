@@ -148,9 +148,20 @@ pub fn plan_rent(
         || old[..176] != next[..176]
         || old[224..256] != next[224..256]
         || old[296] != next[296]
-        || (old.len() < next.len() && observation.old_minimum > observation.new_minimum)
-        || (old.len() > next.len() && observation.old_minimum < observation.new_minimum)
-        || (old.len() == next.len() && observation.old_minimum != observation.new_minimum)
+    {
+        return Err(StateError::Corrupt);
+    }
+    plan_rent_amounts(old.len(), next.len(), observation)
+}
+
+fn plan_rent_amounts(
+    old_len: usize,
+    new_len: usize,
+    observation: RentObservation,
+) -> Result<RentPlan, StateError> {
+    if (old_len < new_len && observation.old_minimum > observation.new_minimum)
+        || (old_len > new_len && observation.old_minimum < observation.new_minimum)
+        || (old_len == new_len && observation.old_minimum != observation.new_minimum)
     {
         return Err(StateError::Corrupt);
     }
@@ -1687,6 +1698,74 @@ pub fn claim_batch(
     vaults: [u64; 2],
     payouts: &mut [HotBatchPayout],
 ) -> Result<usize, StateError> {
+    claim_batch_inner(data, used, market, requests, vaults, payouts, |_, _| Ok(()))
+        .map(|(len, ())| len)
+}
+
+/// Runtime account observations, not instruction data. A batch can
+/// only shrink, so no growth cap or sponsor signature is required.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClaimRentObservation {
+    pub sponsor: [u8; 32],
+    pub market_lamports: u64,
+    pub sponsor_lamports: u64,
+}
+
+/// Atomically apply a batch and calculate its rent refund. The caller
+/// supplies the actual Rent sysvar minimum function and authenticated
+/// account observations. Unlike general rent planning, this operation
+/// cannot accept arbitrary next-state bytes. Ordinary custody and the
+/// journal are reconciled before writes; only claim bits, checked
+/// counters and pending compaction change. Rent errors leave the
+/// market and payout outputs unchanged.
+#[allow(clippy::too_many_arguments)]
+pub fn claim_batch_with_rent(
+    data: &mut [u8],
+    used: usize,
+    market: &[u8; 32],
+    requests: &[HotBatchClaim],
+    vaults: [u64; 2],
+    payouts: &mut [HotBatchPayout],
+    observation: ClaimRentObservation,
+    rent_minimum: impl Fn(usize) -> u64,
+) -> Result<(usize, RentPlan), StateError> {
+    claim_batch_inner(
+        data,
+        used,
+        market,
+        requests,
+        vaults,
+        payouts,
+        |view, next_len| {
+            view.validate_active()?;
+            if view.sponsor() != observation.sponsor || next_len > used {
+                return Err(StateError::Corrupt);
+            }
+            plan_rent_amounts(
+                used,
+                next_len,
+                RentObservation {
+                    market_lamports: observation.market_lamports,
+                    sponsor_lamports: observation.sponsor_lamports,
+                    old_minimum: rent_minimum(used),
+                    new_minimum: rent_minimum(next_len),
+                    growth_cap: 0,
+                    sponsor_signed: false,
+                },
+            )
+        },
+    )
+}
+
+fn claim_batch_inner<T>(
+    data: &mut [u8],
+    used: usize,
+    market: &[u8; 32],
+    requests: &[HotBatchClaim],
+    vaults: [u64; 2],
+    payouts: &mut [HotBatchPayout],
+    before_write: impl FnOnce(&IndexedMarket<'_>, usize) -> Result<T, StateError>,
+) -> Result<(usize, T), StateError> {
     if requests.is_empty()
         || requests.len() > HOT_BATCH_CLAIM_MAX
         || payouts.len() != requests.len()
@@ -1778,6 +1857,7 @@ pub fn claim_batch(
     let pending_end = view.starts[3];
     let removed = (pending_mask & !next_mask).count_ones() as usize * 16;
     let next_used = used - removed;
+    let prepared = before_write(&view, next_used)?;
     for (slot, bits) in claimed.iter().enumerate() {
         if epoch_mask & (1 << slot) != 0 {
             put_u64(data, epoch_offsets[slot] + 48, *bits);
@@ -1800,7 +1880,7 @@ pub fn claim_batch(
         put_u64(data, 272 + asset * 8, debits[asset]);
     }
     payouts.copy_from_slice(&staged[..requests.len()]);
-    Ok(next_used)
+    Ok((next_used, prepared))
 }
 
 /// Storage edit only, for exclusively owned transition scratch or an
@@ -2204,6 +2284,74 @@ mod tests {
         assert_eq!(batch_len, expected_batch_len);
         assert_eq!(&batch[..batch_len], &expected_batch[..expected_batch_len]);
         assert!(batch[batch_len..used].iter().all(|byte| *byte == 0));
+
+        let minimum = |len: usize| 1000 + len as u64 * 10;
+        let observed = ClaimRentObservation {
+            sponsor: SPONSOR,
+            market_lamports: minimum(used) + 37,
+            sponsor_lamports: 100,
+        };
+        let expected_rent = plan_rent(
+            &initial[..used],
+            &batch[..batch_len],
+            &MARKET,
+            &SPONSOR,
+            RentObservation {
+                market_lamports: observed.market_lamports,
+                sponsor_lamports: observed.sponsor_lamports,
+                old_minimum: minimum(used),
+                new_minimum: minimum(batch_len),
+                growth_cap: 0,
+                sponsor_signed: false,
+            },
+        )
+        .unwrap();
+        let mut with_rent = initial.clone();
+        let mut rent_payouts = [sentinel; 3];
+        for observation in [
+            ClaimRentObservation {
+                sponsor: [99; 32],
+                ..observed
+            },
+            ClaimRentObservation {
+                market_lamports: minimum(used) - 1,
+                ..observed
+            },
+            ClaimRentObservation {
+                sponsor_lamports: u64::MAX,
+                ..observed
+            },
+        ] {
+            assert!(claim_batch_with_rent(
+                &mut with_rent,
+                used,
+                &MARKET,
+                &requests,
+                vaults,
+                &mut rent_payouts,
+                observation,
+                minimum,
+            )
+            .is_err());
+            assert_eq!(with_rent, initial);
+            assert_eq!(rent_payouts, [sentinel; 3]);
+        }
+        assert_eq!(
+            claim_batch_with_rent(
+                &mut with_rent,
+                used,
+                &MARKET,
+                &requests,
+                vaults,
+                &mut rent_payouts,
+                observed,
+                minimum,
+            )
+            .unwrap(),
+            (batch_len, expected_rent)
+        );
+        assert_eq!(with_rent, batch);
+        assert_eq!(rent_payouts, payouts);
 
         assert_eq!(
             claim(&mut indexed, used, &MARKET, wrong, vaults),

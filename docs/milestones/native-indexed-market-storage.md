@@ -315,3 +315,29 @@ initial seat pass instead of re-reading seats. The rent planner retains
 full before/after financial reconciliation; no authorization or economic
 invariants are waived. Add zero-present record corruption coverage for
 all nine sections. Exact-head funded performance and CI remain pending.
+
+## Follow-up optimization after PR 91
+
+PR 91 merged at 3f333aa with both funded lanes and all seven PR
+checks passing at 01c7376. Exact-head isolated eight-maker settlement
+151413 CU (execute 67955, six claims 48894, two claims 34564);
+full successful lifecycle 564883 CU / 230000 lamports. Resting
+market/vault footprint 1694 B / 10556240 lamports, pending 2142 B,
+paid 2014 B. No default activation; #87 remains open.
+
+First follow-up: combine batch claim mutation and rent planning
+in a checked state transition. Compute the refund before any state
+write; verify sponsor, ordinary custody, journal, actual rent
+observations and checked recipient balances. Reuse the resulting
+private runtime rent plan rather than running general rent planning
+over both states again. General rent planner remains fully validating.
+The specialized transition cannot accept arbitrary replacement bytes.
+Add exact byte/payout/rent parity and atomic error tests for wrong
+sponsor, underfunded market and refund overflow. Extend funded
+workflow to main and the optimization branch. New measurements pending.
+
+Remaining: optimize native adapter and active execution, reduce
+signature/packet/fee overhead with explicit accounting, compact
+pending/paid states without weakening replay safety, SDK integration,
+four-leg/eight-maker funded limits, and unchanged 20-trial five-workload
+paired acceptance. Default activation only after verified targets.

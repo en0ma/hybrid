@@ -166,6 +166,19 @@ fn commit_resize<'a>(
         },
     )
     .map_err(state_error)?;
+    apply_resize_plan(market, sponsor, system, next, &rent, plan)
+}
+
+// Private consumer of a plan created from a checked transition and
+// actual runtime balances. No instruction accepts a supplied plan.
+fn apply_resize_plan<'a>(
+    market: &AccountInfo<'a>,
+    sponsor: &AccountInfo<'a>,
+    system: &AccountInfo<'a>,
+    next: &[u8],
+    rent: &Rent,
+    plan: indexed::RentPlan,
+) -> ProgramResult {
     if plan.top_up != 0 {
         let mut data = Vec::with_capacity(12);
         data.extend_from_slice(&2u32.to_le_bytes());
@@ -768,13 +781,20 @@ fn batch_settle(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> P
         amount: 0,
         floors: [0, 0],
     }; 6];
-    let new_len = indexed::claim_batch(
+    let rent = Rent::get()?;
+    let (new_len, rent_plan) = indexed::claim_batch_with_rent(
         &mut next,
         used,
         &key,
         &requests,
         balances,
         &mut payouts[..count],
+        indexed::ClaimRentObservation {
+            sponsor: sponsor.key.to_bytes(),
+            market_lamports: market.lamports(),
+            sponsor_lamports: sponsor.lamports(),
+        },
+        |len| rent.minimum_balance(len),
     )
     .map_err(state_error)?;
     let mut expected_vault = balances;
@@ -793,7 +813,7 @@ fn batch_settle(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> P
             return Err(ProgramError::InsufficientFunds);
         }
     }
-    commit_resize(market, sponsor, system, &next[..new_len], 0)?;
+    apply_resize_plan(market, sponsor, system, &next[..new_len], &rent, rent_plan)?;
     let bump_seed = [bump];
     let seeds = [
         b"vault-authority".as_slice(),
