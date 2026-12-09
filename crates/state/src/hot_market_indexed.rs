@@ -857,7 +857,6 @@ pub fn execute_active(
         .get_mut(..used)
         .ok_or(StateError::BufferSize)?
         .copy_from_slice(view.data);
-    let mut next = used;
     let mut cursor = EditCursor::new(&view);
     let mut free_slots = (0..HOT_LAZY_EPOCHS).filter(|slot| reusable & (1 << slot) != 0);
     let mut next_id = get_u64(view.data, 304);
@@ -903,7 +902,7 @@ pub fn execute_active(
         let mut occupied = cursor.masks[4 + slot];
         while occupied != 0 {
             let i = occupied.trailing_zeros() as usize;
-            next = cursor.edit(scratch, Record::EpochRow(slot), i, None)?;
+            cursor.edit(scratch, Record::EpochRow(slot), i, None)?;
             occupied &= occupied - 1;
         }
         let mut epoch = [0; HOT_LAZY_EPOCH_HEADER];
@@ -911,7 +910,7 @@ pub fn execute_active(
         epoch[8] = side as u8;
         put_u128(&mut epoch, 16, price);
         put_u128(&mut epoch, 32, tick[0].0.sqrt_price_x64);
-        next = cursor.edit(scratch, Record::Epoch, slot, Some(&epoch))?;
+        cursor.edit(scratch, Record::Epoch, slot, Some(&epoch))?;
         // Normalized [base filled, spent asset, credited asset, fee].
         let mut allocations = [[0u64; 4]; 8];
         if request.bid {
@@ -1017,15 +1016,15 @@ pub fn execute_active(
                 new_order.copy_from_slice(row);
                 put_u64(&mut new_order, 32, left);
             }
-            next = cursor.edit(scratch, Record::Seat, i, Some(&new_seat))?;
-            next = cursor.edit(
+            cursor.edit(scratch, Record::Seat, i, Some(&new_seat))?;
+            cursor.edit(
                 scratch,
                 Record::Order,
                 *logical,
                 (left != 0).then_some(&new_order[..]),
             )?;
-            next = cursor.edit(scratch, Record::Pending, i, Some(&pending))?;
-            next = cursor.edit(
+            cursor.edit(scratch, Record::Pending, i, Some(&pending))?;
+            cursor.edit(
                 scratch,
                 Record::EpochRow(slot),
                 i,
@@ -1084,6 +1083,7 @@ pub fn execute_active(
     put_u64(scratch, debit_offset, debit);
     put_u64(scratch, fee_offset, protocol_fee);
     put_u64(scratch, 304, next_id);
+    let next = cursor.used;
     let after = IndexedMarket::load(&scratch[..next], market)?;
     after.validate_ordinary()?;
     let floors = after.floors()?;
