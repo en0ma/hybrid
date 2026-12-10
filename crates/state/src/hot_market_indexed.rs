@@ -667,11 +667,12 @@ pub fn register_seat(
     if view.row(Record::Seat, index)?.is_some() {
         return Err(StateError::InvalidOwner);
     }
-    for i in 0..view.count {
-        if view
-            .row(Record::Seat, i)?
-            .is_some_and(|row| row[..32] == *owner)
-        {
+    let mut occupied = view.masks[0];
+    while occupied != 0 {
+        let i = occupied.trailing_zeros() as usize;
+        occupied &= occupied - 1;
+        let row = view.row(Record::Seat, i)?.ok_or(StateError::Corrupt)?;
+        if row[..32] == *owner {
             return Err(StateError::InvalidOwner);
         }
     }
@@ -779,12 +780,14 @@ pub fn place_order(
     }
     let target = target.ok_or(StateError::Full)?;
     let opposite = (1 - side) * per_side;
-    for i in opposite..opposite + per_side {
-        if let Some(row) = view.row(Record::Order, i)? {
-            let price = get_u128(row, 0);
-            if (request.bid && price <= request.price) || (!request.bid && price >= request.price) {
-                return Err(StateError::InvalidAsk);
-            }
+    let mut occupied = view.masks[1] & (mask_limit(per_side) << opposite);
+    while occupied != 0 {
+        let i = occupied.trailing_zeros() as usize;
+        occupied &= occupied - 1;
+        let row = view.row(Record::Order, i)?.ok_or(StateError::Corrupt)?;
+        let price = get_u128(row, 0);
+        if (request.bid && price <= request.price) || (!request.bid && price >= request.price) {
+            return Err(StateError::InvalidAsk);
         }
     }
     let lock = order_lock(side, request.qty, request.price)?;
