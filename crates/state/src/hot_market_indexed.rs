@@ -1953,7 +1953,7 @@ fn claim_batch_inner<T>(
     let mut ids = [0u64; HOT_LAZY_EPOCHS];
     let mut sides = [0usize; HOT_LAZY_EPOCHS];
     let pending_mask = view.masks[2];
-    let epoch_mask = view.masks[3];
+    let mut changed_epochs = 0u32;
     let mut next_mask = pending_mask;
     for (slot, id) in ids.iter_mut().enumerate() {
         if let Some(epoch) = view.row(Record::Epoch, slot)? {
@@ -2003,6 +2003,7 @@ fn claim_batch_inner<T>(
             .checked_sub(amount)
             .ok_or(StateError::Corrupt)?;
         claimed[slot] |= bit;
+        changed_epochs |= 1 << slot;
         if pending[index] == [0, 0] {
             next_mask &= !(1u32 << index);
         }
@@ -2022,7 +2023,7 @@ fn claim_batch_inner<T>(
     let next_used = used - removed;
     let prepared = before_write(&view, next_used)?;
     for (slot, bits) in claimed.iter().enumerate() {
-        if epoch_mask & (1 << slot) != 0 {
+        if changed_epochs & (1 << slot) != 0 {
             put_u64(data, epoch_offsets[slot] + 48, *bits);
         }
     }
