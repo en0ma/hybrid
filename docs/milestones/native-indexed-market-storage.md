@@ -639,3 +639,14 @@ Larger ALT rent is reported separately, not a capital-efficiency win.
 Packet and compute bounds, actual signed execution and exact rent and
 conservation checks must pass before accepting the change. No runtime
 or default activation. Fresh verification pending.
+
+## Bulk active epoch roster staging
+
+02b0991 passed all eight funded lanes (48484381288) and seven PR
+workflows, no unresolved review threads; lifecycle fees 120000.
+Replace per-maker epoch roster insertion in staged active execution
+with one rank-ordered section insertion per tick. Check slot geometry,
+mask, duplicate seat, row presence and capacity before writing.
+Retain full pre/post reconciliation and existing differential tests;
+no account format, custody, fee or default change. Fresh funded
+measurements and independent review pending.

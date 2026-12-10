@@ -1114,6 +1114,8 @@ fn stage_active_inner<T>(
             }
         }
         let mut actual = [0u64; 4];
+        let mut roster_mask = 0u32;
+        let mut rosters = [[0u8; HOT_LAZY_ROW]; 8];
         for ((order, logical), allocation) in tick.iter().zip(allocations) {
             for (total, value) in actual.iter_mut().zip(allocation) {
                 checked_accumulate(total, value)?;
@@ -1194,10 +1196,15 @@ fn stage_active_inner<T>(
             if !derived {
                 cursor.edit(scratch, Record::Pending, i, Some(&pending))?;
             }
-            cursor.edit(scratch, Record::EpochRow(slot), i, Some(&roster))?;
+            if roster_mask & (1 << i) != 0 {
+                return Err(StateError::Corrupt);
+            }
+            roster_mask |= 1 << i;
+            rosters[i] = roster;
             checked_accumulate(&mut spent_total, spent)?;
             checked_accumulate(&mut payout_total, payout)?;
         }
+        cursor.insert_roster(scratch, slot, roster_mask, &rosters)?;
         let expected = if request.bid {
             [filled, quote, filled - fee, fee]
         } else {
@@ -2075,6 +2082,53 @@ impl EditCursor {
             masks: self.masks,
             starts: self.starts,
         })
+    }
+
+    // Insert a complete newly allocated epoch roster in rank order.
+    // Only the private staged active transition calls this helper.
+    fn insert_roster(
+        &mut self,
+        data: &mut [u8],
+        slot: usize,
+        mask: u32,
+        rows: &[[u8; HOT_LAZY_ROW]; 8],
+    ) -> Result<(), StateError> {
+        if slot >= HOT_LAZY_EPOCHS
+            || mask == 0
+            || mask & !mask_limit(self.count) != 0
+            || self.masks[3] & (1 << slot) == 0
+            || self.masks[4 + slot] != 0
+        {
+            return Err(StateError::Corrupt);
+        }
+        let section = 4 + slot;
+        let width = HOT_LAZY_ROW * mask.count_ones() as usize;
+        let next = self.used.checked_add(width).ok_or(StateError::Full)?;
+        if next > data.len() || next > MAX_INDEXED_BYTES {
+            return Err(StateError::BufferSize);
+        }
+        for (i, row) in rows.iter().enumerate() {
+            if mask & (1 << i) != 0 && hot_all_zero(row) {
+                return Err(StateError::Corrupt);
+            }
+        }
+        let start = self.starts[section];
+        data.copy_within(start..self.used, start + width);
+        let mut offset = start;
+        for (i, row) in rows.iter().enumerate() {
+            if mask & (1 << i) != 0 {
+                data[offset..offset + HOT_LAZY_ROW].copy_from_slice(row);
+                offset += HOT_LAZY_ROW;
+            }
+        }
+        let m = mask_at(section);
+        data[m..m + 4].copy_from_slice(&mask.to_le_bytes());
+        self.masks[section] = mask;
+        for start in &mut self.starts[section + 1..] {
+            *start += width;
+        }
+        self.used = next;
+        Ok(())
     }
 
     fn edit(
