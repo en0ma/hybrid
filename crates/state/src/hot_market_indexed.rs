@@ -2898,6 +2898,58 @@ mod tests {
     }
 
     #[test]
+    fn indexed_ordinary_capacity_errors_preserve_bytes() {
+        let q = hybrid_engine::Q64;
+        let mut fixed = fixture(8);
+        let mut data = vec![0; MAX_INDEXED_BYTES];
+        let used = import_fixed(&mut fixed, &MARKET, &SPONSOR, &mut data).unwrap();
+        for layout in [LAYOUT, DERIVED_PENDING_LAYOUT] {
+            let mut candidate = data.clone();
+            candidate[296] = layout;
+            let owner = [7; 32];
+            let before = candidate.clone();
+            assert!(register_seat(&mut candidate[..used], used, &MARKET, 7, &owner).is_err());
+            assert_eq!(candidate, before);
+            let len = register_seat(&mut candidate, used, &MARKET, 7, &owner).unwrap();
+            let seat = SeatIdentity {
+                index: 7,
+                generation: 1,
+                owner,
+            };
+            transfer_collateral(
+                &mut candidate,
+                len,
+                &MARKET,
+                CollateralChange {
+                    seat,
+                    asset: 0,
+                    amount: 100,
+                    deposit: true,
+                },
+                [0, 0],
+            )
+            .unwrap();
+            let before = candidate.clone();
+            let request = OrderRequest {
+                seat,
+                bid: false,
+                qty: 100,
+                price: q,
+                sqrt: q,
+            };
+            assert!(place_order(&mut candidate[..len], len, &MARKET, request).is_err());
+            assert_eq!(candidate, before);
+            let next = place_order(&mut candidate, len, &MARKET, request).unwrap();
+            let end = cancel_order(&mut candidate, next, &MARKET, seat, false, 1).unwrap();
+            assert_eq!(end, len);
+            IndexedMarket::load(&candidate[..end], &MARKET)
+                .unwrap()
+                .validate_ordinary()
+                .unwrap();
+        }
+    }
+
+    #[test]
     fn indexed_active_partial_and_multitick_fills_match_fixed() {
         let q = hybrid_engine::Q64;
         for bid in [false, true] {
