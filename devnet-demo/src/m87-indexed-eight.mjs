@@ -112,12 +112,16 @@ try{
   await seed(a.base,T,classicTokenBytes(bm,a.owner.publicKey,1000n));
   await seed(a.quote,T,classicTokenBytes(qm,a.owner.publicKey,1000n));
  }
+ const vaultSetup=[];
  for(const [vault,mint,seed] of [[base,bm,baseSeed],[quote,qm,quoteSeed]]){
   const lamports=await rpc.getMinimumBalanceForRentExemption(165);
   fail(!(await rpc.getAccountInfo(vault.publicKey,"confirmed")),"Vault already exists");
   const create=feeOptimized?SystemProgram.createAccountWithSeed({fromPubkey:payer.publicKey,basePubkey:payer.publicKey,seed,newAccountPubkey:vault.publicKey,lamports,space:165,programId:T}):SystemProgram.createAccount({fromPubkey:payer.publicKey,newAccountPubkey:vault.publicKey,lamports,space:165,programId:T});
-  await send("vault-init",[create,ix([meta(vault.publicKey,true),meta(mint)],Buffer.concat([Buffer.from([18]),authority.toBuffer()]),T)],feeOptimized?[]:[vault]);
+  const instructions=[create,ix([meta(vault.publicKey,true),meta(mint)],Buffer.concat([Buffer.from([18]),authority.toBuffer()]),T)];
+  if(claimantPays) vaultSetup.push(...instructions);
+  else await send("vault-init",instructions,feeOptimized?[]:[vault]);
  }
+ if(claimantPays) await send("vault-init",vaultSetup);
  const rent=await rpc.getMinimumBalanceForRentExemption(404);
  await send("market-init",[SystemProgram.createAccount({fromPubkey:payer.publicKey,newAccountPubkey:market.publicKey,lamports:rent,space:404,programId:P}),ix([meta(market.publicKey,true,true),meta(bm),meta(qm),meta(base.publicKey),meta(quote.publicKey),meta(authority),meta(T),meta(sponsor.publicKey,true,true)],Buffer.concat([Buffer.from([47,layout,8]),q]))],[market,sponsor]);
  const sponsorStart=normalizedSponsor(await rpc.getBalance(sponsor.publicKey,"finalized"));
@@ -163,7 +167,7 @@ try{
   fail(success.filter(r=>r.name==="vault-init").every(r=>r.signers===1),"Seeded vault signature mismatch");
   fail(success.filter(r=>r.name.startsWith("maker-setup-")).every(r=>r.signers===2),"Sponsor/payer signature mismatch");
   fail(settle[0].signers===2&&settle[1].signers===(claimantPays?6:7)&&settle[2].signers===(claimantPays?2:3),"Settlement signature mismatch");
-  fail(success.reduce((n,r)=>n+r.fee,0)===(claimantPays?160000:170000),"Unexpected optimized lifecycle network fees");
+  fail(success.reduce((n,r)=>n+r.fee,0)===(claimantPays?155000:170000),"Unexpected optimized lifecycle network fees");
  }
  const totals=rows=>({transactions:rows.length,computeUnits:rows.reduce((n,r)=>n+r.computeUnits,0),feesLamports:rows.reduce((n,r)=>n+r.fee,0),wireBytes:rows.reduce((n,r)=>n+r.wireBytes,0),maxPacketBytes:Math.max(...rows.map(r=>r.wireBytes))});
  report.metrics={settlement:totals(settle),fullLifecycleIncludingLookup:totals(success),lookupSetup:totals(success.filter(r=>r.name.startsWith("alt-"))),footprint:{resting:resting.footprintBytes,pending:pending.footprintBytes,paid:paid.footprintBytes,restingLamports:resting.footprintLamports,paidLamports:paid.footprintLamports},failedTransactions:totals(report.receipts.filter(r=>r.error!==null)),scope:"isolated indexed diagnostic; not paired Manifest acceptance; lookup rent reported separately"};

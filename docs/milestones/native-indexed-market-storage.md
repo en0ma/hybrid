@@ -588,3 +588,16 @@ ALT and rent checks. Record actual fee payer per receipt and normalize
 sponsor rent ledger using only fees actually paid by sponsor.
 Expected successful settlement fees 50000, lifecycle 160000 lamports;
 not measured yet. Other lanes unchanged. No runtime or default change.
+
+## Bundled seeded vault setup
+
+75adf44 passed all eight funded lanes (48401483922) and all seven
+PR workflows, no unresolved review threads. The funded fixture
+asserts 160000 successful lifecycle fees and ten settlement
+signatures (50000 lamports at the fixture fee rate).
+For layout 8 fee diagnostic only, bundle both seeded vault creates
+and SPL initializations into one signed transaction, as in the
+existing integrated setup planner. Preserve distinct vault addresses,
+canonical authority, rent funding, exact signer count and packet
+bound. Expected lifecycle fee 155000 lamports; settlement unchanged.
+New funded verification pending. No runtime or default change.
