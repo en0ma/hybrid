@@ -611,3 +611,15 @@ fee lane only. Preserve finalized lookup readback, actual rent,
 packet bound, signed authority and all settlement signatures.
 Expected lifecycle fees 150000 lamports, settlement 50000 unchanged.
 Fresh funded verification required; no default or runtime change.
+
+## Paired maker setup diagnostic
+
+95f78b7 passed eight funded lanes (48452306069) and seven PR
+workflows, no unresolved review threads. Successful lifecycle
+fees 150000 lamports. Bundle two makers' existing register,
+deposit and place sequences per transaction in layout-8 fee lane.
+Each maker still signs and the shared rent sponsor signs once
+per pair. Four setup transactions instead of eight; expected
+130000 lifecycle fees, settlement unchanged. Existing packet
+bound, exact rent and token conservation assertions retained.
+Fresh funded verification required; no runtime/default change.

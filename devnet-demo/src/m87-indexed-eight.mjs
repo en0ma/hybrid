@@ -125,13 +125,20 @@ try{
  const rent=await rpc.getMinimumBalanceForRentExemption(404);
  await send("market-init",[SystemProgram.createAccount({fromPubkey:payer.publicKey,newAccountPubkey:market.publicKey,lamports:rent,space:404,programId:P}),ix([meta(market.publicKey,true,true),meta(bm),meta(qm),meta(base.publicKey),meta(quote.publicKey),meta(authority),meta(T),meta(sponsor.publicKey,true,true)],Buffer.concat([Buffer.from([47,layout,8]),q]))],[market,sponsor]);
  const sponsorStart=normalizedSponsor(await rpc.getBalance(sponsor.publicKey,"finalized"));
- for(let i=0;i<8;i++){
+ const makerInstructions=i=>{
   const a=actors[i];
-  await send("maker-setup-"+i,[
+  return [
    ordinary(a.owner,Buffer.concat([Buffer.from([12]),u16(i),u64(cap)])),
    deposit(a,i),
    ordinary(a.owner,Buffer.concat([Buffer.from([6]),u16(i),u64(1),u64(100),q,q,u64(cap)])),
-  ],[a.owner,sponsor]);
+  ];
+ };
+ // Pair two independent makers in one atomic setup transaction.
+ // Both owners and the rent sponsor still sign.
+ if(claimantPays){
+  for(let i=0;i<8;i+=2) await send("maker-setup-"+i,[...makerInstructions(i),...makerInstructions(i+1)],[makers[i],makers[i+1],sponsor]);
+ }else{
+  for(let i=0;i<8;i++) await send("maker-setup-"+i,makerInstructions(i),[makers[i],sponsor]);
  }
  const resting=await snapshot("resting",1364,800,0,0);
  fail(sponsorStart-resting.sponsorMarketRentLedger===resting.marketRent-rent,"Maker setup rent delta mismatch");
@@ -167,9 +174,9 @@ try{
  const success=report.receipts.filter(r=>r.error===null),settle=success.filter(r=>["execute","batch-6","batch-2"].includes(r.name));
  if(feeOptimized){
   fail(success.filter(r=>r.name==="vault-init").every(r=>r.signers===1),"Seeded vault signature mismatch");
-  fail(success.filter(r=>r.name.startsWith("maker-setup-")).every(r=>r.signers===2),"Sponsor/payer signature mismatch");
+  fail(success.filter(r=>r.name.startsWith("maker-setup-")).every(r=>r.signers===(claimantPays?3:2)),"Sponsor/payer signature mismatch");
   fail(settle[0].signers===2&&settle[1].signers===(claimantPays?6:7)&&settle[2].signers===(claimantPays?2:3),"Settlement signature mismatch");
-  fail(success.reduce((n,r)=>n+r.fee,0)===(claimantPays?150000:170000),"Unexpected optimized lifecycle network fees");
+  fail(success.reduce((n,r)=>n+r.fee,0)===(claimantPays?130000:170000),"Unexpected optimized lifecycle network fees");
  }
  const totals=rows=>({transactions:rows.length,computeUnits:rows.reduce((n,r)=>n+r.computeUnits,0),feesLamports:rows.reduce((n,r)=>n+r.fee,0),wireBytes:rows.reduce((n,r)=>n+r.wireBytes,0),maxPacketBytes:Math.max(...rows.map(r=>r.wireBytes))});
  report.metrics={settlement:totals(settle),fullLifecycleIncludingLookup:totals(success),lookupSetup:totals(success.filter(r=>r.name.startsWith("alt-"))),footprint:{resting:resting.footprintBytes,pending:pending.footprintBytes,paid:paid.footprintBytes,restingLamports:resting.footprintLamports,paidLamports:paid.footprintLamports},failedTransactions:totals(report.receipts.filter(r=>r.error!==null)),scope:"isolated indexed diagnostic; not paired Manifest acceptance; lookup rent reported separately"};
