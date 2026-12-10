@@ -623,3 +623,19 @@ per pair. Four setup transactions instead of eight; expected
 130000 lifecycle fees, settlement unchanged. Existing packet
 bound, exact rent and token conservation assertions retained.
 Fresh funded verification required; no runtime/default change.
+
+## Lookup-assisted four-maker setup diagnostic
+
+ d75c23a passed all eight funded lanes (48480861533) and seven PR
+workflows, no unresolved review threads. Verified lifecycle fees
+130000 lamports. Provision the finalized lookup table before maker
+setup, include eight maker base destinations in the derived fee lane,
+and group four makers per transaction using that table. Every owner
+and sponsor still signs; expected two setup transactions and 120000
+lifecycle fees. Sponsor baseline is observed after lookup provisioning
+and normalized against actual lookup rent and fees. Other lanes retain
+individual or paired setup as applicable (individual for non-derived).
+Larger ALT rent is reported separately, not a capital-efficiency win.
+Packet and compute bounds, actual signed execution and exact rent and
+conservation checks must pass before accepting the change. No runtime
+or default activation. Fresh verification pending.

@@ -124,6 +124,22 @@ try{
  if(claimantPays) await send("vault-init",vaultSetup);
  const rent=await rpc.getMinimumBalanceForRentExemption(404);
  await send("market-init",[SystemProgram.createAccount({fromPubkey:payer.publicKey,newAccountPubkey:market.publicKey,lamports:rent,space:404,programId:P}),ix([meta(market.publicKey,true,true),meta(bm),meta(qm),meta(base.publicKey),meta(quote.publicKey),meta(authority),meta(T),meta(sponsor.publicKey,true,true)],Buffer.concat([Buffer.from([47,layout,8]),q]))],[market,sponsor]);
+ // Measure ALT provisioning separately. The current signed ABI cannot
+ // assume a six-owner static-key packet fits. Use a real signed table,
+ // not a fabricated in-memory lookup account.
+ const ALT=web3.AddressLookupTableProgram;
+ const recentSlot=await rpc.getSlot("finalized");
+ const [create,tableKey]=ALT.createLookupTable({authority:payer.publicKey,payer:payer.publicKey,recentSlot});
+ if(!claimantPays) await send("alt-create",[create]);
+ const addresses=[market.publicKey,bm,qm,base.publicKey,quote.publicKey,authority,T,sponsor.publicKey,SYS,...actors.slice(0,8).map(a=>a.quote),...(claimantPays?actors.slice(0,8).map(a=>a.base):[])];
+ const extend=ALT.extendLookupTable({lookupTable:tableKey,authority:payer.publicKey,payer:payer.publicKey,addresses});
+ if(claimantPays) await send("alt-create-extend",[create,extend]);
+ else await send("alt-extend",[extend]);
+ const lookup=(await rpc.getAddressLookupTable(tableKey,{commitment:"finalized"})).value;
+ fail(lookup&&lookup.state.addresses.length===addresses.length&&addresses.every((a,i)=>a.equals(lookup.state.addresses[i])),"Lookup readback mismatch");
+ const altAccount=await rpc.getAccountInfo(tableKey,"finalized");
+ fail(altAccount,"Missing lookup account");
+ report.lookupTable={address:tableKey.toBase58(),bytes:altAccount.data.length,lamports:altAccount.lamports,setupStages:claimantPays?["alt-create-extend"]:["alt-create","alt-extend"]};
  const sponsorStart=normalizedSponsor(await rpc.getBalance(sponsor.publicKey,"finalized"));
  const makerInstructions=i=>{
   const a=actors[i];
@@ -133,31 +149,15 @@ try{
    ordinary(a.owner,Buffer.concat([Buffer.from([6]),u16(i),u64(1),u64(100),q,q,u64(cap)])),
   ];
  };
- // Pair two independent makers in one atomic setup transaction.
- // Both owners and the rent sponsor still sign.
+ // Use the finalized lookup table to group four independent makers.
+ // Every owner and the rent sponsor still sign.
  if(claimantPays){
-  for(let i=0;i<8;i+=2) await send("maker-setup-"+i,[...makerInstructions(i),...makerInstructions(i+1)],[makers[i],makers[i+1],sponsor]);
+  for(let i=0;i<8;i+=4) await send("maker-setup-"+i,[i,i+1,i+2,i+3].flatMap(makerInstructions),[...makers.slice(i,i+4),sponsor],null,[lookup]);
  }else{
   for(let i=0;i<8;i++) await send("maker-setup-"+i,makerInstructions(i),[makers[i],sponsor]);
  }
  const resting=await snapshot("resting",1364,800,0,0);
  fail(sponsorStart-resting.sponsorMarketRentLedger===resting.marketRent-rent,"Maker setup rent delta mismatch");
- // Measure ALT provisioning separately. The current signed ABI cannot
- // assume a six-owner static-key packet fits. Use a real signed table,
- // not a fabricated in-memory lookup account.
- const ALT=web3.AddressLookupTableProgram;
- const recentSlot=await rpc.getSlot("finalized");
- const [create,tableKey]=ALT.createLookupTable({authority:payer.publicKey,payer:payer.publicKey,recentSlot});
- if(!claimantPays) await send("alt-create",[create]);
- const addresses=[market.publicKey,bm,qm,base.publicKey,quote.publicKey,authority,T,sponsor.publicKey,SYS,...actors.slice(0,8).map(a=>a.quote)];
- const extend=ALT.extendLookupTable({lookupTable:tableKey,authority:payer.publicKey,payer:payer.publicKey,addresses});
- if(claimantPays) await send("alt-create-extend",[create,extend]);
- else await send("alt-extend",[extend]);
- const lookup=(await rpc.getAddressLookupTable(tableKey,{commitment:"finalized"})).value;
- fail(lookup&&lookup.state.addresses.length===addresses.length&&addresses.every((a,i)=>a.equals(lookup.state.addresses[i])),"Lookup readback mismatch");
- const altAccount=await rpc.getAccountInfo(tableKey,"finalized");
- fail(altAccount,"Missing lookup account");
- report.lookupTable={address:tableKey.toBase58(),bytes:altAccount.data.length,lamports:altAccount.lamports,setupStages:claimantPays?["alt-create-extend"]:["alt-create","alt-extend"]};
  await send("execute", [settlement()],[taker,sponsor]);
  const pending=await snapshot("pending",derivedPending?1684:1812,0,808,0);
  fail(resting.sponsorMarketRentLedger-pending.sponsorMarketRentLedger===pending.marketRent-resting.marketRent,"Execution rent mismatch");
@@ -174,9 +174,9 @@ try{
  const success=report.receipts.filter(r=>r.error===null),settle=success.filter(r=>["execute","batch-6","batch-2"].includes(r.name));
  if(feeOptimized){
   fail(success.filter(r=>r.name==="vault-init").every(r=>r.signers===1),"Seeded vault signature mismatch");
-  fail(success.filter(r=>r.name.startsWith("maker-setup-")).every(r=>r.signers===(claimantPays?3:2)),"Sponsor/payer signature mismatch");
+  fail(success.filter(r=>r.name.startsWith("maker-setup-")).every(r=>r.signers===(claimantPays?5:2)),"Sponsor/payer signature mismatch");
   fail(settle[0].signers===2&&settle[1].signers===(claimantPays?6:7)&&settle[2].signers===(claimantPays?2:3),"Settlement signature mismatch");
-  fail(success.reduce((n,r)=>n+r.fee,0)===(claimantPays?130000:170000),"Unexpected optimized lifecycle network fees");
+  fail(success.reduce((n,r)=>n+r.fee,0)===(claimantPays?120000:170000),"Unexpected optimized lifecycle network fees");
  }
  const totals=rows=>({transactions:rows.length,computeUnits:rows.reduce((n,r)=>n+r.computeUnits,0),feesLamports:rows.reduce((n,r)=>n+r.fee,0),wireBytes:rows.reduce((n,r)=>n+r.wireBytes,0),maxPacketBytes:Math.max(...rows.map(r=>r.wireBytes))});
  report.metrics={settlement:totals(settle),fullLifecycleIncludingLookup:totals(success),lookupSetup:totals(success.filter(r=>r.name.startsWith("alt-"))),footprint:{resting:resting.footprintBytes,pending:pending.footprintBytes,paid:paid.footprintBytes,restingLamports:resting.footprintLamports,paidLamports:paid.footprintLamports},failedTransactions:totals(report.receipts.filter(r=>r.error!==null)),scope:"isolated indexed diagnostic; not paired Manifest acceptance; lookup rent reported separately"};
