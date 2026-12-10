@@ -678,7 +678,8 @@ pub fn register_seat(
     let mut row = [0; SEAT];
     row[..32].copy_from_slice(owner);
     put_u64(&mut row, 32, 1);
-    edit_row(data, used, market, Record::Seat, index, Some(&row))
+    let mut cursor = EditCursor::new(&view);
+    cursor.edit(data, Record::Seat, index, Some(&row))
 }
 
 /// State-only deposit or withdrawal. Both actual pre-CPI vaults and
@@ -800,7 +801,8 @@ pub fn place_order(
     put_u64(&mut row, 32, request.qty);
     put_u64(&mut row, 40, seq);
     // Insertion is after all seat records, so their offsets are stable.
-    let next_used = edit_row(data, used, market, Record::Order, target, Some(&row))?;
+    let mut cursor = EditCursor::new(&view);
+    let next_used = cursor.edit(data, Record::Order, target, Some(&row))?;
     put_u64(data, free_offset, free);
     put_u64(data, free_offset + 8, locked);
     put_u64(data, 288, next_sequence);
@@ -843,7 +845,8 @@ pub fn cancel_order(
     let locked = get_u64(view.data, free_offset + 8)
         .checked_sub(lock)
         .ok_or(StateError::Corrupt)?;
-    let next_used = edit_row(data, used, market, Record::Order, target, None)?;
+    let mut cursor = EditCursor::new(&view);
+    let next_used = cursor.edit(data, Record::Order, target, None)?;
     put_u64(data, free_offset, free);
     put_u64(data, free_offset + 8, locked);
     Ok(next_used)
