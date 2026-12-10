@@ -501,10 +501,12 @@ impl<'a> IndexedMarket<'a> {
         let mut prices = [[0u128; 2]; 16];
         let mut best_ask = None;
         let mut best_bid = None;
-        for (i, owner) in owners.iter_mut().enumerate().take(self.count) {
-            let Some(seat) = self.row(Record::Seat, i)? else {
-                continue;
-            };
+        let mut occupied_seats = self.masks[0];
+        while occupied_seats != 0 {
+            let i = occupied_seats.trailing_zeros() as usize;
+            occupied_seats &= occupied_seats - 1;
+            let owner = &mut owners[i];
+            let seat = self.row(Record::Seat, i)?.ok_or(StateError::Corrupt)?;
             if seat[..32] == [0; 32] || get_u64(seat, 32) != 1 {
                 return Err(StateError::Corrupt);
             }
