@@ -386,7 +386,9 @@ impl<'a> IndexedMarket<'a> {
                 let i = occupied.trailing_zeros() as usize;
                 occupied &= occupied - 1;
                 let amounts = &mut pending[i];
-                let row = self.row(Record::EpochRow(slot), i)?.ok_or(StateError::Corrupt)?;
+                let row = self
+                    .row(Record::EpochRow(slot), i)?
+                    .ok_or(StateError::Corrupt)?;
                 let seat = self.row(Record::Seat, i)?.ok_or(StateError::Corrupt)?;
                 let generation = get_u64(row, 32);
                 let sequence = get_u64(row, 40);
