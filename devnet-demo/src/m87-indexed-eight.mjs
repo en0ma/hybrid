@@ -141,14 +141,16 @@ try{
  const ALT=web3.AddressLookupTableProgram;
  const recentSlot=await rpc.getSlot("finalized");
  const [create,tableKey]=ALT.createLookupTable({authority:payer.publicKey,payer:payer.publicKey,recentSlot});
- await send("alt-create",[create]);
+ if(!claimantPays) await send("alt-create",[create]);
  const addresses=[market.publicKey,bm,qm,base.publicKey,quote.publicKey,authority,T,sponsor.publicKey,SYS,...actors.slice(0,8).map(a=>a.quote)];
- await send("alt-extend",[ALT.extendLookupTable({lookupTable:tableKey,authority:payer.publicKey,payer:payer.publicKey,addresses})]);
+ const extend=ALT.extendLookupTable({lookupTable:tableKey,authority:payer.publicKey,payer:payer.publicKey,addresses});
+ if(claimantPays) await send("alt-create-extend",[create,extend]);
+ else await send("alt-extend",[extend]);
  const lookup=(await rpc.getAddressLookupTable(tableKey,{commitment:"finalized"})).value;
  fail(lookup&&lookup.state.addresses.length===addresses.length&&addresses.every((a,i)=>a.equals(lookup.state.addresses[i])),"Lookup readback mismatch");
  const altAccount=await rpc.getAccountInfo(tableKey,"finalized");
  fail(altAccount,"Missing lookup account");
- report.lookupTable={address:tableKey.toBase58(),bytes:altAccount.data.length,lamports:altAccount.lamports,setupStages:["alt-create","alt-extend"]};
+ report.lookupTable={address:tableKey.toBase58(),bytes:altAccount.data.length,lamports:altAccount.lamports,setupStages:claimantPays?["alt-create-extend"]:["alt-create","alt-extend"]};
  await send("execute", [settlement()],[taker,sponsor]);
  const pending=await snapshot("pending",derivedPending?1684:1812,0,808,0);
  fail(resting.sponsorMarketRentLedger-pending.sponsorMarketRentLedger===pending.marketRent-resting.marketRent,"Execution rent mismatch");
@@ -167,7 +169,7 @@ try{
   fail(success.filter(r=>r.name==="vault-init").every(r=>r.signers===1),"Seeded vault signature mismatch");
   fail(success.filter(r=>r.name.startsWith("maker-setup-")).every(r=>r.signers===2),"Sponsor/payer signature mismatch");
   fail(settle[0].signers===2&&settle[1].signers===(claimantPays?6:7)&&settle[2].signers===(claimantPays?2:3),"Settlement signature mismatch");
-  fail(success.reduce((n,r)=>n+r.fee,0)===(claimantPays?155000:170000),"Unexpected optimized lifecycle network fees");
+  fail(success.reduce((n,r)=>n+r.fee,0)===(claimantPays?150000:170000),"Unexpected optimized lifecycle network fees");
  }
  const totals=rows=>({transactions:rows.length,computeUnits:rows.reduce((n,r)=>n+r.computeUnits,0),feesLamports:rows.reduce((n,r)=>n+r.fee,0),wireBytes:rows.reduce((n,r)=>n+r.wireBytes,0),maxPacketBytes:Math.max(...rows.map(r=>r.wireBytes))});
  report.metrics={settlement:totals(settle),fullLifecycleIncludingLookup:totals(success),lookupSetup:totals(success.filter(r=>r.name.startsWith("alt-"))),footprint:{resting:resting.footprintBytes,pending:pending.footprintBytes,paid:paid.footprintBytes,restingLamports:resting.footprintLamports,paidLamports:paid.footprintLamports},failedTransactions:totals(report.receipts.filter(r=>r.error!==null)),scope:"isolated indexed diagnostic; not paired Manifest acceptance; lookup rent reported separately"};

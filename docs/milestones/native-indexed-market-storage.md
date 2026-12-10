@@ -601,3 +601,13 @@ existing integrated setup planner. Preserve distinct vault addresses,
 canonical authority, rent funding, exact signer count and packet
 bound. Expected lifecycle fee 155000 lamports; settlement unchanged.
 New funded verification pending. No runtime or default change.
+
+## Atomic lookup table setup diagnostic
+
+5263209 passed all eight funded lanes (48449251966) and seven PR
+workflows; asserted successful lifecycle fees 155000 lamports.
+Bundle ALT creation and extension in one transaction in the derived
+fee lane only. Preserve finalized lookup readback, actual rent,
+packet bound, signed authority and all settlement signatures.
+Expected lifecycle fees 150000 lamports, settlement 50000 unchanged.
+Fresh funded verification required; no default or runtime change.
