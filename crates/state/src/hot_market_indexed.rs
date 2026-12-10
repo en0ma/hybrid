@@ -1951,6 +1951,7 @@ fn claim_batch_inner<T>(
     let mut claimed = [0u64; HOT_LAZY_EPOCHS];
     let mut epoch_offsets = [0usize; HOT_LAZY_EPOCHS];
     let mut ids = [0u64; HOT_LAZY_EPOCHS];
+    let mut sides = [0usize; HOT_LAZY_EPOCHS];
     let pending_mask = view.masks[2];
     let epoch_mask = view.masks[3];
     let mut next_mask = pending_mask;
@@ -1958,6 +1959,7 @@ fn claim_batch_inner<T>(
         if let Some(epoch) = view.row(Record::Epoch, slot)? {
             *id = get_u64(epoch, 0);
             claimed[slot] = get_u64(epoch, 48);
+            sides[slot] = usize::from(epoch[8]);
             epoch_offsets[slot] = view.locate(Record::Epoch, slot)?.1;
         }
     }
@@ -1975,7 +1977,6 @@ fn claim_batch_inner<T>(
             .iter()
             .position(|id| *id == request.epoch)
             .ok_or(StateError::NotFound)?;
-        let epoch = view.row(Record::Epoch, slot)?.ok_or(StateError::Corrupt)?;
         let row = view
             .row(Record::EpochRow(slot), index)?
             .ok_or(StateError::InvalidOwner)?;
@@ -1987,7 +1988,7 @@ fn claim_batch_inner<T>(
         {
             return Err(StateError::InvalidOwner);
         }
-        let side = usize::from(epoch[8]);
+        let side = sides[slot];
         let asset = 1 - side;
         let spent = get_u64(row, 56);
         let amount = get_u64(row, 64);
