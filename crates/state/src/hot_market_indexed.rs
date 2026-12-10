@@ -381,10 +381,12 @@ impl<'a> IndexedMarket<'a> {
             let price = get_u128(epoch, 16);
             let sqrt = get_u128(epoch, 32);
             let mut first = true;
-            for (i, amounts) in pending.iter_mut().enumerate().take(self.count) {
-                let Some(row) = self.row(Record::EpochRow(slot), i)? else {
-                    continue;
-                };
+            let mut occupied = self.masks[4 + slot];
+            while occupied != 0 {
+                let i = occupied.trailing_zeros() as usize;
+                occupied &= occupied - 1;
+                let amounts = &mut pending[i];
+                let row = self.row(Record::EpochRow(slot), i)?.ok_or(StateError::Corrupt)?;
                 let seat = self.row(Record::Seat, i)?.ok_or(StateError::Corrupt)?;
                 let generation = get_u64(row, 32);
                 let sequence = get_u64(row, 40);
@@ -454,10 +456,11 @@ impl<'a> IndexedMarket<'a> {
         use hybrid_engine::range_position::RangePosition;
         let mut total_liquidity = 0u128;
         let mut totals = [0u64; 2];
-        for i in 0..self.count {
-            let Some(row) = self.row(Record::Range, i)? else {
-                continue;
-            };
+        let mut occupied = self.masks[SECTIONS - 1];
+        while occupied != 0 {
+            let i = occupied.trailing_zeros() as usize;
+            occupied &= occupied - 1;
+            let row = self.row(Record::Range, i)?.ok_or(StateError::Corrupt)?;
             let seat = self.row(Record::Seat, i)?.ok_or(StateError::Corrupt)?;
             if seat[..32] == [0; 32] || get_u64(seat, 32) == 0 {
                 return Err(StateError::Corrupt);
