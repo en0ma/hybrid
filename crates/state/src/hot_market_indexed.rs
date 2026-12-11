@@ -381,15 +381,27 @@ impl<'a> IndexedMarket<'a> {
             let price = get_u128(epoch, 16);
             let sqrt = get_u128(epoch, 32);
             let mut first = true;
+            let mut epoch_debit = 0u64;
+            let mut epoch_credit = 0u64;
             let mut occupied = self.masks[4 + slot];
-            while occupied != 0 {
+            // Geometry was checked by load(). Walk the packed roster in
+            // order, rather than redoing mask/rank lookup for each row.
+            // Nonzero owner, generation, spent and payout below also
+            // prove that neither the roster row nor its seat is all zero.
+            let start = self.starts[4 + slot];
+            let end = start + occupied.count_ones() as usize * HOT_LAZY_ROW;
+            for row in self.data[start..end].chunks_exact(HOT_LAZY_ROW) {
                 let i = occupied.trailing_zeros() as usize;
                 occupied &= occupied - 1;
+                let bit = 1u32 << i;
+                let seat_mask = self.masks[0];
+                if seat_mask & bit == 0 {
+                    return Err(StateError::Corrupt);
+                }
+                let seat_offset =
+                    self.starts[0] + (seat_mask & (bit - 1)).count_ones() as usize * SEAT;
+                let seat = &self.data[seat_offset..seat_offset + SEAT];
                 let amounts = &mut pending[i];
-                let row = self
-                    .row(Record::EpochRow(slot), i)?
-                    .ok_or(StateError::Corrupt)?;
-                let seat = self.row(Record::Seat, i)?.ok_or(StateError::Corrupt)?;
                 let generation = get_u64(row, 32);
                 let sequence = get_u64(row, 40);
                 let weight = get_u64(row, 48);
@@ -418,11 +430,15 @@ impl<'a> IndexedMarket<'a> {
                     return Err(StateError::Corrupt);
                 }
                 if claimed & (1 << i) == 0 {
-                    checked_accumulate(&mut debits[side], spent)?;
-                    checked_accumulate(&mut credits[1 - side], payout)?;
+                    checked_accumulate(&mut epoch_debit, spent)?;
+                    checked_accumulate(&mut epoch_credit, payout)?;
                     checked_accumulate(&mut amounts[side], spent)?;
                 }
             }
+            // As in the M86 journal scan, checked nonnegative sums can
+            // be folded once per epoch without changing overflow behavior.
+            checked_accumulate(&mut debits[side], epoch_debit)?;
+            checked_accumulate(&mut credits[1 - side], epoch_credit)?;
             if claimed == roster {
                 reusable |= 1 << slot;
             }
