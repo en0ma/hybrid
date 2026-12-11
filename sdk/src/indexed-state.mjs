@@ -54,3 +54,52 @@ export function decodeIndexedMarket(bytes, expectedMarket) {
     vaultAuthority:Buffer.from(b.subarray(224,256)),nextSequence:b.readBigUInt64LE(288),
     nextEpoch:b.readBigUInt64LE(304),masks:Object.freeze(masks.slice()),row});
 }
+
+// Read-only journal reconciliation; does not replace runtime order, pool,
+// ownership, custody or token-account validation.
+export function decodeIndexedLiabilities(bytes, expectedMarket) {
+  const state=decodeIndexedMarket(bytes,expectedMarket);
+  const b=Buffer.from(bytes);
+  const u64=(row,offset)=>row.readBigUInt64LE(offset);
+  const add=(a,b)=>{const n=a+b;if(n>0xffffffffffffffffn) invalid();return n;};
+  const pending=Array.from({length:state.capacity},()=>[0n,0n]);
+  const credits=[0n,0n],debits=[0n,0n],epochs=[],ids=new Set();
+  for(let slot=0;slot<4;slot++){
+    const epoch=state.row(3,slot);
+    if(!epoch)continue;
+    const id=u64(epoch,0),side=epoch[8],claimed=u64(epoch,48);
+    const roster=BigInt(state.masks[4+slot]);
+    if(!id||id>=state.nextEpoch||ids.has(id)||side>1||!roster||
+       (claimed&~roster)!==0n||!zero(epoch.subarray(9,16))||u64(epoch,56)!==0n) invalid();
+    ids.add(id);
+    const priceX64=u128(epoch,16),sqrtPriceX64=u128(epoch,32);
+    if(!priceX64||!sqrtPriceX64) invalid();
+    const members=[];
+    for(let index=0;index<state.capacity;index++){
+      const row=state.row(4+slot,index);
+      if(!row)continue;
+      const seat=state.row(0,index),owner=Buffer.from(row.subarray(0,32));
+      const generation=u64(row,32),sequence=u64(row,40),weight=u64(row,48),
+        spent=u64(row,56),payout=u64(row,64),fee=u64(row,72);
+      if(!seat||zero(owner)||!owner.equals(seat.subarray(0,32))||!generation||
+         generation!==u64(seat,32)||!sequence||sequence>=state.nextSequence||
+         !weight||!spent||!payout||(side===0?spent>weight:payout+fee>weight)) invalid();
+      const paid=(claimed&(1n<<BigInt(index)))!==0n;
+      if(!paid){
+        pending[index][side]=add(pending[index][side],spent);
+        debits[side]=add(debits[side],spent);
+        credits[1-side]=add(credits[1-side],payout);
+      }
+      members.push({index,owner,generation,sequence,weight,spent,payout,fee,paid});
+    }
+    epochs.push({slot,id,side,claimed,roster,priceX64,sqrtPriceX64,members});
+  }
+  for(let side=0;side<2;side++){
+    if(credits[side]!==u64(b,192+8*side)||debits[side]!==u64(b,272+8*side)) invalid();
+  }
+  if(state.layout===7)for(let index=0;index<state.capacity;index++){
+    const row=state.row(2,index);
+    if(pending[index].some((value,side)=>value!==(row?u64(row,8*side):0n))) invalid();
+  }
+  return {...state,epochs,pending,credits,debits};
+}
