@@ -551,7 +551,6 @@ fn settle(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Progra
     if used > MAX_INDEXED_BYTES {
         return Err(ProgramError::InvalidAccountData);
     }
-    let mut next = vec![0; MAX_INDEXED_BYTES];
     let current = market.try_borrow()?;
     let view = indexed::IndexedMarket::load(&current, &key).map_err(state_error)?;
     if view.sponsor() != sponsor.address().as_ref() {
@@ -570,9 +569,17 @@ fn settle(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Progra
     {
         return Err(ProgramError::InvalidAccountData);
     }
+    // Derived claims are fixed-length and validate before the first write.
+    // Use the actual writable market, as in batch_settle, with runtime
+    // rollback on any subsequent rent, token CPI or balance failure.
+    let derived_claim = opcode == 52 && current[296] == indexed::DERIVED_PENDING_LAYOUT;
+    let mut next = if derived_claim {
+        Vec::new()
+    } else {
+        vec![0; MAX_INDEXED_BYTES]
+    };
     // Active fills stage directly from the actual immutable account.
-    // Other routes retain their existing disposable mutable copy.
-    if !matches!(opcode, 50 | 51) {
+    if !derived_claim && !matches!(opcode, 50 | 51) {
         next[..used].copy_from_slice(&current);
     }
     drop(current);
@@ -623,19 +630,43 @@ fn settle(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Progra
     }
     let mut active_rent = None;
     let (new_len, floors, cap, input, output, incoming, outgoing) = if opcode == 52 {
-        let (len, payout) = indexed::claim(
-            &mut next,
-            used,
-            &key,
-            HotBatchClaim {
-                index: u16::from_le_bytes(data[1..3].try_into().unwrap()),
-                generation: u64::from_le_bytes(data[3..11].try_into().unwrap()),
-                epoch: u64::from_le_bytes(data[11..19].try_into().unwrap()),
-                owner: *actor.address().as_array(),
-            },
-            before,
-        )
-        .map_err(state_error)?;
+        let request = HotBatchClaim {
+            index: u16::from_le_bytes(data[1..3].try_into().unwrap()),
+            generation: u64::from_le_bytes(data[3..11].try_into().unwrap()),
+            epoch: u64::from_le_bytes(data[11..19].try_into().unwrap()),
+            owner: *actor.address().as_array(),
+        };
+        let (len, payout) = if derived_claim {
+            let rent = runtime_rent()?;
+            let mut payouts = [HotBatchPayout {
+                asset: 0,
+                amount: 0,
+                floors: [0, 0],
+            }];
+            let observation = indexed::ClaimRentObservation {
+                sponsor: *sponsor.address().as_array(),
+                market_lamports: market.lamports(),
+                sponsor_lamports: sponsor.lamports(),
+            };
+            let (len, plan) = {
+                let mut bytes = market.try_borrow_mut()?;
+                indexed::claim_batch_with_rent(
+                    &mut bytes,
+                    used,
+                    &key,
+                    &[request],
+                    before,
+                    &mut payouts,
+                    observation,
+                    |len| rent.minimum_balance(len),
+                )
+                .map_err(state_error)?
+            };
+            active_rent = Some((rent, plan));
+            (len, payouts[0])
+        } else {
+            indexed::claim(&mut next, used, &key, request, before).map_err(state_error)?
+        };
         let out = usize::from(payout.asset);
         (len, payout.floors, 0, 1 - out, out, 0, payout.amount)
     } else if matches!(opcode, 55 | 56) {
@@ -764,7 +795,20 @@ fn settle(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Progra
     // Authenticate and apply the rent plan before token movement. Any
     // later CPI or balance check failure rolls the whole instruction back.
     if let Some((rent, plan)) = active_rent {
-        apply_resize_plan(market, sponsor, system, &next[..new_len], &rent, plan)?;
+        if derived_claim {
+            if new_len != used
+                || market.data_len() != used
+                || plan.top_up != 0
+                || plan.refund != 0
+                || market.lamports() != plan.market_after
+                || sponsor.lamports() != plan.sponsor_after
+                || !rent.is_exempt(market.lamports(), used)
+            {
+                return Err(ProgramError::InvalidAccountData);
+            }
+        } else {
+            apply_resize_plan(market, sponsor, system, &next[..new_len], &rent, plan)?;
+        }
     } else {
         commit_resize(market, sponsor, system, &next[..new_len], cap)?;
     }

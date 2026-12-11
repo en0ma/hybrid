@@ -34,6 +34,10 @@ const fail=(ok,msg)=>{if(!ok)throw Error(msg);};
 const json=x=>JSON.stringify(x,(_,v)=>typeof v==="bigint"?String(v):v,2)+"\n";
  const ix=(programId,keys,data)=>({programId,keys,data});
 const adapter=createSolanaSettlementAdapter(web3);
+import {indexedInitializeMarket,indexedRegisterSeat,indexedTransferCollateral,indexedPlaceOrder,indexedCancelOrder,indexedExecuteActive} from "../../sdk/src/indexed-instructions.mjs";
+import {decodeIndexedLiabilities} from "../../sdk/src/indexed-state.mjs";
+import {prepareIndexedClaims} from "../../sdk/src/indexed-settlement-rpc.mjs";
+const indexedPair=process.env.M87_INDEXED_PAIR==="1";
 let rpc,url,genesis,checkpoint=async()=>{};
 async function cheat(method,params){
  const response=await fetch(url,{method:"POST",signal:AbortSignal.timeout(10000),redirect:"error",headers:{"content-type":"application/json"},
@@ -157,7 +161,146 @@ async function verifyPayout(result,f,accounts,vaults,fee,start){
   inventoryUtilization:{numerator:String(fill),denominator:String(BigInt(f.makers.length)*FUND)},
   finalWallets:state,finalVaults:vaults,metrics:summarizeReceipts(result.receipts)});
 }
+// Explicit isolated candidate: preserve the original full-fill economics,
+// individual payouts, receipt auditing and Manifest comparator. Seed empty
+// vaults as in the legacy primary; do not call this signed lifecycle evidence.
+async function indexedFullFill(f,accounts,result){
+ fail(f.partial?f.makers.length===2:[1,8].includes(f.makers.length),"Unsupported indexed fixture");
+ const market=key(),mk=market.publicKey,payer=f.payer,price=f.price??1n;
+ const [authority]=PublicKey.findProgramAddressSync([Buffer.from("vault-authority"),bytes(mk)],H);
+ const baseVault=key().publicKey,quoteVault=key().publicKey;
+ const custody={market:mk,baseMint:f.baseMint,quoteMint:f.quoteMint,baseVault,quoteVault,
+  vaultAuthority:authority,tokenProgram:T,sponsor:payer.publicKey,systemProgram:SYS};
+ const cap=10000000n,fill=ORDER*BigInt(f.makers.length),gross=fill*price,fee=gross/100n;
+ Object.assign(result,{programId:pk(H),market:pk(mk),priceAtoms:String(price),receipts:[],
+  verified:false,initialization:"signed indexed market; seeded empty vaults"});
+ await seed(baseVault,T,classicTokenBytes(f.baseMint,authority));
+ await seed(quoteVault,T,classicTokenBytes(f.quoteMint,authority));
+ const rent=await rpc.getMinimumBalanceForRentExemption(404);
+ await send(result,"initialize",mk,H,[SystemProgram.createAccount({fromPubkey:payer.publicKey,
+  newAccountPubkey:mk,space:404,lamports:rent,programId:H}),
+  indexedInitializeMarket(H,custody,{layout:8,capacity:f.makers.length,sqrtPriceX64:Q})],payer,[market]);
+ for(const [index,maker] of f.makers.entries()){
+  const a={...custody,maker:maker.publicKey},seat={index,generation:1n,growthCap:cap};
+  await send(result,"initialize",mk,H,[indexedRegisterSeat(H,a,seat)],maker,[payer]);
+  await send(result,"deposit",mk,H,[indexedTransferCollateral(H,{...a,external:accounts[index].base},
+   {...seat,direction:"deposit",asset:0,amount:ORDER})],maker);
+  await send(result,"place",mk,H,[indexedPlaceOrder(H,a,{...seat,side:"ask",baseQty:ORDER,
+   priceX64:(f.partial?BigInt(index+(f.stress?2:1)):price)*Q,
+   sqrtPriceX64:canonicalSqrtPriceX64((f.partial?BigInt(index+(f.stress?2:1)):price)*Q)})],maker,[payer]);
+ }
+ const read=async()=>{
+  const info=await rpc.getAccountInfo(mk,"finalized");
+  fail(info?.owner.equals(H),"Indexed market owner mismatch");
+  return decodeIndexedLiabilities(info.data,bytes(mk));
+ };
+ const vaults=async()=>({base:await amount(baseVault,f.baseMint,authority),
+  quote:await amount(quoteVault,f.quoteMint,authority)});
+ if(f.partial){
+  // Manifest credits the seat eagerly. Indexed claims are epoch liabilities,
+  // not withdrawable free balance. Project the comparable economic credit
+  // for the existing pair validator and retain both raw components.
+  const states=async()=>{
+   const state=await read(),v=await vaults();
+   const credits=Array(f.makers.length).fill(0n);
+   for(const epoch of state.epochs){
+    fail(epoch.side===0,"Unexpected indexed bid epoch");
+    for(const member of epoch.members)if(!member.paid)credits[member.index]+=member.payout;
+   }
+   let totalBase=0n,totalQuote=0n;
+   const makers=f.makers.map((maker,index)=>{
+    const seat=state.row(0,index);
+    fail(seat&&seat.subarray(0,32).equals(bytes(maker.publicKey))&&seat.readBigUInt64LE(32)===1n,
+     "Indexed partial seat identity");
+    const freeBase=seat.readBigUInt64LE(40),lockedBase=seat.readBigUInt64LE(48),
+     freeQuote=seat.readBigUInt64LE(56),lockedQuote=seat.readBigUInt64LE(64);
+    const orders=[state.row(1,index*2),state.row(1,index*2+1)].filter(Boolean).map(row=>{
+     const priceX64=row.readBigUInt64LE(0)+(row.readBigUInt64LE(8)<<64n);
+     fail(priceX64%Q===0n,"Nonintegral indexed partial price");
+     return {sequence:String(row.readBigUInt64LE(40)),base:String(row.readBigUInt64LE(32)),price:String(priceX64/Q)};
+    });
+    fail(orders.length<=1&&orders.reduce((n,o)=>n+BigInt(o.base),0n)===lockedBase&&lockedQuote===0n,
+     "Indexed partial order lock mismatch");
+    totalBase+=freeBase+lockedBase;totalQuote+=freeQuote+lockedQuote+credits[index];
+    return {owner:pk(maker.publicKey),freeBase:String(freeBase),lockedBase:String(lockedBase),
+     freeQuote:String(freeQuote+credits[index]),lockedQuote:String(lockedQuote),orders,
+     indexedWithdrawableQuote:String(freeQuote),indexedPendingQuote:String(credits[index])};
+   });
+   fail(state.masks[1]>>> (state.capacity*2)===0&&state.masks[8]===0&&v.base===totalBase&&v.quote===totalQuote,
+    "Indexed partial custody mismatch");
+   return {makers,vaultBase:String(v.base),vaultQuote:String(v.quote),
+    wallets:await walletState(accounts,f),footprint:await footprint([mk,baseVault,quoteVault])};
+  };
+  const maker=f.makers[0],a={...custody,maker:maker.publicKey},seat={index:0,generation:1n,growthCap:cap},
+   taker=accounts.at(-1);
+  const operations={
+   trade:()=>send(result,"execute",mk,H,[indexedExecuteActive(H,{...custody,taker:f.taker.publicKey,
+    takerBase:taker.base,takerQuote:taker.quote},{side:"buy",baseQty:50n,quoteLimit:50n,growthCap:cap})],f.taker,[payer]),
+   cancel:sequence=>send(result,"cancel",mk,H,[indexedCancelOrder(H,a,{...seat,side:"ask",sequence:BigInt(sequence)})],maker,[payer]),
+   replace:()=>send(result,"replace",mk,H,[indexedPlaceOrder(H,a,{...seat,side:"ask",
+    baseQty:f.stress?100n:50n,priceX64:(f.stress?1n:3n)*Q,
+    sqrtPriceX64:canonicalSqrtPriceX64((f.stress?1n:3n)*Q)})],maker,[payer],!f.stress),
+   rejectWithdrawal:()=>rejectLockedWithdrawal(result,mk,H,indexedTransferCollateral(H,
+    {...a,external:accounts[0].base},{...seat,direction:"withdraw",asset:0,amount:1n}),maker),
+   payout:async()=>{
+    const state=await read(),epochs=state.epochs.filter(e=>e.members.some(m=>m.index===0&&!m.paid));
+    fail(epochs.length===1&&epochs[0].members.find(m=>m.index===0).payout===50n,"Indexed partial claim mismatch");
+    const prepared=await prepareIndexedClaims(rpc,{adapter,programId:H,market:mk,
+     expectedGenesisHash:pk(genesis),mode:"serial",minContextSlot:result.receipts.at(-1).slot,
+     claims:[{index:0,generation:1n,epoch:epochs[0].id,owner:maker.publicKey,
+      baseDestination:accounts[0].base,quoteDestination:accounts[0].quote}]});
+    return send(result,"payout",mk,H,[prepared.instruction],maker);
+   }
+  };
+  return f.stress?{states,operations}:runPartial(f,result,states,operations);
+ }
+ async function checkOpen(){
+  const state=await read(),v=await vaults();
+  fail(state.layout===8&&state.epochs.length===0&&
+   state.pending.every(p=>p.every(n=>n===0n))&&v.base===fill&&v.quote===0n,
+   "Indexed pre-trade custody mismatch");
+  const orders=[];
+  for(let i=0;i<state.capacity*4;i++){const row=state.row(1,i);if(row)orders.push(row);}
+  fail(orders.length===f.makers.length,"Indexed resting order count mismatch");
+  for(let i=0;i<f.makers.length;i++){
+   const seat=state.row(0,i);
+   fail(seat&&seat.subarray(0,32).equals(bytes(f.makers[i].publicKey))&&seat.readBigUInt64LE(32)===1n,
+    "Indexed seat identity mismatch");
+  }
+  result.preTradeFootprint=await footprint([mk,baseVault,quoteVault]);
+  return {market:pk(mk),priceAtoms:String(price),lockedBaseAtoms:String(fill),
+   vaultBaseAtoms:String(v.base),slot:result.preTradeFootprint.slot};
+ }
+ async function finish(){
+  await checkOpen();
+  const start=await walletState(accounts,f),taker=accounts.at(-1);
+  await send(result,"execute",mk,H,[indexedExecuteActive(H,{...custody,taker:f.taker.publicKey,
+   takerBase:taker.base,takerQuote:taker.quote},{side:"buy",baseQty:fill,quoteLimit:gross+fee,growthCap:cap})],f.taker,[payer]);
+  const pending=await read();
+  fail(pending.epochs.length===1&&pending.epochs[0].members.length===f.makers.length&&
+   pending.epochs[0].members.every(m=>!m.paid&&m.spent===ORDER&&m.payout===ORDER*price),
+   "Indexed execution roster mismatch");
+  const epoch=pending.epochs[0].id;
+  for(const [index,maker] of f.makers.entries()){
+   const prepared=await prepareIndexedClaims(rpc,{adapter,programId:H,market:mk,
+    expectedGenesisHash:pk(genesis),mode:"serial",minContextSlot:result.receipts.at(-1).slot,
+    claims:[{index,generation:1n,epoch,owner:maker.publicKey,
+     baseDestination:accounts[index].base,quoteDestination:accounts[index].quote}]});
+   await send(result,"payout",mk,H,[prepared.instruction],maker);
+  }
+  const paid=await read();
+  fail(paid.credits.every(n=>n===0n)&&paid.debits.every(n=>n===0n)&&
+   paid.pending.every(p=>p.every(n=>n===0n))&&paid.epochs.every(e=>e.members.every(m=>m.paid)),
+   "Indexed residual liability");
+  result.footprint=await footprint([mk,baseVault,quoteVault]);
+  await verifyPayout(result,f,accounts,await vaults(),fee,start);
+  return result;
+ }
+ if(f.deferSettlement)return {checkOpen,finish};
+ return finish();
+}
 async function hybrid(f,accounts,result){
+ if(indexedPair)return indexedFullFill(f,accounts,result);
  Object.assign(result,{programId:pk(H),receipts:[],verified:false,initialization:"seeded empty market/book/custody; signed balance/reserve initialization"});
  const market=key();
  const derive=(name,...rest)=>PublicKey.findProgramAddressSync([Buffer.from(name),bytes(market.publicKey),...rest],H);
@@ -565,9 +708,10 @@ async function main(){
  const dir=resolve(process.env.M84_EVIDENCE_DIR||".m84-evidence");await mkdir(dir,{recursive:true,mode:0o700});
  const selected=process.env.M84_CASE_MAKERS===undefined?[1,8,2,4,5]:[Number(process.env.M84_CASE_MAKERS)];
  fail(selected.every(m=>[1,8,2,4,5].includes(m)),"Unknown benchmark case selection");
+ if(indexedPair)fail(selected.every(m=>[1,8,2,4,5].includes(m))&&process.env.M87_INDEXED_SBF_PATH,"Explicit indexed ELF and supported full-fill selection required");
  const trial=Number(process.env.M86_FIXTURE_TRIAL??"0");
  fail(Number.isSafeInteger(trial)&&trial>=0&&trial<20,"Invalid fixture trial");
- const report={schemaVersion:1,kind:"preliminary-paired-full-fill",network:"offline-surfpool",selectedMakers:selected,
+ const report={schemaVersion:1,kind:indexedPair?"indexed-full-fill-paired-diagnostic":"preliminary-paired-full-fill",network:"offline-surfpool",selectedMakers:selected,
   fixtureScheme:FIXTURE_SCHEME,fixtureTrial:trial,
   hybridCommit,manifestCommit,genesis:pk(genesis),...(process.env.M86_PROFILE_ONLY==="1"?{instrumented:true}:{}),toolchain:{node:process.version,
    solana:execFileSync("solana",["--version"],{encoding:"utf8"}).trim(),
@@ -577,7 +721,7 @@ async function main(){
    runner:process.env.GITHUB_RUN_ID||"local",job:process.env.GITHUB_JOB||"local",
    caseMakers:selected.join(","),arch:process.arch},cases:[],complete:false,
   unmeasured:[]};
- const evidencePath=join(dir,"m84-empirical.json");
+ const evidencePath=join(dir,indexedPair?"m87-indexed-paired-diagnostic.json":"m84-empirical.json");
  checkpoint=async()=>{
   const next=evidencePath+".next";
   await writeFile(next,json(report),{mode:0o600});
@@ -585,7 +729,7 @@ async function main(){
  };
  await checkpoint();
  try{
-  report.hybridBuild=await deploy(H,process.env.HYBRID_SBF_PATH);
+  report.hybridBuild=await deploy(H,indexedPair?process.env.M87_INDEXED_SBF_PATH:process.env.HYBRID_SBF_PATH);
   report.manifestBuild=await deploy(M,process.env.MANIFEST_SBF_PATH);
   await checkpoint();
   for(const selection of selected){
@@ -629,6 +773,7 @@ async function main(){
    }else{
     await hybrid(f,h,row.hybrid);await manifest(f,m,row.manifest);
     validateFullFillPair(row);
+    if(indexedPair){await checkpoint();continue;}
     // Diagnostic only: keep the primary lazy/Manifest pair intact. New
     // mints and token accounts isolate funding; same actor identities and
     // order economics, but eager charges no protocol fee.
@@ -658,6 +803,7 @@ async function main(){
      validateDirectDiagnostic(row);
     }
    }
+   if(indexedPair){await checkpoint();continue;}
    // Opt-in only, after the original paired workload and eager diagnostic.
    // Extra fixture keys never replace any primary market or wallet account.
    if(process.env.M86_SIGNED_SETUP_DIAGNOSTIC==="1"){
