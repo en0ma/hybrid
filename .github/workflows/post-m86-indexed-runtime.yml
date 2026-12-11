@@ -1,10 +1,12 @@
 name: M87 indexed signed runtime
 on:
   push:
-    branches: [feat/native-indexed-market-storage]
+    branches: [main, feat/native-indexed-market-storage, feat/indexed-runtime-optimization, feat/indexed-verified-wins]
     paths:
       - 'crates/state/src/hot_market_indexed.rs'
       - 'program/src/indexed_market_probe.rs'
+      - 'program/src/indexed_market_native.rs'
+      - 'program/Cargo.toml'
       - 'program/src/compact_storage_probe.rs'
       - 'program/src/lib.rs'
       - 'devnet-demo/src/m87-indexed-runtime.mjs'
@@ -20,7 +22,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        fixture: [runtime, eight]
+        backend: [account-info, native]
+        fixture: [runtime, eight, eight-fees]
+        include:
+          - backend: native
+            fixture: eight-derived
+          - backend: native
+            fixture: runtime-derived
     env:
       SOLANA_VERSION: v4.3.0
       SURFPOOL_VERSION: "1.8.0"
@@ -43,10 +51,14 @@ jobs:
       - name: Install pinned Solana toolchain
         run: source ci/install-solana.sh
       - name: Build isolated indexed runtime ELF
+        env:
+          BACKEND: ${{ matrix.backend }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$HYBRID_BENCHMARK_COMMIT"
-          cargo build-sbf --manifest-path program/Cargo.toml --sbf-out-dir "$RUNNER_TEMP/m87-indexed" -- --no-default-features --features m87-compact-storage-probe
+          feature=m87-compact-storage-probe
+          if [ "$BACKEND" = native ]; then feature=m87-native-indexed-probe; fi
+          cargo build-sbf --manifest-path program/Cargo.toml --sbf-out-dir "$RUNNER_TEMP/m87-indexed" -- --no-default-features --features "$feature"
           echo "M87_INDEXED_SBF_PATH=$RUNNER_TEMP/m87-indexed/hybrid_program.so" >> "$GITHUB_ENV"
           sha256sum "$RUNNER_TEMP/m87-indexed/hybrid_program.so"
       - name: Install pinned Surfpool
@@ -76,12 +88,24 @@ jobs:
           exit 1
       - name: Signed indexed maker lifecycle
         working-directory: devnet-demo
-        run: node src/m87-indexed-${{ matrix.fixture }}.mjs
+        env:
+          FIXTURE: ${{ matrix.fixture }}
+        run: |
+          set -euo pipefail
+          if [ "$FIXTURE" = runtime-derived ]; then
+            M87_INDEXED_DERIVED_PENDING=1 node src/m87-indexed-runtime.mjs
+          elif [ "$FIXTURE" = eight-derived ]; then
+            M87_INDEXED_DERIVED_PENDING=1 M87_INDEXED_FEE_OPTIMIZED=1 node src/m87-indexed-eight.mjs
+          elif [ "$FIXTURE" = eight-fees ]; then
+            M87_INDEXED_FEE_OPTIMIZED=1 node src/m87-indexed-eight.mjs
+          else
+            node "src/m87-indexed-$FIXTURE.mjs"
+          fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           include-hidden-files: true
-          name: indexed-${{ matrix.fixture }}-${{ github.run_id }}
+          name: indexed-${{ matrix.backend }}-${{ matrix.fixture }}-${{ github.run_id }}
           path: |
             devnet-demo/.m87-indexed-evidence/*.json
             devnet-demo/m87-indexed-surfpool.log

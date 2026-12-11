@@ -4,6 +4,8 @@
 use super::*;
 
 pub const LAYOUT: u8 = 7;
+/// Explicit candidate with epoch-derived pending debits, no pending rows.
+pub const DERIVED_PENDING_LAYOUT: u8 = 8;
 pub const SPONSOR_OFFSET: usize = HEADER;
 pub const SQRT_OFFSET: usize = SPONSOR_OFFSET + 32;
 const MASK_OFFSET: usize = SQRT_OFFSET + 16;
@@ -143,14 +145,38 @@ pub fn plan_rent(
     let after = IndexedMarket::load(next, market)?;
     before.validate_ordinary()?;
     after.validate_ordinary()?;
+    plan_reconciled_rent(&before, &after, sponsor, observation)
+}
+
+// Private helper: callers must already have reconciled both states.
+// No external caller can supply an unvalidated view to this helper.
+fn plan_reconciled_rent(
+    before: &IndexedMarket<'_>,
+    after: &IndexedMarket<'_>,
+    sponsor: &[u8; 32],
+    observation: RentObservation,
+) -> Result<RentPlan, StateError> {
+    let old = before.data;
+    let next = after.data;
     if before.sponsor() != sponsor
         || after.sponsor() != sponsor
         || old[..176] != next[..176]
         || old[224..256] != next[224..256]
         || old[296] != next[296]
-        || (old.len() < next.len() && observation.old_minimum > observation.new_minimum)
-        || (old.len() > next.len() && observation.old_minimum < observation.new_minimum)
-        || (old.len() == next.len() && observation.old_minimum != observation.new_minimum)
+    {
+        return Err(StateError::Corrupt);
+    }
+    plan_rent_amounts(old.len(), next.len(), observation)
+}
+
+fn plan_rent_amounts(
+    old_len: usize,
+    new_len: usize,
+    observation: RentObservation,
+) -> Result<RentPlan, StateError> {
+    if (old_len < new_len && observation.old_minimum > observation.new_minimum)
+        || (old_len > new_len && observation.old_minimum < observation.new_minimum)
+        || (old_len == new_len && observation.old_minimum != observation.new_minimum)
     {
         return Err(StateError::Corrupt);
     }
@@ -197,7 +223,7 @@ impl<'a> IndexedMarket<'a> {
             || data.len() > MAX_INDEXED_BYTES
             || data[..8] != MAGIC
             || data[8] != 2
-            || data[296] != LAYOUT
+            || !matches!(data[296], LAYOUT | DERIVED_PENDING_LAYOUT)
             || data[16..48] != *market
             || *market == [0; 32]
             || data[SPONSOR_OFFSET..SQRT_OFFSET] == [0; 32]
@@ -232,6 +258,9 @@ impl<'a> IndexedMarket<'a> {
             masks[section] = mask;
             starts[section] = end;
             end += mask.count_ones() as usize * WIDTHS[section];
+        }
+        if data[296] == DERIVED_PENDING_LAYOUT && masks[2] != 0 {
+            return Err(StateError::Corrupt);
         }
         if end != data.len() {
             return Err(StateError::BufferSize);
@@ -294,6 +323,11 @@ impl<'a> IndexedMarket<'a> {
     /// Also validate the LP liability ledger. Ordinary order and seat
     /// balance transitions require their own reconciliation before dispatch.
     pub fn validate_liabilities(&self) -> Result<u8, StateError> {
+        self.validate_liabilities_and_pending()
+            .map(|(slots, _)| slots)
+    }
+
+    fn validate_liabilities_and_pending(&self) -> Result<(u8, [[u64; 2]; 8]), StateError> {
         // Standalone liability callers do not reconcile ordinary locks.
         // Retain their structural checks for all occupied seat/order rows.
         for section in 0..2 {
@@ -304,7 +338,7 @@ impl<'a> IndexedMarket<'a> {
                 return Err(StateError::Corrupt);
             }
         }
-        self.reconcile_journal()
+        self.reconcile_journal_and_pending()
     }
 
     // Every occupied journal, pending and range row is visited via row(),
@@ -313,6 +347,10 @@ impl<'a> IndexedMarket<'a> {
     // reconcile every occupied seat and order, so no separate all-row scan
     // is required.
     fn reconcile_journal(&self) -> Result<u8, StateError> {
+        self.reconcile_journal_and_pending().map(|(slots, _)| slots)
+    }
+
+    fn reconcile_journal_and_pending(&self) -> Result<(u8, [[u64; 2]; 8]), StateError> {
         let mut reusable = 0u8;
         let mut ids = [0u64; HOT_LAZY_EPOCHS];
         let mut credits = [0u64; 2];
@@ -343,10 +381,14 @@ impl<'a> IndexedMarket<'a> {
             let price = get_u128(epoch, 16);
             let sqrt = get_u128(epoch, 32);
             let mut first = true;
-            for (i, amounts) in pending.iter_mut().enumerate().take(self.count) {
-                let Some(row) = self.row(Record::EpochRow(slot), i)? else {
-                    continue;
-                };
+            let mut occupied = self.masks[4 + slot];
+            while occupied != 0 {
+                let i = occupied.trailing_zeros() as usize;
+                occupied &= occupied - 1;
+                let amounts = &mut pending[i];
+                let row = self
+                    .row(Record::EpochRow(slot), i)?
+                    .ok_or(StateError::Corrupt)?;
                 let seat = self.row(Record::Seat, i)?.ok_or(StateError::Corrupt)?;
                 let generation = get_u64(row, 32);
                 let sequence = get_u64(row, 40);
@@ -395,26 +437,32 @@ impl<'a> IndexedMarket<'a> {
         {
             return Err(StateError::Corrupt);
         }
-        for (i, expected) in pending.iter().enumerate().take(self.count) {
-            let actual = self
-                .row(Record::Pending, i)?
-                .map_or([0, 0], |row| [get_u64(row, 0), get_u64(row, 8)]);
-            if *expected != actual {
-                return Err(StateError::Corrupt);
+        // Layout 7 independently compares persisted seat debit rows.
+        // Layout 8 has no such rows; the checked roster sums must still
+        // match both persisted aggregate liability counters above.
+        if self.data[296] == LAYOUT {
+            for (i, expected) in pending.iter().enumerate().take(self.count) {
+                let actual = self
+                    .row(Record::Pending, i)?
+                    .map_or([0, 0], |row| [get_u64(row, 0), get_u64(row, 8)]);
+                if *expected != actual {
+                    return Err(StateError::Corrupt);
+                }
             }
         }
         self.validate_pool()?;
-        Ok(reusable)
+        Ok((reusable, pending))
     }
 
     fn validate_pool(&self) -> Result<(), StateError> {
         use hybrid_engine::range_position::RangePosition;
         let mut total_liquidity = 0u128;
         let mut totals = [0u64; 2];
-        for i in 0..self.count {
-            let Some(row) = self.row(Record::Range, i)? else {
-                continue;
-            };
+        let mut occupied = self.masks[SECTIONS - 1];
+        while occupied != 0 {
+            let i = occupied.trailing_zeros() as usize;
+            occupied &= occupied - 1;
+            let row = self.row(Record::Range, i)?.ok_or(StateError::Corrupt)?;
             let seat = self.row(Record::Seat, i)?.ok_or(StateError::Corrupt)?;
             if seat[..32] == [0; 32] || get_u64(seat, 32) == 0 {
                 return Err(StateError::Corrupt);
@@ -458,10 +506,12 @@ impl<'a> IndexedMarket<'a> {
         let mut prices = [[0u128; 2]; 16];
         let mut best_ask = None;
         let mut best_bid = None;
-        for (i, owner) in owners.iter_mut().enumerate().take(self.count) {
-            let Some(seat) = self.row(Record::Seat, i)? else {
-                continue;
-            };
+        let mut occupied_seats = self.masks[0];
+        while occupied_seats != 0 {
+            let i = occupied_seats.trailing_zeros() as usize;
+            occupied_seats &= occupied_seats - 1;
+            let owner = &mut owners[i];
+            let seat = self.row(Record::Seat, i)?.ok_or(StateError::Corrupt)?;
             if seat[..32] == [0; 32] || get_u64(seat, 32) != 1 {
                 return Err(StateError::Corrupt);
             }
@@ -624,18 +674,20 @@ pub fn register_seat(
     if view.row(Record::Seat, index)?.is_some() {
         return Err(StateError::InvalidOwner);
     }
-    for i in 0..view.count {
-        if view
-            .row(Record::Seat, i)?
-            .is_some_and(|row| row[..32] == *owner)
-        {
+    let mut occupied = view.masks[0];
+    while occupied != 0 {
+        let i = occupied.trailing_zeros() as usize;
+        occupied &= occupied - 1;
+        let row = view.row(Record::Seat, i)?.ok_or(StateError::Corrupt)?;
+        if row[..32] == *owner {
             return Err(StateError::InvalidOwner);
         }
     }
     let mut row = [0; SEAT];
     row[..32].copy_from_slice(owner);
     put_u64(&mut row, 32, 1);
-    edit_row(data, used, market, Record::Seat, index, Some(&row))
+    let mut cursor = EditCursor::new(&view);
+    cursor.edit(data, Record::Seat, index, Some(&row))
 }
 
 /// State-only deposit or withdrawal. Both actual pre-CPI vaults and
@@ -735,12 +787,14 @@ pub fn place_order(
     }
     let target = target.ok_or(StateError::Full)?;
     let opposite = (1 - side) * per_side;
-    for i in opposite..opposite + per_side {
-        if let Some(row) = view.row(Record::Order, i)? {
-            let price = get_u128(row, 0);
-            if (request.bid && price <= request.price) || (!request.bid && price >= request.price) {
-                return Err(StateError::InvalidAsk);
-            }
+    let mut occupied = view.masks[1] & (mask_limit(per_side) << opposite);
+    while occupied != 0 {
+        let i = occupied.trailing_zeros() as usize;
+        occupied &= occupied - 1;
+        let row = view.row(Record::Order, i)?.ok_or(StateError::Corrupt)?;
+        let price = get_u128(row, 0);
+        if (request.bid && price <= request.price) || (!request.bid && price >= request.price) {
+            return Err(StateError::InvalidAsk);
         }
     }
     let lock = order_lock(side, request.qty, request.price)?;
@@ -757,7 +811,8 @@ pub fn place_order(
     put_u64(&mut row, 32, request.qty);
     put_u64(&mut row, 40, seq);
     // Insertion is after all seat records, so their offsets are stable.
-    let next_used = edit_row(data, used, market, Record::Order, target, Some(&row))?;
+    let mut cursor = EditCursor::new(&view);
+    let next_used = cursor.edit(data, Record::Order, target, Some(&row))?;
     put_u64(data, free_offset, free);
     put_u64(data, free_offset + 8, locked);
     put_u64(data, 288, next_sequence);
@@ -800,7 +855,8 @@ pub fn cancel_order(
     let locked = get_u64(view.data, free_offset + 8)
         .checked_sub(lock)
         .ok_or(StateError::Corrupt)?;
-    let next_used = edit_row(data, used, market, Record::Order, target, None)?;
+    let mut cursor = EditCursor::new(&view);
+    let next_used = cursor.edit(data, Record::Order, target, None)?;
     put_u64(data, free_offset, free);
     put_u64(data, free_offset + 8, locked);
     Ok(next_used)
@@ -835,8 +891,109 @@ pub fn execute_active(
     request: ActiveRequest,
     scratch: &mut [u8],
 ) -> Result<ActiveResult, StateError> {
-    let view = IndexedMarket::load(data.get(..used).ok_or(StateError::BufferSize)?, market)?;
-    let reusable = view.reconcile_journal()?;
+    let (result, ()) = stage_active_inner(
+        data.get(..used).ok_or(StateError::BufferSize)?,
+        market,
+        request,
+        scratch,
+        |_, _| Ok(()),
+    )?;
+    commit_active_stage(data, used, scratch, result.used)?;
+    Ok(result)
+}
+
+/// Actual runtime observations; the minimum function must be derived
+/// from the runtime Rent sysvar, not from instruction arguments.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ActiveRentObservation {
+    pub sponsor: [u8; 32],
+    pub market_lamports: u64,
+    pub sponsor_lamports: u64,
+    pub growth_cap: u64,
+    pub sponsor_signed: bool,
+}
+
+/// Match, reconcile and plan rent before committing any account bytes.
+/// Both financial checks are identical to the standalone active path.
+/// A rent error leaves data unchanged (scratch remains disposable).
+pub fn execute_active_with_rent(
+    data: &mut [u8],
+    used: usize,
+    market: &[u8; 32],
+    request: ActiveRequest,
+    scratch: &mut [u8],
+    observation: ActiveRentObservation,
+    rent_minimum: impl Fn(usize) -> u64,
+) -> Result<(ActiveResult, RentPlan), StateError> {
+    let (result, plan) = stage_active_with_rent(
+        data.get(..used).ok_or(StateError::BufferSize)?,
+        market,
+        request,
+        scratch,
+        observation,
+        rent_minimum,
+    )?;
+    commit_active_stage(data, used, scratch, result.used)?;
+    Ok((result, plan))
+}
+
+/// Produce an exact reconciled next-state prefix and rent plan directly
+/// from immutable account bytes. The caller must discard scratch on any
+/// error and apply only scratch[..result.used] on success. No input copy
+/// or capacity-sized output account is required; all existing financial
+/// and growth checks run before returning success.
+pub fn stage_active_with_rent(
+    data: &[u8],
+    market: &[u8; 32],
+    request: ActiveRequest,
+    scratch: &mut [u8],
+    observation: ActiveRentObservation,
+    rent_minimum: impl Fn(usize) -> u64,
+) -> Result<(ActiveResult, RentPlan), StateError> {
+    stage_active_inner(data, market, request, scratch, |before, after| {
+        plan_reconciled_rent(
+            before,
+            after,
+            &observation.sponsor,
+            RentObservation {
+                market_lamports: observation.market_lamports,
+                sponsor_lamports: observation.sponsor_lamports,
+                old_minimum: rent_minimum(before.data.len()),
+                new_minimum: rent_minimum(after.data.len()),
+                growth_cap: observation.growth_cap,
+                sponsor_signed: observation.sponsor_signed,
+            },
+        )
+    })
+}
+
+fn commit_active_stage(
+    data: &mut [u8],
+    used: usize,
+    scratch: &[u8],
+    next: usize,
+) -> Result<(), StateError> {
+    if next > data.len() {
+        return Err(StateError::BufferSize);
+    }
+    data[..next].copy_from_slice(&scratch[..next]);
+    if next < used {
+        data[next..used].fill(0);
+    }
+    Ok(())
+}
+
+fn stage_active_inner<T>(
+    data: &[u8],
+    market: &[u8; 32],
+    request: ActiveRequest,
+    scratch: &mut [u8],
+    before_write: impl FnOnce(&IndexedMarket<'_>, &IndexedMarket<'_>) -> Result<T, StateError>,
+) -> Result<(ActiveResult, T), StateError> {
+    let used = data.len();
+    let view = IndexedMarket::load(data, market)?;
+    let (reusable, mut derived_pending) = view.reconcile_journal_and_pending()?;
+    let derived = view.data[296] == DERIVED_PENDING_LAYOUT;
     view.validate_active()?;
     if request.fill == 0 || request.limit == 0 {
         return Err(StateError::Corrupt);
@@ -845,10 +1002,12 @@ pub fn execute_active(
     let asset = 1 - side;
     let per_side = view.count * MULTI_ORDER_SLOTS;
     let mut orders = Vec::with_capacity(per_side);
-    for i in side * per_side..(side + 1) * per_side {
-        if let Some(row) = view.row(Record::Order, i)? {
-            orders.push((AskEntry::decode_from(row), i));
-        }
+    let mut occupied_orders = view.masks[1] & (mask_limit(per_side) << (side * per_side));
+    while occupied_orders != 0 {
+        let i = occupied_orders.trailing_zeros() as usize;
+        occupied_orders &= occupied_orders - 1;
+        let row = view.row(Record::Order, i)?.ok_or(StateError::Corrupt)?;
+        orders.push((AskEntry::decode_from(row), i));
     }
     if orders.is_empty() {
         return Err(StateError::NotFound);
@@ -968,6 +1127,8 @@ pub fn execute_active(
             }
         }
         let mut actual = [0u64; 4];
+        let mut roster_mask = 0u32;
+        let mut rosters = [[0u8; HOT_LAZY_ROW]; 8];
         for ((order, logical), allocation) in tick.iter().zip(allocations) {
             for (total, value) in actual.iter_mut().zip(allocation) {
                 checked_accumulate(total, value)?;
@@ -1011,13 +1172,17 @@ pub fn execute_active(
             put_u64(&mut new_seat, free_offset, new_free);
             put_u64(&mut new_seat, free_offset + 8, new_locked);
             let mut pending = [0u8; 16];
-            if let Some(row) = staged.row(Record::Pending, i)? {
-                pending.copy_from_slice(row);
+            if derived {
+                checked_accumulate(&mut derived_pending[i][side], spent)?;
+            } else {
+                if let Some(row) = staged.row(Record::Pending, i)? {
+                    pending.copy_from_slice(row);
+                }
+                let amount = get_u64(&pending, side * 8)
+                    .checked_add(spent)
+                    .ok_or(StateError::Corrupt)?;
+                put_u64(&mut pending, side * 8, amount);
             }
-            let amount = get_u64(&pending, side * 8)
-                .checked_add(spent)
-                .ok_or(StateError::Corrupt)?;
-            put_u64(&mut pending, side * 8, amount);
             let mut roster = [0u8; HOT_LAZY_ROW];
             roster[..40].copy_from_slice(&seat[..40]);
             for (j, value) in [order.sequence, order.base_qty, spent, payout, charged]
@@ -1041,11 +1206,18 @@ pub fn execute_active(
                 *logical,
                 (left != 0).then_some(&new_order[..]),
             )?;
-            cursor.edit(scratch, Record::Pending, i, Some(&pending))?;
-            cursor.edit(scratch, Record::EpochRow(slot), i, Some(&roster))?;
+            if !derived {
+                cursor.edit(scratch, Record::Pending, i, Some(&pending))?;
+            }
+            if roster_mask & (1 << i) != 0 {
+                return Err(StateError::Corrupt);
+            }
+            roster_mask |= 1 << i;
+            rosters[i] = roster;
             checked_accumulate(&mut spent_total, spent)?;
             checked_accumulate(&mut payout_total, payout)?;
         }
+        cursor.insert_roster(scratch, slot, roster_mask, &rosters)?;
         let expected = if request.bid {
             [filled, quote, filled - fee, fee]
         } else {
@@ -1112,19 +1284,16 @@ pub fn execute_active(
     if projected[0] < floors[0] || projected[1] < floors[1] {
         return Err(StateError::Unauthorized);
     }
-    if next > data.len() {
-        return Err(StateError::BufferSize);
-    }
-    data[..next].copy_from_slice(&scratch[..next]);
-    if next < used {
-        data[next..used].fill(0);
-    }
-    Ok(ActiveResult {
-        used: next,
-        quote,
-        floors,
-        epochs,
-    })
+    let prepared = before_write(&view, &after)?;
+    Ok((
+        ActiveResult {
+            used: next,
+            quote,
+            floors,
+            epochs,
+        },
+        prepared,
+    ))
 }
 
 /// Convert ordinary free custody into a funded passive range.
@@ -1586,6 +1755,15 @@ pub fn claim(
     vaults: [u64; 2],
 ) -> Result<(usize, HotBatchPayout), StateError> {
     let view = IndexedMarket::load(data.get(..used).ok_or(StateError::BufferSize)?, market)?;
+    if view.data[296] == DERIVED_PENDING_LAYOUT {
+        let mut payouts = [HotBatchPayout {
+            asset: 0,
+            amount: 0,
+            floors: [0, 0],
+        }];
+        let next = claim_batch(data, used, market, &[request], vaults, &mut payouts)?;
+        return Ok((next, payouts[0]));
+    }
     view.validate_liabilities()?;
     let index = usize::from(request.index);
     if index >= view.count || request.epoch == 0 || request.generation == 0 {
@@ -1687,6 +1865,74 @@ pub fn claim_batch(
     vaults: [u64; 2],
     payouts: &mut [HotBatchPayout],
 ) -> Result<usize, StateError> {
+    claim_batch_inner(data, used, market, requests, vaults, payouts, |_, _| Ok(()))
+        .map(|(len, ())| len)
+}
+
+/// Runtime account observations, not instruction data. A batch can
+/// only shrink, so no growth cap or sponsor signature is required.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClaimRentObservation {
+    pub sponsor: [u8; 32],
+    pub market_lamports: u64,
+    pub sponsor_lamports: u64,
+}
+
+/// Atomically apply a batch and calculate its rent refund. The caller
+/// supplies the actual Rent sysvar minimum function and authenticated
+/// account observations. Unlike general rent planning, this operation
+/// cannot accept arbitrary next-state bytes. Ordinary custody and the
+/// journal are reconciled before writes; only claim bits, checked
+/// counters and pending compaction change. Rent errors leave the
+/// market and payout outputs unchanged.
+#[allow(clippy::too_many_arguments)]
+pub fn claim_batch_with_rent(
+    data: &mut [u8],
+    used: usize,
+    market: &[u8; 32],
+    requests: &[HotBatchClaim],
+    vaults: [u64; 2],
+    payouts: &mut [HotBatchPayout],
+    observation: ClaimRentObservation,
+    rent_minimum: impl Fn(usize) -> u64,
+) -> Result<(usize, RentPlan), StateError> {
+    claim_batch_inner(
+        data,
+        used,
+        market,
+        requests,
+        vaults,
+        payouts,
+        |view, next_len| {
+            view.validate_active()?;
+            if view.sponsor() != observation.sponsor || next_len > used {
+                return Err(StateError::Corrupt);
+            }
+            plan_rent_amounts(
+                used,
+                next_len,
+                RentObservation {
+                    market_lamports: observation.market_lamports,
+                    sponsor_lamports: observation.sponsor_lamports,
+                    old_minimum: rent_minimum(used),
+                    new_minimum: rent_minimum(next_len),
+                    growth_cap: 0,
+                    sponsor_signed: false,
+                },
+            )
+        },
+    )
+}
+
+fn claim_batch_inner<T>(
+    data: &mut [u8],
+    used: usize,
+    market: &[u8; 32],
+    requests: &[HotBatchClaim],
+    vaults: [u64; 2],
+    payouts: &mut [HotBatchPayout],
+    before_write: impl FnOnce(&IndexedMarket<'_>, usize) -> Result<T, StateError>,
+) -> Result<(usize, T), StateError> {
     if requests.is_empty()
         || requests.len() > HOT_BATCH_CLAIM_MAX
         || payouts.len() != requests.len()
@@ -1694,29 +1940,26 @@ pub fn claim_batch(
         return Err(StateError::Corrupt);
     }
     let view = IndexedMarket::load(data.get(..used).ok_or(StateError::BufferSize)?, market)?;
-    view.validate_liabilities()?;
+    let (_, mut pending) = view.validate_liabilities_and_pending()?;
+    let derived = view.data[296] == DERIVED_PENDING_LAYOUT;
     let mut floors = view.floors()?;
     if vaults[0] < floors[0] || vaults[1] < floors[1] {
         return Err(StateError::Unauthorized);
     }
     let mut credits = [get_u64(view.data, 192), get_u64(view.data, 200)];
     let mut debits = [get_u64(view.data, 272), get_u64(view.data, 280)];
-    let mut pending = [[0u64; 2]; 8];
     let mut claimed = [0u64; HOT_LAZY_EPOCHS];
     let mut epoch_offsets = [0usize; HOT_LAZY_EPOCHS];
     let mut ids = [0u64; HOT_LAZY_EPOCHS];
+    let mut sides = [0usize; HOT_LAZY_EPOCHS];
     let pending_mask = view.masks[2];
-    let epoch_mask = view.masks[3];
+    let mut changed_epochs = 0u32;
     let mut next_mask = pending_mask;
-    for (i, amounts) in pending.iter_mut().enumerate().take(view.count) {
-        if let Some(row) = view.row(Record::Pending, i)? {
-            *amounts = [get_u64(row, 0), get_u64(row, 8)];
-        }
-    }
     for (slot, id) in ids.iter_mut().enumerate() {
         if let Some(epoch) = view.row(Record::Epoch, slot)? {
             *id = get_u64(epoch, 0);
             claimed[slot] = get_u64(epoch, 48);
+            sides[slot] = usize::from(epoch[8]);
             epoch_offsets[slot] = view.locate(Record::Epoch, slot)?.1;
         }
     }
@@ -1734,7 +1977,6 @@ pub fn claim_batch(
             .iter()
             .position(|id| *id == request.epoch)
             .ok_or(StateError::NotFound)?;
-        let epoch = view.row(Record::Epoch, slot)?.ok_or(StateError::Corrupt)?;
         let row = view
             .row(Record::EpochRow(slot), index)?
             .ok_or(StateError::InvalidOwner)?;
@@ -1746,7 +1988,7 @@ pub fn claim_batch(
         {
             return Err(StateError::InvalidOwner);
         }
-        let side = usize::from(epoch[8]);
+        let side = sides[slot];
         let asset = 1 - side;
         let spent = get_u64(row, 56);
         let amount = get_u64(row, 64);
@@ -1761,6 +2003,7 @@ pub fn claim_batch(
             .checked_sub(amount)
             .ok_or(StateError::Corrupt)?;
         claimed[slot] |= bit;
+        changed_epochs |= 1 << slot;
         if pending[index] == [0, 0] {
             next_mask &= !(1u32 << index);
         }
@@ -1778,29 +2021,32 @@ pub fn claim_batch(
     let pending_end = view.starts[3];
     let removed = (pending_mask & !next_mask).count_ones() as usize * 16;
     let next_used = used - removed;
+    let prepared = before_write(&view, next_used)?;
     for (slot, bits) in claimed.iter().enumerate() {
-        if epoch_mask & (1 << slot) != 0 {
+        if changed_epochs & (1 << slot) != 0 {
             put_u64(data, epoch_offsets[slot] + 48, *bits);
         }
     }
-    let mut dest = pending_start;
-    for (i, amounts) in pending.iter().enumerate() {
-        if next_mask & (1 << i) != 0 {
-            put_u64(data, dest, amounts[0]);
-            put_u64(data, dest + 8, amounts[1]);
-            dest += 16;
+    if !derived {
+        let mut dest = pending_start;
+        for (i, amounts) in pending.iter().enumerate() {
+            if next_mask & (1 << i) != 0 {
+                put_u64(data, dest, amounts[0]);
+                put_u64(data, dest + 8, amounts[1]);
+                dest += 16;
+            }
         }
+        data.copy_within(pending_end..used, dest);
+        data[next_used..used].fill(0);
+        let m = mask_at(2);
+        data[m..m + 4].copy_from_slice(&next_mask.to_le_bytes());
     }
-    data.copy_within(pending_end..used, dest);
-    data[next_used..used].fill(0);
-    let m = mask_at(2);
-    data[m..m + 4].copy_from_slice(&next_mask.to_le_bytes());
     for asset in 0..2 {
         put_u64(data, 192 + asset * 8, credits[asset]);
         put_u64(data, 272 + asset * 8, debits[asset]);
     }
     payouts.copy_from_slice(&staged[..requests.len()]);
-    Ok(next_used)
+    Ok((next_used, prepared))
 }
 
 /// Storage edit only, for exclusively owned transition scratch or an
@@ -1853,6 +2099,53 @@ impl EditCursor {
         })
     }
 
+    // Insert a complete newly allocated epoch roster in rank order.
+    // Only the private staged active transition calls this helper.
+    fn insert_roster(
+        &mut self,
+        data: &mut [u8],
+        slot: usize,
+        mask: u32,
+        rows: &[[u8; HOT_LAZY_ROW]; 8],
+    ) -> Result<(), StateError> {
+        if slot >= HOT_LAZY_EPOCHS
+            || mask == 0
+            || mask & !mask_limit(self.count) != 0
+            || self.masks[3] & (1 << slot) == 0
+            || self.masks[4 + slot] != 0
+        {
+            return Err(StateError::Corrupt);
+        }
+        let section = 4 + slot;
+        let width = HOT_LAZY_ROW * mask.count_ones() as usize;
+        let next = self.used.checked_add(width).ok_or(StateError::Full)?;
+        if next > data.len() || next > MAX_INDEXED_BYTES {
+            return Err(StateError::BufferSize);
+        }
+        for (i, row) in rows.iter().enumerate() {
+            if mask & (1 << i) != 0 && hot_all_zero(row) {
+                return Err(StateError::Corrupt);
+            }
+        }
+        let start = self.starts[section];
+        data.copy_within(start..self.used, start + width);
+        let mut offset = start;
+        for (i, row) in rows.iter().enumerate() {
+            if mask & (1 << i) != 0 {
+                data[offset..offset + HOT_LAZY_ROW].copy_from_slice(row);
+                offset += HOT_LAZY_ROW;
+            }
+        }
+        let m = mask_at(section);
+        data[m..m + 4].copy_from_slice(&mask.to_le_bytes());
+        self.masks[section] = mask;
+        for start in &mut self.starts[section + 1..] {
+            *start += width;
+        }
+        self.used = next;
+        Ok(())
+    }
+
     fn edit(
         &mut self,
         data: &mut [u8],
@@ -1865,6 +2158,9 @@ impl EditCursor {
         let (section, offset, present) = view.locate(record, index)?;
         let width = WIDTHS[section];
         if let Some(value) = row {
+            if record == Record::Pending && view.data[296] == DERIVED_PENDING_LAYOUT {
+                return Err(StateError::Corrupt);
+            }
             if value.len() != width || hot_all_zero(value) {
                 return Err(StateError::Corrupt);
             }
@@ -2062,6 +2358,118 @@ mod tests {
         used
     }
 
+    // Test-only reference conversion. No runtime migration or
+    // conversion instruction is exposed.
+    fn derived_reference(data: &[u8]) -> Vec<u8> {
+        let view = IndexedMarket::load(data, &MARKET).unwrap();
+        view.validate_ordinary().unwrap();
+        let mut compact = data.to_vec();
+        compact.drain(view.starts[2]..view.starts[3]);
+        compact[296] = DERIVED_PENDING_LAYOUT;
+        let m = mask_at(2);
+        compact[m..m + 4].fill(0);
+        IndexedMarket::load(&compact, &MARKET)
+            .unwrap()
+            .validate_ordinary()
+            .unwrap();
+        compact
+    }
+
+    #[test]
+    fn derived_pending_eight_maker_matches_layout_seven() {
+        let q = hybrid_engine::Q64;
+        let mut fixed = fixture(8);
+        let mut vaults = [0, 0];
+        {
+            let mut m = HotPassiveMarket::load(&mut fixed, &MARKET).unwrap();
+            for i in 0..8u16 {
+                let owner = [7 + i as u8; 32];
+                m.claim_seat(i, &owner).unwrap();
+                m.credit(0, i, 1, &owner, 100, vaults).unwrap();
+                vaults[0] += 100;
+                m.place(false, i, 1, &owner, 100, q, q).unwrap();
+            }
+        }
+        let mut legacy = vec![0; MAX_INDEXED_BYTES];
+        let used = import_fixed(&mut fixed, &MARKET, &SPONSOR, &mut legacy).unwrap();
+        let mut derived = derived_reference(&legacy[..used]);
+        derived.resize(MAX_INDEXED_BYTES, 0);
+        let request = ActiveRequest {
+            bid: false,
+            fill: 800,
+            limit: 808,
+            vaults,
+        };
+        let mut scratch = vec![0; MAX_INDEXED_BYTES];
+        let old = execute_active(&mut legacy, used, &MARKET, request, &mut scratch).unwrap();
+        let new = execute_active(&mut derived, used, &MARKET, request, &mut scratch).unwrap();
+        assert_eq!(old.used, new.used + 128);
+        assert_eq!(new.used + 330, 2014);
+        assert_eq!(
+            (old.quote, old.floors, old.epochs),
+            (new.quote, new.floors, new.epochs)
+        );
+        assert_eq!(&derived[..new.used], derived_reference(&legacy[..old.used]));
+        let requests: Vec<_> = (0..8u16)
+            .map(|index| HotBatchClaim {
+                epoch: 1,
+                index,
+                generation: 1,
+                owner: [7 + index as u8; 32],
+            })
+            .collect();
+        let mut a = [HotBatchPayout {
+            asset: 0,
+            amount: 0,
+            floors: [0, 0],
+        }; 8];
+        let mut b = a;
+        let len = claim_batch(
+            &mut legacy,
+            old.used,
+            &MARKET,
+            &requests,
+            old.floors,
+            &mut a,
+        )
+        .unwrap();
+        let compact_len = claim_batch(
+            &mut derived,
+            new.used,
+            &MARKET,
+            &requests,
+            new.floors,
+            &mut b,
+        )
+        .unwrap();
+        assert_eq!(a, b);
+        assert_eq!(compact_len, new.used);
+        assert_eq!(len, compact_len);
+        assert_eq!(&derived[..compact_len], derived_reference(&legacy[..len]));
+        let original = derived.clone();
+        assert_eq!(
+            claim(&mut derived, compact_len, &MARKET, requests[0], b[7].floors),
+            Err(StateError::InvalidOwner)
+        );
+        assert_eq!(derived, original);
+        // Derived layout cannot accept a persisted pending row or mask.
+        assert_eq!(
+            edit_row(
+                &mut derived,
+                compact_len,
+                &MARKET,
+                Record::Pending,
+                0,
+                Some(&[1; 16])
+            ),
+            Err(StateError::Corrupt)
+        );
+        assert_eq!(derived, original);
+        let mut wrong = original.clone();
+        wrong[mask_at(2)] = 1;
+        assert!(IndexedMarket::load(&wrong[..compact_len], &MARKET).is_err());
+    }
+
     #[test]
     fn indexed_storage_matches_actual_eight_maker_lifecycle() {
         let q = hybrid_engine::Q64;
@@ -2204,6 +2612,105 @@ mod tests {
         assert_eq!(batch_len, expected_batch_len);
         assert_eq!(&batch[..batch_len], &expected_batch[..expected_batch_len]);
         assert!(batch[batch_len..used].iter().all(|byte| *byte == 0));
+
+        let minimum = |len: usize| 1000 + len as u64 * 10;
+        let observed = ClaimRentObservation {
+            sponsor: SPONSOR,
+            market_lamports: minimum(used) + 37,
+            sponsor_lamports: 100,
+        };
+        let expected_rent = plan_rent(
+            &initial[..used],
+            &batch[..batch_len],
+            &MARKET,
+            &SPONSOR,
+            RentObservation {
+                market_lamports: observed.market_lamports,
+                sponsor_lamports: observed.sponsor_lamports,
+                old_minimum: minimum(used),
+                new_minimum: minimum(batch_len),
+                growth_cap: 0,
+                sponsor_signed: false,
+            },
+        )
+        .unwrap();
+        let mut with_rent = initial.clone();
+        let mut rent_payouts = [sentinel; 3];
+        for observation in [
+            ClaimRentObservation {
+                sponsor: [98; 32],
+                ..observed
+            },
+            ClaimRentObservation {
+                market_lamports: minimum(used) - 1,
+                ..observed
+            },
+            ClaimRentObservation {
+                sponsor_lamports: u64::MAX,
+                ..observed
+            },
+        ] {
+            assert!(claim_batch_with_rent(
+                &mut with_rent,
+                used,
+                &MARKET,
+                &requests,
+                vaults,
+                &mut rent_payouts,
+                observation,
+                minimum,
+            )
+            .is_err());
+            assert_eq!(with_rent, initial);
+            assert_eq!(rent_payouts, [sentinel; 3]);
+        }
+        assert_eq!(
+            claim_batch_with_rent(
+                &mut with_rent,
+                used,
+                &MARKET,
+                &requests,
+                vaults,
+                &mut rent_payouts,
+                observed,
+                minimum,
+            )
+            .unwrap(),
+            (batch_len, expected_rent)
+        );
+        assert_eq!(with_rent, batch);
+        assert_eq!(rent_payouts, payouts);
+
+        // The mixed-asset, multi-epoch fixture also contains a live LP.
+        let mut derived = derived_reference(&initial[..used]);
+        let derived_len = derived.len();
+        let before_derived = derived.clone();
+        let mut derived_payouts = [sentinel; 3];
+        assert_eq!(
+            claim_batch(
+                &mut derived,
+                derived_len,
+                &MARKET,
+                &invalid,
+                vaults,
+                &mut derived_payouts
+            ),
+            Err(StateError::InvalidOwner)
+        );
+        assert_eq!(derived, before_derived);
+        assert_eq!(derived_payouts, [sentinel; 3]);
+        let compact_len = claim_batch(
+            &mut derived,
+            derived_len,
+            &MARKET,
+            &requests,
+            vaults,
+            &mut derived_payouts,
+        )
+        .unwrap();
+        assert_eq!(compact_len, derived_len);
+        assert_eq!(derived_payouts, payouts);
+        assert_eq!(derived, derived_reference(&batch[..batch_len]));
 
         assert_eq!(
             claim(&mut indexed, used, &MARKET, wrong, vaults),
@@ -2403,6 +2910,58 @@ mod tests {
     }
 
     #[test]
+    fn indexed_ordinary_capacity_errors_preserve_bytes() {
+        let q = hybrid_engine::Q64;
+        let mut fixed = fixture(8);
+        let mut data = vec![0; MAX_INDEXED_BYTES];
+        let used = import_fixed(&mut fixed, &MARKET, &SPONSOR, &mut data).unwrap();
+        for layout in [LAYOUT, DERIVED_PENDING_LAYOUT] {
+            let mut candidate = data.clone();
+            candidate[296] = layout;
+            let owner = [7; 32];
+            let before = candidate.clone();
+            assert!(register_seat(&mut candidate[..used], used, &MARKET, 7, &owner).is_err());
+            assert_eq!(candidate, before);
+            let len = register_seat(&mut candidate, used, &MARKET, 7, &owner).unwrap();
+            let seat = SeatIdentity {
+                index: 7,
+                generation: 1,
+                owner,
+            };
+            transfer_collateral(
+                &mut candidate,
+                len,
+                &MARKET,
+                CollateralChange {
+                    seat,
+                    asset: 0,
+                    amount: 100,
+                    deposit: true,
+                },
+                [0, 0],
+            )
+            .unwrap();
+            let before = candidate.clone();
+            let request = OrderRequest {
+                seat,
+                bid: false,
+                qty: 100,
+                price: q,
+                sqrt: q,
+            };
+            assert!(place_order(&mut candidate[..len], len, &MARKET, request).is_err());
+            assert_eq!(candidate, before);
+            let next = place_order(&mut candidate, len, &MARKET, request).unwrap();
+            let end = cancel_order(&mut candidate, next, &MARKET, seat, false, 1).unwrap();
+            assert_eq!(end, len);
+            IndexedMarket::load(&candidate[..end], &MARKET)
+                .unwrap()
+                .validate_ordinary()
+                .unwrap();
+        }
+    }
+
+    #[test]
     fn indexed_active_partial_and_multitick_fills_match_fixed() {
         let q = hybrid_engine::Q64;
         for bid in [false, true] {
@@ -2459,14 +3018,129 @@ mod tests {
                     match (expected, actual) {
                         (Ok((quote, floors, epochs)), Ok(result)) => {
                             assert_eq!(
-                                (result.quote, result.floors, result.epochs),
-                                (quote, floors, epochs)
+                                (result.quote, result.floors, &result.epochs),
+                                (quote, floors, &epochs)
                             );
                             let mut encoded = vec![0; MAX_INDEXED_BYTES];
                             let len =
                                 import_fixed(&mut fixed, &MARKET, &SPONSOR, &mut encoded).unwrap();
                             assert_eq!(result.used, len);
                             assert_eq!(&data[..len], &encoded[..len]);
+                            let minimum = |n: usize| 1000 + n as u64 * 10;
+                            let observed = ActiveRentObservation {
+                                sponsor: SPONSOR,
+                                market_lamports: minimum(used) + 37,
+                                sponsor_lamports: 100_000,
+                                growth_cap: 100_000,
+                                sponsor_signed: true,
+                            };
+                            let expected_rent = plan_rent(
+                                &original[..used],
+                                &data[..len],
+                                &MARKET,
+                                &SPONSOR,
+                                RentObservation {
+                                    market_lamports: observed.market_lamports,
+                                    sponsor_lamports: observed.sponsor_lamports,
+                                    old_minimum: minimum(used),
+                                    new_minimum: minimum(len),
+                                    growth_cap: observed.growth_cap,
+                                    sponsor_signed: true,
+                                },
+                            )
+                            .unwrap();
+                            let request = ActiveRequest {
+                                bid,
+                                fill,
+                                limit: bound,
+                                vaults,
+                            };
+                            let mut staged = original.clone();
+                            for invalid in [
+                                ActiveRentObservation {
+                                    sponsor: [98; 32],
+                                    ..observed
+                                },
+                                ActiveRentObservation {
+                                    market_lamports: minimum(used) - 1,
+                                    ..observed
+                                },
+                            ] {
+                                assert!(execute_active_with_rent(
+                                    &mut staged,
+                                    used,
+                                    &MARKET,
+                                    request,
+                                    &mut scratch,
+                                    invalid,
+                                    minimum,
+                                )
+                                .is_err());
+                                assert_eq!(staged, original);
+                            }
+                            if len > used {
+                                for invalid in [
+                                    ActiveRentObservation {
+                                        growth_cap: 0,
+                                        ..observed
+                                    },
+                                    ActiveRentObservation {
+                                        sponsor_signed: false,
+                                        ..observed
+                                    },
+                                ] {
+                                    assert!(execute_active_with_rent(
+                                        &mut staged,
+                                        used,
+                                        &MARKET,
+                                        request,
+                                        &mut scratch,
+                                        invalid,
+                                        minimum,
+                                    )
+                                    .is_err());
+                                    assert_eq!(staged, original);
+                                }
+                            }
+                            assert_eq!(
+                                execute_active_with_rent(
+                                    &mut staged,
+                                    used,
+                                    &MARKET,
+                                    request,
+                                    &mut scratch,
+                                    observed,
+                                    minimum,
+                                )
+                                .unwrap(),
+                                (result, expected_rent)
+                            );
+                            assert_eq!(staged, data);
+                            let mut direct = vec![0; MAX_INDEXED_BYTES];
+                            let (direct_result, direct_plan) = stage_active_with_rent(
+                                &original[..used],
+                                &MARKET,
+                                request,
+                                &mut direct,
+                                observed,
+                                minimum,
+                            )
+                            .unwrap();
+                            assert_eq!(direct_result.used, len);
+                            assert_eq!(direct_plan, expected_rent);
+                            assert_eq!(&direct[..len], &data[..len]);
+                            assert!(stage_active_with_rent(
+                                &original[..used],
+                                &MARKET,
+                                request,
+                                &mut direct,
+                                ActiveRentObservation {
+                                    sponsor: [98; 32],
+                                    ..observed
+                                },
+                                minimum,
+                            )
+                            .is_err());
                         }
                         (Err(_), Err(_)) => assert_eq!(data, original),
                         (a, b) => panic!("bid={bid} fill={fill} limit={bound}: {a:?} != {b:?}"),

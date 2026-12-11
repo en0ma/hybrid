@@ -17,6 +17,7 @@ declare_id!("US517G5965aydkZ46HS38QLi7UQiSojurfbQfKCELFx");
 #[cfg(all(
     not(feature = "no-entrypoint"),
     not(feature = "m87-compact-storage-probe"),
+    not(feature = "m87-native-indexed-probe"),
     not(any(
         feature = "cu-pinocchio-probe",
         all(
@@ -46,6 +47,25 @@ mod indexed_market_probe;
 use compact_storage_probe::process as process_compact_storage_probe;
 #[cfg(all(feature = "m87-compact-storage-probe", not(feature = "no-entrypoint")))]
 solana_program::entrypoint!(process_compact_storage_probe);
+
+#[cfg(all(
+    feature = "m87-native-indexed-probe",
+    any(
+        feature = "m87-compact-storage-probe",
+        feature = "native-integrated",
+        feature = "optimized-integrated",
+        feature = "cu-pinocchio-probe"
+    )
+))]
+compile_error!("native indexed probe requires --no-default-features and an isolated entrypoint");
+#[cfg(all(feature = "m87-native-indexed-probe", not(feature = "no-entrypoint")))]
+mod indexed_market_native;
+#[cfg(all(feature = "m87-native-indexed-probe", not(feature = "no-entrypoint")))]
+use indexed_market_native::process as process_indexed_native;
+#[cfg(all(feature = "m87-native-indexed-probe", not(feature = "no-entrypoint")))]
+pinocchio::program_entrypoint!(process_indexed_native, 32);
+#[cfg(all(feature = "m87-native-indexed-probe", not(feature = "no-entrypoint")))]
+pinocchio::default_allocator!();
 
 // Research-only ELF: never used for full lifecycle or production.
 // Default binary and all existing features keep their original dispatch.

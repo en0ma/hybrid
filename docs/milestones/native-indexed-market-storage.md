@@ -315,3 +315,338 @@ initial seat pass instead of re-reading seats. The rent planner retains
 full before/after financial reconciliation; no authorization or economic
 invariants are waived. Add zero-present record corruption coverage for
 all nine sections. Exact-head funded performance and CI remain pending.
+
+## Follow-up optimization after PR 91
+
+PR 91 merged at 3f333aa with both funded lanes and all seven PR
+checks passing at 01c7376. Exact-head isolated eight-maker settlement
+151413 CU (execute 67955, six claims 48894, two claims 34564);
+full successful lifecycle 564883 CU / 230000 lamports. Resting
+market/vault footprint 1694 B / 10556240 lamports, pending 2142 B,
+paid 2014 B. No default activation; #87 remains open.
+
+First follow-up: combine batch claim mutation and rent planning
+in a checked state transition. Compute the refund before any state
+write; verify sponsor, ordinary custody, journal, actual rent
+observations and checked recipient balances. Reuse the resulting
+private runtime rent plan rather than running general rent planning
+over both states again. General rent planner remains fully validating.
+The specialized transition cannot accept arbitrary replacement bytes.
+Add exact byte/payout/rent parity and atomic error tests for wrong
+sponsor, underfunded market and refund overflow. Extend funded
+workflow to main and the optimization branch. New measurements pending.
+
+Remaining: optimize native adapter and active execution, reduce
+signature/packet/fee overhead with explicit accounting, compact
+pending/paid states without weakening replay safety, SDK integration,
+four-leg/eight-maker funded limits, and unchanged 20-trial five-workload
+paired acceptance. Default activation only after verified targets.
+
+## Active execution rent-plan reuse (PR 92)
+
+Funded predecessor 4512c9e (run 48341655223) passed both lanes:
+execute 58910 CU, six claims 33038, two claims 18661, settlement
+110609 CU, lifecycle 442295 CU. Against merged 01c7376 this is
+26.9% lower settlement CU; fees and footprint unchanged. The negative
+sponsor fixture was corrected at d21d43f; Main Verification passed.
+These measurements are isolated diagnostics, not paired acceptance.
+
+Reuse the already fully reconciled old and staged active states for
+rent planning inside the checked active transition. Keep the general
+rent planner fully validating; the private helper is only called
+after both reconciliations. Growth caps, sponsor binding/signature,
+actual minimum/balance arithmetic and prewrite failure atomicity
+remain unchanged. The isolated runtime consumes the resulting plan,
+retaining account authentication and actual CPI/postbalance checks.
+Differential ASK/BID partial and multitick tests compare exact state,
+payout and rent results, including invalid sponsor, underfunded
+market and unauthorized growth. Mixed/passive/ordinary routes retain
+their current rent path. No default activation. New funded data pending.
+
+## Fee-payer and seeded-vault diagnostic (PR 92)
+
+The e2b5576 active-rent change passed Main Verification and clean
+independent review, but core PR Gate found a partially moved epoch
+vector in its new differential test. 0294b95 borrows both vectors;
+no runtime logic changed. Exact-head verification pending.
+
+Add a third funded lane using the same eight-maker signed ABI:
+rent sponsor is also transaction fee payer, and both SPL vaults
+are created with payer-derived seeds and the unchanged vault PDA
+token authority. Keep all eight maker signatures, taker signature,
+market initialization signature, growth authorization, actual ALT
+provisioning and account-graph checks. Distinct sponsor baseline
+remains. Verify signer counts and real finalized fees, actual
+rent/token conservation and failed-batch rollback. When sponsor is
+payer, record both its raw lamport balance and a separate market
+rent ledger that adds back observed transaction fees (including
+failed transactions) and actual ALT rent; never treat fees as rent
+refunds. No public RPC or SDK/default change.
+
+Projected successful lifecycle fee savings: 60000 lamports
+(230000 to 170000) from 12 eliminated redundant signatures:
+2 vaults, 1 initialization, 8 maker bundles, 1 trade. Settlement
+fees projected 65000 to 60000. These are not measurements or
+acceptance; six independent maker signatures remain mandatory.
+ALT rent/setup remains separately accounted. The original fixture
+and fee variant have separate runners and exact-head artifacts.
+
+## Isolated native indexed backend
+
+bab61d7 passed all seven PR checks, independent review and all
+three funded lanes (48346511327). Separate-sponsor settlement
+107308 CU / 65000 lamports; co-sponsor seeded settlement 107304
+CU / 60000 lamports / 2136 wire bytes. Successful lifecycle
+452426 CU / 170000 lamports / 10480 wire bytes in fee lane;
+failed batch separately 19503 CU / 35000 lamports. Resting
+1694 B, pending 2142 B, paid 2014 B unchanged.
+
+Port the isolated indexed instruction graph to Pinocchio 0.10.2,
+using the existing dependency's checked AccountView borrow/resize
+API, actual runtime Rent, checked native System transfer and SPL
+TransferChecked, with stack-bounded PDA signer seeds. Preserve
+account aliases, exact lengths, owner/signer/writable/executable
+checks, token balances, growth cap, refunds and error mapping.
+No raw-pointer adapter, unchecked resizing or arbitrary replacement
+bytes. Same shared indexed financial state machine and instruction
+formats. The initial separate native module deliberately mirrors
+the AccountInfo control for independent comparison; consolidate
+common runtime checks only after verified parity. Isolated feature
+m87-native-indexed-probe cannot be combined with default entrypoints.
+Funded matrix now runs all three fixtures on both backends, using
+separate exact-head artifacts. Native SBF build, funded parity and
+CU improvements not yet verified. No default dispatch change.
+
+## First native funded result and parity fixture correction
+
+At f5e65bd, both native eight-maker lanes and all three AccountInfo
+lanes passed (48353696688). Native fee lane 87942 settlement CU
+(47034 execute, 25927 batch six, 14981 batch two), lifecycle
+375708 CU, versus same-head AccountInfo 111804 and 470426 CU.
+Fees 60000 settlement and 170000 lifecycle, footprints unchanged.
+Native full lifecycle aborted in simulation at the deliberately
+invalid opcode-255 rollback sentinel (InvalidInstructionData vs
+NotEnoughAccountKeys on the codec control). Replace all four
+sentinels with supported register opcode 12 lacking accounts,
+which both ordinary handlers reject as NotEnoughAccountKeys.
+Exact error and rollback checks retained; apply 13 rustfmt hunks.
+Independent review finding 4860246355 addressed; rerun pending.
+No default change or competitive acceptance.
+
+## Native parity verified and cached canonical authority
+
+f111784 passed all six funded lanes (48359255449), including
+four finalized late-failure rollback receipts in the native runtime.
+Exact-head Main Verification and core PR Gate technical job passed;
+independent review clean. The prior rollback thread was resolved
+after confirming funded evidence. Native fee-optimized settlement
+92442 CU (48534 execute, 27427 batch six, 16481 batch two),
+393708 lifecycle CU; fees 60000/170000 lamports. The earlier
+native 87942 CU was one diagnostic, not a median; differences
+between random market keys may include canonical PDA search cost.
+
+Native initializer still performs canonical PDA search and only
+initializes a zeroed, owned signed market. Layout 7's bump and
+authority fields are immutable in checked state transitions. No
+migration/replacement instruction exists. For subsequent collateral,
+settlement and batch paths use create_program_address with the stored
+bump, after ownership and layout binding validation, and continue
+checking derived/persisted/supplied authority and exact vault fields.
+This avoids repeated variable-length bump searches without trusting
+instruction-supplied bumps. AccountInfo control remains unchanged.
+Funded snapshots now verify the canonical bump and bound authority,
+record the bump in reports, and include a signed substituted-authority
+rejection and exact rollback. New CI, review and measurements pending.
+No default activation.
+
+## Native direct active staging
+
+9958b53 passed all seven PR checks, clean independent review and
+all six funded lanes (48362657463). Native fee lane 88059 settlement
+CU, 380589 lifecycle CU; same-head AccountInfo 120804 / 506426.
+Native settlement fees 60000 and lifecycle fees 170000 lamports.
+All wrong-authority and rollback checks passed.
+
+Split active matching into immutable-source staging and a checked
+copy-back wrapper. Existing state APIs and mixed routes retain their
+behavior, full pre/post reconciliation and failure atomicity. Native
+standalone active instructions now borrow the authenticated account
+and stage directly into one 6100-byte buffer; release the borrow
+before resizing or CPI. Avoid extra full-sized allocation and
+copy-back. Walk only occupied orders on the requested side. Enable
+the existing default hot-ask-prefix-fast state feature in the
+isolated native backend (AccountInfo control retains its feature
+set). Extend existing differential tests to compare direct staging,
+rent plans and wrong-sponsor rejection. Exact-head verification pending.
+
+Pending footprint remains 2142 B. Removing redundant pending debit
+rows could theoretically save 128 B at eight makers but would require
+a separately versioned representation and deriving per-seat liabilities
+from historical epochs; no such change is made. Preserve full owner
+binding, generation, claimed bits, prices and financial reconciliation.
+Do not claim a pending footprint reduction before funded evidence.
+
+## Explicit derived-pending layout candidate
+
+41b6280 passed all seven PR workflows, six funded lanes and independent
+review. Native fee lane 81384 settlement CU (40402 execute, 25962
+batch six, 15020 batch two), 369414 lifecycle CU, 60000/170000
+lamports. AccountInfo control 107319 settlement CU. Not paired
+acceptance.
+
+Introduce opt-in layout 8, accepted by the indexed state loader
+alongside unchanged layout 7. The signed isolated native initializer
+selects the tag explicitly; no live migration or default change.
+Layout 8 forbids a persisted pending section, instead derives checked
+per-seat debits from the authenticated unclaimed epoch rosters.
+Preserve every owner/generation/sequence/weight/spent/payout/fee field,
+claimed bits, aggregate credit/debit counters, active and LP checks.
+The independent per-seat persisted debit redundancy is intentionally
+removed only in layout 8, not the aggregate reconciliation. Layout 7
+still checks its pending rows against the roster-derived totals.
+Batch claims reuse reconciled derived totals in both layouts; layout 8
+does not compact pending rows. Single claims use the same checked
+batch transition. Active fills retain checked per-seat debit arithmetic.
+Differential eight-maker and mixed-asset/epoch/live-LP batch tests,
+replay, forbidden pending row and malformed mask coverage. New seventh
+funded lane uses explicit layout 8 and fee-optimized setup, verifies
+unchanged 1684-byte market during pending and paid states, exact rent
+and token conservation, rollback, and zero pending mask. Projected
+market+vault pending footprint 2014 B vs 2142 B, not yet measured.
+No production deployment or migration. CI/review pending.
+
+## Layout-8 funded evidence and full lifecycle lane
+
+995689e passed all seven funded lanes (48390103284), clean
+independent review. Layout 8 fee lane: 75395 settlement CU
+(36689 execute, 24412 batch six, 14294 batch two), 364127
+lifecycle CU; same-head layout 7 native 80054 / 370365 CU.
+Settlement and successful lifecycle fees 60000 / 170000
+lamports; failure 12395 CU / 35000 lamports separately.
+Actual market+vault footprints 1694 resting, 2014 pending,
+2014 paid B; rent 10556240 resting and 12181840 pending/paid
+lamports. ALT allocation/rent excluded from those footprints.
+This meets the eight-maker market/vault storage diagnostic
+target, not paired Manifest acceptance. Main Verification and
+PR Gate failed five rustfmt hunks; 17993ba applies them.
+
+Add an eighth funded lane for full native layout-8 lifecycle,
+retaining old controls. Explicitly check tag and absent pending
+mask, known sizes at every snapshot, signed ASK/BID, single and
+mixed-asset multi-epoch batch claims, replay, rent surplus, and
+late rollback. The mixed route exercises one active plus three
+passive legs (four-leg bound), with segment-specific fee
+rounding accounted for; the old two-leg controls remain unchanged.
+Full lifecycle result and exact-head core tests pending. This is
+a single-maker live-range fixture, not the eight-maker/live-LP
+four-leg acceptance workload. No migration/default change.
+
+## Direct fixed-length native batch claim
+
+d91b2c0 passed Main Verification and independent review; eight-lane
+funded workflow and remaining PR checks still running at this change.
+For layout 8 only, authenticate against the borrowed actual market
+then run the shared fully checked batch/rent transition in the
+program-owned writable account. No allocation of a market-sized
+copy, no copy-back and no resize. Check exact unchanged length,
+zero rent movement, observed balances and exemption. Release all
+account borrows before CPI. Preserve the layout-7 copy/compaction
+path, signed claim and destination binding, journal/ordinary
+reconciliation, per-step floors, checked amounts and exact token
+postbalances. Any error after mutation depends on runtime atomic
+rollback, as existing late-CPI failures do. The full lifecycle fixture
+now swaps the two payout asset tags and matching distinct valid
+destination accounts; state claims succeed but payout-asset checks
+must fail before token CPI. Verify finalized error, exact market hash,
+sponsor rent and token balances. Prior four-lane late rollback checks
+remain. New funded verification pending; no default change.
+
+## Direct claim funded result and four-leg fee expectation correction
+
+6ed0b7b seven of eight funded lanes passed (48397090105).
+Layout 8 settlement 75043 CU (36689 execute, 24236 batch six,
+14118 batch two), lifecycle 360775 CU, fees 60000/170000.
+The full derived lifecycle reached successful range redemption,
+then failed the final expected protocol-fee assertion, as did
+its predecessor. Passive fees use ceil rounding and accrue to
+LP positions, redeemed with principal; splitting passive legs
+cannot reduce the protocol's three quote atoms from active fills.
+Restore exact final protocol balances [2,3] for both layouts.
+No runtime or financial checks relaxed. Full funded rerun pending.
+
+## Claimant-funded settlement diagnostic
+
+7da852b passed all eight funded lanes (48399235065), including
+four-leg mixed buy (55150 CU), wrong-asset rollback (8709 CU)
+and final LP withdrawal. Layout 8 settlement 75043 CU, lifecycle
+360775 CU, fees 60000/170000. Main Verification and PR Gate passed;
+empirical paired workflow still running at inspection.
+For the derived fee lane only, choose an already-required claimant
+as fee payer for each batch, including the failed batch. Preserve
+all eight owner signatures, sponsor identity, token destinations,
+ALT and rent checks. Record actual fee payer per receipt and normalize
+sponsor rent ledger using only fees actually paid by sponsor.
+Expected successful settlement fees 50000, lifecycle 160000 lamports;
+not measured yet. Other lanes unchanged. No runtime or default change.
+
+## Bundled seeded vault setup
+
+75adf44 passed all eight funded lanes (48401483922) and all seven
+PR workflows, no unresolved review threads. The funded fixture
+asserts 160000 successful lifecycle fees and ten settlement
+signatures (50000 lamports at the fixture fee rate).
+For layout 8 fee diagnostic only, bundle both seeded vault creates
+and SPL initializations into one signed transaction, as in the
+existing integrated setup planner. Preserve distinct vault addresses,
+canonical authority, rent funding, exact signer count and packet
+bound. Expected lifecycle fee 155000 lamports; settlement unchanged.
+New funded verification pending. No runtime or default change.
+
+## Atomic lookup table setup diagnostic
+
+5263209 passed all eight funded lanes (48449251966) and seven PR
+workflows; asserted successful lifecycle fees 155000 lamports.
+Bundle ALT creation and extension in one transaction in the derived
+fee lane only. Preserve finalized lookup readback, actual rent,
+packet bound, signed authority and all settlement signatures.
+Expected lifecycle fees 150000 lamports, settlement 50000 unchanged.
+Fresh funded verification required; no default or runtime change.
+
+## Paired maker setup diagnostic
+
+95f78b7 passed eight funded lanes (48452306069) and seven PR
+workflows, no unresolved review threads. Successful lifecycle
+fees 150000 lamports. Bundle two makers' existing register,
+deposit and place sequences per transaction in layout-8 fee lane.
+Each maker still signs and the shared rent sponsor signs once
+per pair. Four setup transactions instead of eight; expected
+130000 lifecycle fees, settlement unchanged. Existing packet
+bound, exact rent and token conservation assertions retained.
+Fresh funded verification required; no runtime/default change.
+
+## Lookup-assisted four-maker setup diagnostic
+
+ d75c23a passed all eight funded lanes (48480861533) and seven PR
+workflows, no unresolved review threads. Verified lifecycle fees
+130000 lamports. Provision the finalized lookup table before maker
+setup, include eight maker base destinations in the derived fee lane,
+and group four makers per transaction using that table. Every owner
+and sponsor still signs; expected two setup transactions and 120000
+lifecycle fees. Sponsor baseline is observed after lookup provisioning
+and normalized against actual lookup rent and fees. Other lanes retain
+individual or paired setup as applicable (individual for non-derived).
+Larger ALT rent is reported separately, not a capital-efficiency win.
+Packet and compute bounds, actual signed execution and exact rent and
+conservation checks must pass before accepting the change. No runtime
+or default activation. Fresh verification pending.
+
+## Bulk active epoch roster staging
+
+02b0991 passed all eight funded lanes (48484381288) and seven PR
+workflows, no unresolved review threads; lifecycle fees 120000.
+Replace per-maker epoch roster insertion in staged active execution
+with one rank-ordered section insertion per tick. Check slot geometry,
+mask, duplicate seat, row presence and capacity before writing.
+Retain full pre/post reconciliation and existing differential tests;
+no account format, custody, fee or default change. Fresh funded
+measurements and independent review pending.
