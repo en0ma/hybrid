@@ -1914,6 +1914,25 @@ pub fn claim_batch_with_rent(
     observation: ClaimRentObservation,
     rent_minimum: impl Fn(usize) -> u64,
 ) -> Result<(usize, RentPlan), StateError> {
+    // M86-style scalar accounting for a fixed-length derived claim.
+    // The generic batch route remains the reference for multiple claims
+    // and for layouts whose pending section can shrink.
+    if requests.len() == 1
+        && payouts.len() == 1
+        && data.get(..used).and_then(|bytes| bytes.get(296)) == Some(&DERIVED_PENDING_LAYOUT)
+    {
+        let (payout, plan) = claim_derived_one_with_rent(
+            data,
+            used,
+            market,
+            requests[0],
+            vaults,
+            observation,
+            rent_minimum,
+        )?;
+        payouts[0] = payout;
+        return Ok((used, plan));
+    }
     claim_batch_inner(
         data,
         used,
@@ -1940,6 +1959,131 @@ pub fn claim_batch_with_rent(
             )
         },
     )
+}
+
+// A derived claim only modifies one claim mask and two aggregate
+// counters. Reconcile all liabilities and active locks before writing;
+// the exact unchanged geometry proves the rent plan cannot resize.
+fn claim_derived_one_with_rent(
+    data: &mut [u8],
+    used: usize,
+    market: &[u8; 32],
+    request: HotBatchClaim,
+    vaults: [u64; 2],
+    observation: ClaimRentObservation,
+    rent_minimum: impl Fn(usize) -> u64,
+) -> Result<(HotBatchPayout, RentPlan), StateError> {
+    let view = IndexedMarket::load(data.get(..used).ok_or(StateError::BufferSize)?, market)?;
+    if view.data[296] != DERIVED_PENDING_LAYOUT || view.sponsor() != observation.sponsor {
+        return Err(StateError::Corrupt);
+    }
+    // Active validation subsumes the occupied seat/order zero-row scan
+    // performed by standalone liability validation.
+    let (_, pending) = view.reconcile_journal_and_pending()?;
+    view.validate_active()?;
+    let index = usize::from(request.index);
+    if index >= view.count || request.epoch == 0 || request.generation == 0 {
+        return Err(StateError::Corrupt);
+    }
+    let mut found = None;
+    for slot in 0..HOT_LAZY_EPOCHS {
+        if let Some(epoch) = view.row(Record::Epoch, slot)? {
+            if get_u64(epoch, 0) == request.epoch {
+                found = Some((slot, epoch));
+                break;
+            }
+        }
+    }
+    let (slot, epoch) = found.ok_or(StateError::NotFound)?;
+    let row = view
+        .row(Record::EpochRow(slot), index)?
+        .ok_or(StateError::InvalidOwner)?;
+    let bit = 1u64 << index;
+    let claimed = get_u64(epoch, 48);
+    if claimed & bit != 0
+        || request.owner == [0; 32]
+        || row[..32] != request.owner
+        || get_u64(row, 32) != request.generation
+    {
+        return Err(StateError::InvalidOwner);
+    }
+    let side = usize::from(epoch[8]);
+    let spent = get_u64(row, 56);
+    let amount = get_u64(row, 64);
+    pending[index][side]
+        .checked_sub(spent)
+        .ok_or(StateError::Corrupt)?;
+    let epoch_offset = view.locate(Record::Epoch, slot)?.1;
+    let mut floors = view.floors()?;
+    if vaults[0] < floors[0] || vaults[1] < floors[1] {
+        return Err(StateError::Unauthorized);
+    }
+    let minimum = rent_minimum(used);
+    let plan = plan_rent_amounts(
+        used,
+        used,
+        RentObservation {
+            market_lamports: observation.market_lamports,
+            sponsor_lamports: observation.sponsor_lamports,
+            old_minimum: minimum,
+            new_minimum: minimum,
+            growth_cap: 0,
+            sponsor_signed: false,
+        },
+    )?;
+    // Dispatch once on the authenticated journal side, as in M86.
+    let payout = match side {
+        0 => claim_derived_accounting::<0>(
+            data,
+            epoch_offset,
+            claimed | bit,
+            spent,
+            amount,
+            &mut floors,
+        ),
+        1 => claim_derived_accounting::<1>(
+            data,
+            epoch_offset,
+            claimed | bit,
+            spent,
+            amount,
+            &mut floors,
+        ),
+        _ => Err(StateError::Corrupt),
+    }?;
+    Ok((payout, plan))
+}
+
+#[inline]
+fn claim_derived_accounting<const SIDE: usize>(
+    data: &mut [u8],
+    epoch_offset: usize,
+    claimed: u64,
+    spent: u64,
+    amount: u64,
+    floors: &mut [u64; 2],
+) -> Result<HotBatchPayout, StateError> {
+    let asset = 1 - SIDE;
+    let credit_offset = 192 + asset * 8;
+    let debit_offset = 272 + SIDE * 8;
+    let credit = get_u64(data, credit_offset)
+        .checked_sub(amount)
+        .ok_or(StateError::Corrupt)?;
+    let debit = get_u64(data, debit_offset)
+        .checked_sub(spent)
+        .ok_or(StateError::Corrupt)?;
+    floors[asset] = floors[asset]
+        .checked_sub(amount)
+        .ok_or(StateError::Corrupt)?;
+    // Every fallible check precedes the first write.
+    put_u64(data, credit_offset, credit);
+    put_u64(data, debit_offset, debit);
+    put_u64(data, epoch_offset + 48, claimed);
+    Ok(HotBatchPayout {
+        asset: asset as u8,
+        amount,
+        floors: *floors,
+    })
 }
 
 fn claim_batch_inner<T>(
