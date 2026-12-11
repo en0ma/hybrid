@@ -1754,8 +1754,9 @@ pub fn claim(
     request: HotBatchClaim,
     vaults: [u64; 2],
 ) -> Result<(usize, HotBatchPayout), StateError> {
-    let view = IndexedMarket::load(data.get(..used).ok_or(StateError::BufferSize)?, market)?;
-    if view.data[296] == DERIVED_PENDING_LAYOUT {
+    // The batch transition authenticates the complete indexed header itself.
+    // Dispatch on the bounded layout byte without loading the same view twice.
+    if data.get(..used).and_then(|bytes| bytes.get(296)) == Some(&DERIVED_PENDING_LAYOUT) {
         let mut payouts = [HotBatchPayout {
             asset: 0,
             amount: 0,
@@ -1764,6 +1765,7 @@ pub fn claim(
         let next = claim_batch(data, used, market, &[request], vaults, &mut payouts)?;
         return Ok((next, payouts[0]));
     }
+    let view = IndexedMarket::load(data.get(..used).ok_or(StateError::BufferSize)?, market)?;
     view.validate_liabilities()?;
     let index = usize::from(request.index);
     if index >= view.count || request.epoch == 0 || request.generation == 0 {
