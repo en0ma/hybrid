@@ -11,6 +11,9 @@ on:
       - 'program/src/lib.rs'
       - 'devnet-demo/src/m87-indexed-runtime.mjs'
       - 'devnet-demo/src/m87-indexed-eight.mjs'
+      - 'sdk/src/indexed-*.mjs'
+      - 'sdk/test/indexed-*.test.mjs'
+      - 'sdk/package.json'
       - '.github/workflows/post-m86-indexed-runtime.yml'
   workflow_dispatch:
 permissions:
