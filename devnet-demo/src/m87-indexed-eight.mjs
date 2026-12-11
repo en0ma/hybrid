@@ -1,7 +1,7 @@
 // Disposable, signed eight-maker indexed settlement diagnostic; never a public RPC.
 import * as web3 from "@solana/web3.js";
 import bs58 from "bs58";
-import {indexedBatchClaim} from "../../sdk/src/indexed-instructions.mjs";
+import {indexedBatchClaim, indexedSerialClaim} from "../../sdk/src/indexed-instructions.mjs";
 import {readFile,mkdir,writeFile} from "node:fs/promises";
 import {createHash} from "node:crypto";
 import {execFileSync} from "node:child_process";
@@ -28,6 +28,8 @@ const feeOptimized=process.env.M87_INDEXED_FEE_OPTIMIZED==="1";
 const derivedPending=process.env.M87_INDEXED_DERIVED_PENDING==="1";
 const layout=derivedPending?8:7;
 const claimantPays=derivedPending&&feeOptimized;
+const serialClaims=process.env.M87_INDEXED_SERIAL_CLAIMS==="1";
+fail(!serialClaims||claimantPays,"Serial diagnostic requires derived claimant-payer layout");
 const [payer,independentSponsor,market,baseKeypair,quoteKeypair,taker]=Array.from({length:6},actor);
 const sponsor=feeOptimized?payer:independentSponsor;
 const seedDomain=hash(market.publicKey.toBuffer()).slice(0,20);
@@ -39,9 +41,9 @@ const bm=actor().publicKey,qm=actor().publicKey;
 const actors=[...makers,taker].map(owner=>({owner,base:actor().publicKey,quote:actor().publicKey}));
 const [authority,authorityBump]=PublicKey.findProgramAddressSync([Buffer.from("vault-authority"),market.publicKey.toBuffer()],P);
 const elf=await readFile(process.env.M87_INDEXED_SBF_PATH);
-const report={kind:"m87-indexed-eight",variant:claimantPays?"derived-claimant-payer":feeOptimized?"sponsor-payer-seeded":"separate-sponsor",head,layout,authorityBump,program:P.toBase58(),elfSha256:hash(elf),elfBytes:elf.length,genesis:await rpc.getGenesisHash(),receipts:[],snapshots:[],complete:false};
+const report={kind:"m87-indexed-eight",variant:serialClaims?"derived-serial":claimantPays?"derived-claimant-payer":feeOptimized?"sponsor-payer-seeded":"separate-sponsor",head,layout,authorityBump,program:P.toBase58(),elfSha256:hash(elf),elfBytes:elf.length,genesis:await rpc.getGenesisHash(),receipts:[],snapshots:[],complete:false};
 await mkdir(".m87-indexed-evidence",{recursive:true});
-const save=()=>writeFile(".m87-indexed-evidence/"+(feeOptimized?"eight-fees":"eight")+".json",JSON.stringify(report,null,2)+"\n");
+const save=()=>writeFile(".m87-indexed-evidence/"+(serialClaims?"eight-serial":feeOptimized?"eight-fees":"eight")+".json",JSON.stringify(report,null,2)+"\n");
 async function cheat(method,params){
  const r=await fetch(endpoint.href,{method:"POST",signal:AbortSignal.timeout(10000),redirect:"error",headers:{"content-type":"application/json"},body:JSON.stringify({jsonrpc:"2.0",id:1,method,params})});
  const v=await r.json();fail(r.ok&&!v.error,"Offline fixture RPC failed: "+method);return v.result;
@@ -168,14 +170,32 @@ try{
  await send("bad-last-batch",[batch(first,true)],makers.slice(0,6),{InstructionError:[1,"InvalidAccountData"]},[lookup],claimantPays?makers[0]:payer);
  const failed=await snapshot("bad-batch-rollback",derivedPending?1684:1812,0,808,0);
  fail(failed.marketHash===pending.marketHash&&failed.sponsorMarketRentLedger===pending.sponsorMarketRentLedger,"Bad batch changed state");
+ if(serialClaims){
+  let previous=pending;
+  for(let i=0;i<8;i++){
+   const a=actors[i];
+   const claim=indexedSerialClaim(P,{
+    market:market.publicKey,baseMint:bm,quoteMint:qm,baseVault:base.publicKey,
+    quoteVault:quote.publicKey,vaultAuthority:authority,tokenProgram:T,
+    sponsor:sponsor.publicKey,systemProgram:SYS,
+   },{owner:a.owner.publicKey,baseDestination:a.base,quoteDestination:a.quote,
+    index:i,generation:1,epoch:1});
+   await send("serial-"+i,[claim],[a.owner],null,[],a.owner);
+   const current=await snapshot(i===7?"paid":"serial-paid-"+i,1684,0,808-100*(i+1),i+1);
+   fail(current.sponsorMarketRentLedger===previous.sponsorMarketRentLedger,"Serial rent mismatch");
+   previous=current;
+  }
+ }else{
  await send("batch-6",[batch(first)],makers.slice(0,6),null,[lookup],claimantPays?makers[0]:payer);
  const six=await snapshot("six-paid",derivedPending?1684:1716,0,208,6);
  fail(six.sponsorMarketRentLedger-pending.sponsorMarketRentLedger===pending.marketRent-six.marketRent,"Six claim refund mismatch");
  await send("batch-2",[batch(last)],makers.slice(6),null,[lookup],claimantPays?makers[6]:payer);
- const paid=await snapshot("paid",1684,0,8,8);
- fail(paid.sponsorMarketRentLedger-six.sponsorMarketRentLedger===six.marketRent-paid.marketRent,"Final refund mismatch");
- const success=report.receipts.filter(r=>r.error===null),settle=success.filter(r=>["execute","batch-6","batch-2"].includes(r.name));
- if(feeOptimized){
+ await snapshot("paid",1684,0,8,8);
+ fail(report.snapshots.at(-1).sponsorMarketRentLedger-six.sponsorMarketRentLedger===six.marketRent-report.snapshots.at(-1).marketRent,"Final refund mismatch");
+ }
+ const paid=report.snapshots.at(-1);
+ const success=report.receipts.filter(r=>r.error===null),settle=success.filter(r=>["execute","batch-6","batch-2"].includes(r.name)||r.name.startsWith("serial-"));
+ if(feeOptimized&&!serialClaims){
   fail(success.filter(r=>r.name==="vault-init").every(r=>r.signers===1),"Seeded vault signature mismatch");
   fail(success.filter(r=>r.name.startsWith("maker-setup-")).every(r=>r.signers===(claimantPays?5:2)),"Sponsor/payer signature mismatch");
   fail(settle[0].signers===2&&settle[1].signers===(claimantPays?6:7)&&settle[2].signers===(claimantPays?2:3),"Settlement signature mismatch");
