@@ -1,0 +1,117 @@
+name: Main implementation vs Manifest verification
+on:
+  push:
+    branches: [verify/main-manifest-baseline]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  paired:
+    name: Main default ${{ matrix.mode }} case ${{ matrix.case }} trial ${{ matrix.trial }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {mode: layout6-serial, case: 1, trial: 0}
+          - {mode: layout6-serial, case: 8, trial: 0}
+          - {mode: layout6-batch6, case: 1, trial: 0}
+          - {mode: layout6-batch6, case: 8, trial: 0}
+          - {mode: layout6-serial, case: 1, trial: 1}
+          - {mode: layout6-serial, case: 8, trial: 1}
+          - {mode: layout6-batch6, case: 1, trial: 1}
+          - {mode: layout6-batch6, case: 8, trial: 1}
+          - {mode: layout6-seeded-bundled, case: 8, trial: 0}
+    env:
+      SOLANA_VERSION: v4.3.0
+      SURFPOOL_VERSION: "1.8.0"
+      M84_OFFLINE_FIXTURE: "1"
+      SOLANA_RPC_URL: http://127.0.0.1:8899
+      HYBRID_BENCHMARK_COMMIT: ${{ github.sha }}
+      MAIN_CODE_COMMIT: 96a7da01471b177247a7beb0e316a6e75b3b0001
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.5'
+      - name: Verify runtime and SDK are identical to merged main
+        run: |
+          git fetch --no-tags origin "$MAIN_CODE_COMMIT"
+          git diff --exit-code "$MAIN_CODE_COMMIT" HEAD -- Cargo.toml Cargo.lock crates program sdk devnet-demo ci
+      - name: Pin Rust
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup override set 1.100.1
+      - uses: actions/cache@v4
+        with:
+          path: ~/.local/share/solana/install
+          key: ${{ runner.os }}-solana-v4.3.0-v1
+      - name: Install pinned Solana toolchain
+        run: source ci/install-solana.sh
+      - name: Build unmodified default main and pinned Manifest ELFs
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$HYBRID_BENCHMARK_COMMIT"
+          manifest="$RUNNER_TEMP/manifest-m84"
+          out="$RUNNER_TEMP/m87-pair"
+          git clone --filter=blob:none https://github.com/Bonasa-Tech/manifest.git "$manifest"
+          git -C "$manifest" checkout --detach d04b7aa90b098ba64ebcdf398e9a24d89a9114d8
+          test "$(git -C "$manifest" rev-parse HEAD)" = d04b7aa90b098ba64ebcdf398e9a24d89a9114d8
+          cargo build-sbf --manifest-path program/Cargo.toml --sbf-out-dir "$out"
+          cargo build-sbf --manifest-path "$manifest/programs/manifest/Cargo.toml" --sbf-out-dir "$out"
+          echo "MANIFEST_REPO=$manifest" >> "$GITHUB_ENV"
+          echo "MANIFEST_SBF_PATH=$out/manifest.so" >> "$GITHUB_ENV"
+          echo "HYBRID_SBF_PATH=$out/hybrid_program.so" >> "$GITHUB_ENV"
+          sha256sum "$out/hybrid_program.so" "$out/manifest.so"
+      - name: Install pinned Surfpool
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 "https://github.com/solana-foundation/surfpool/releases/download/v$SURFPOOL_VERSION/surfpool-linux-x64.tar.gz" -o "$RUNNER_TEMP/surfpool.tar.gz"
+          mkdir -p "$RUNNER_TEMP/m87-surfpool"
+          tar -xzf "$RUNNER_TEMP/surfpool.tar.gz" -C "$RUNNER_TEMP/m87-surfpool"
+          bin="$(find "$RUNNER_TEMP/m87-surfpool" -type f -name surfpool -print -quit)"
+          test -n "$bin"
+          chmod +x "$bin"
+          test "$("$bin" --version)" = "surfpool $SURFPOOL_VERSION"
+          echo "$(dirname "$bin")" >> "$GITHUB_PATH"
+          echo "M84_SURFPOOL_SHA256=$(sha256sum "$bin" | cut -d' ' -f1)" >> "$GITHUB_ENV"
+      - name: Install fixture runtime
+        working-directory: devnet-demo
+        run: npm install --omit=dev --no-save --no-audit --no-fund
+      - name: Start disposable offline Surfpool
+        working-directory: devnet-demo
+        run: |
+          set -euo pipefail
+          NO_DNA=1 surfpool start --offline --ci --no-deploy > m87-indexed-surfpool.log 2>&1 &
+          for i in $(seq 1 40); do
+            if curl -fsS -X POST -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"getGenesisHash"}' "$SOLANA_RPC_URL" | grep -q '"result"'; then exit 0; fi
+            sleep 2
+          done
+          cat m87-indexed-surfpool.log
+          exit 1
+      - name: Benchmark integrated layout 6 through the default ELF
+        working-directory: devnet-demo
+        env:
+          M84_CASE_MAKERS: ${{ matrix.case }}
+          M86_FIXTURE_TRIAL: ${{ matrix.trial }}
+          M86_HOT_TRADE_MODE: integrated-lazy
+          M86_BATCH_SIZE: "6"
+          MODE: ${{ matrix.mode }}
+          M84_EVIDENCE_DIR: .main-manifest-evidence
+        run: |
+          set -euo pipefail
+          if [ "$MODE" = layout6-batch6 ]; then
+            export M86_BATCH_CLAIM=1
+          elif [ "$MODE" = layout6-seeded-bundled ]; then
+            export M87_BUNDLED_SETUP=1 M87_SEEDED_VAULTS=1
+          fi
+          node src/m86-competitive-reentry.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          include-hidden-files: true
+          name: main-${{ matrix.mode }}-${{ matrix.case }}-${{ matrix.trial }}-${{ github.run_id }}
+          path: |
+            devnet-demo/.main-manifest-evidence/*.json
+            devnet-demo/m87-indexed-surfpool.log
