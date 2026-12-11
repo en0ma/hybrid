@@ -27,6 +27,37 @@ export function screenIndexedPair(report){
       return n+metrics.settlementComputeUnits;
     },0);
   }
+  // Report independent objectives so one losing compute benchmark does
+  // not conceal a storage or fee improvement. Each is diagnostic only
+  // until its own matched scope, regression checks and review are complete.
+  function resources(side){
+    const markets=side.markets??[side];
+    const totals={restingBytes:0,restingLamports:0,finalBytes:0,finalLamports:0,
+      settlementFees:0,settlementWireBytes:0,settlementMaxPacket:0};
+    for(const market of markets){
+      const before=market.preTradeFootprint??market.states?.before?.footprint;
+      const after=market.footprint??market.states?.final?.footprint;
+      for(const f of [before,after]){
+        if(!Number.isSafeInteger(f?.bytes)||f.bytes<=0||
+           !Number.isSafeInteger(f?.lamports)||f.lamports<=0||
+           !Array.isArray(f.accounts)||new Set(f.accounts.map(a=>a.address)).size!==f.accounts.length||
+           f.accounts.reduce((n,a)=>n+a.bytes,0)!==f.bytes||
+           f.accounts.reduce((n,a)=>n+a.lamports,0)!==f.lamports)
+          throw Error("Invalid paired footprint");
+      }
+      const m=summarizeReceipts(market.receipts);
+      totals.restingBytes+=before.bytes;totals.restingLamports+=before.lamports;
+      totals.finalBytes+=after.bytes;totals.finalLamports+=after.lamports;
+      totals.settlementFees+=m.settlementFeeLamports;
+      totals.settlementWireBytes+=m.settlementPacketBytesTotal;
+      totals.settlementMaxPacket=Math.max(totals.settlementMaxPacket,m.settlementPacketBytesMax);
+    }
+    return totals;
+  }
+  const h=resources(row.hybrid),m=resources(row.manifest);
+  const independentMetrics=Object.fromEntries(Object.keys(h).map(key=>[key,{
+    indexed:h[key],manifest:m[key],outcome:h[key]<m[key]?"win":h[key]===m[key]?"tie":"loss"
+  }]));
   const indexedCU=sum(row.hybrid),manifestCU=sum(row.manifest);
   const manifestCeiling=Math.floor(manifestCU*9/10);
   const manifestPass=indexedCU<=manifestCeiling;
@@ -34,7 +65,7 @@ export function screenIndexedPair(report){
   return {scope:"trial-zero regression screen; not acceptance",workload:row.name,
     hybridCommit:report.hybridCommit,manifestCommit:report.manifestCommit,
     indexedCU,manifestCU,manifestCeiling,m86Ceiling:spec.baseline,
-    manifestPass,m86Pass,screenPass:manifestPass&&m86Pass===true,
+    independentMetrics,manifestPass,m86Pass,screenPass:manifestPass&&m86Pass===true,
     acceptance:false,blockers:[
       ...(manifestPass?[]:["Manifest settlement CU target missed"]),
       ...(m86Pass===null?["Comparable M86 two-market baseline not yet pinned"]:m86Pass?[]:["M86 settlement CU regression"]),
