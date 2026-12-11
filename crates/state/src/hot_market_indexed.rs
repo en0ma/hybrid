@@ -1150,6 +1150,7 @@ fn stage_active_inner<T>(
         }
         let mut actual = [0u64; 4];
         let mut roster_mask = 0u32;
+        let mut filled_orders = 0u32;
         let mut rosters = [[0u8; HOT_LAZY_ROW]; 8];
         for ((order, logical), allocation) in tick.iter().zip(allocations) {
             for (total, value) in actual.iter_mut().zip(allocation) {
@@ -1222,12 +1223,18 @@ fn stage_active_inner<T>(
                 put_u64(&mut new_order, 32, left);
             }
             cursor.edit(scratch, Record::Seat, i, Some(&new_seat))?;
-            cursor.edit(
-                scratch,
-                Record::Order,
-                *logical,
-                (left != 0).then_some(&new_order[..]),
-            )?;
+            if derived && left == 0 {
+                // No pending-row insertions in layout 8. Defer removal
+                // until the tick is complete, before roster growth.
+                filled_orders |= 1u32 << *logical;
+            } else {
+                cursor.edit(
+                    scratch,
+                    Record::Order,
+                    *logical,
+                    (left != 0).then_some(&new_order[..]),
+                )?;
+            }
             if !derived {
                 cursor.edit(scratch, Record::Pending, i, Some(&pending))?;
             }
@@ -1239,6 +1246,7 @@ fn stage_active_inner<T>(
             checked_accumulate(&mut spent_total, spent)?;
             checked_accumulate(&mut payout_total, payout)?;
         }
+        cursor.remove_orders(scratch, filled_orders)?;
         cursor.insert_roster(scratch, slot, roster_mask, &rosters)?;
         let expected = if request.bid {
             [filled, quote, filled - fee, fee]
@@ -2265,6 +2273,48 @@ impl EditCursor {
             masks: self.masks,
             starts: self.starts,
         })
+    }
+
+    // Private staged transition only. All occupied orders were validated
+    // before staging; partial fills preserve their nonzero records.
+    // Compact the order section once, then move the entire suffix once.
+    fn remove_orders(&mut self, data: &mut [u8], remove: u32) -> Result<(), StateError> {
+        if remove == 0 {
+            return Ok(());
+        }
+        let mask = self.masks[1];
+        if remove & !mask != 0 || self.used > data.len() {
+            return Err(StateError::Corrupt);
+        }
+        let start = self.starts[1];
+        let end = self.starts[2];
+        let width = remove.count_ones() as usize * ORDER;
+        let next = self.used - width;
+        let mut occupied = mask;
+        let mut src = start;
+        let mut dest = start;
+        while occupied != 0 {
+            let bit = 1u32 << occupied.trailing_zeros();
+            occupied &= occupied - 1;
+            if remove & bit == 0 {
+                if src != dest {
+                    data.copy_within(src..src + ORDER, dest);
+                }
+                dest += ORDER;
+            }
+            src += ORDER;
+        }
+        data.copy_within(end..self.used, dest);
+        data[next..self.used].fill(0);
+        let mask = mask & !remove;
+        let m = mask_at(1);
+        data[m..m + 4].copy_from_slice(&mask.to_le_bytes());
+        self.masks[1] = mask;
+        for start in &mut self.starts[2..] {
+            *start -= width;
+        }
+        self.used = next;
+        Ok(())
     }
 
     // Insert a complete newly allocated epoch roster in rank order.
