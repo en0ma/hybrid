@@ -1,6 +1,7 @@
 // Disposable, signed eight-maker indexed settlement diagnostic; never a public RPC.
 import * as web3 from "@solana/web3.js";
 import bs58 from "bs58";
+import {indexedBatchClaim} from "../../sdk/src/indexed-instructions.mjs";
 import {readFile,mkdir,writeFile} from "node:fs/promises";
 import {createHash} from "node:crypto";
 import {execFileSync} from "node:child_process";
@@ -72,10 +73,12 @@ const cap=10000000;
 const ordinary=(maker,data)=>ix([meta(market.publicKey,true),meta(maker.publicKey,false,true),meta(sponsor.publicKey,true,true),meta(SYS)],data);
 const deposit=(a,i)=>ix([meta(market.publicKey,true),meta(a.owner.publicKey,false,true),meta(bm),meta(qm),meta(base.publicKey,true),meta(quote.publicKey,true),meta(a.base,true),meta(authority),meta(T)],Buffer.concat([Buffer.from([13,0]),u16(i),u64(1),u64(100)]));
 const settlement=()=>ix([meta(market.publicKey,true),meta(taker.publicKey,false,true),meta(bm),meta(qm),meta(base.publicKey,true),meta(quote.publicKey,true),meta(actors[8].base,true),meta(actors[8].quote,true),meta(authority),meta(T),meta(sponsor.publicKey,true,true),meta(SYS)],Buffer.concat([Buffer.from([50]),u64(800),u64(808),u64(cap)]));
-const batch=(indices,wrong=false)=>ix([
- meta(market.publicKey,true),meta(bm),meta(qm),meta(base.publicKey,true),meta(quote.publicKey,true),meta(authority),meta(T),meta(sponsor.publicKey,true),meta(SYS),
- ...indices.flatMap(i=>[meta(makers[i].publicKey,false,true),meta(actors[i].quote,true)]),
-],Buffer.concat([Buffer.from([59,indices.length]),...indices.map((i,j)=>Buffer.concat([Buffer.from([1]),u16(i),u64(1),u64(wrong&&j===indices.length-1?999:1)]))]));
+const batch=(indices,wrong=false)=>indexedBatchClaim(P,{
+ market:market.publicKey,baseMint:bm,quoteMint:qm,baseVault:base.publicKey,
+ quoteVault:quote.publicKey,vaultAuthority:authority,tokenProgram:T,
+ sponsor:sponsor.publicKey,systemProgram:SYS,
+},indices.map((i,j)=>({owner:makers[i].publicKey,destination:actors[i].quote,
+ asset:1,index:i,generation:1,epoch:wrong&&j===indices.length-1?999:1})));
 // For the co-sponsor variant, distinguish the sponsor's market-rent
 // movements from its separate transaction fees and lookup-table rent.
 // Never substitute normalized balances for actual account observations.
