@@ -76,3 +76,68 @@ export function indexedSerialClaim(programId, accounts, claim) {
   data.writeBigUInt64LE(epoch, 11);
   return {programId: key(programId), keys, data};
 }
+
+const U64 = (1n << 64n) - 1n;
+function put(data, offset, bytes, value, name) {
+  let n = integer(value, (1n << BigInt(bytes * 8)) - 1n, name);
+  for (let i = 0; i < bytes; i++, n >>= 8n) data[offset+i] = Number(n & 255n);
+}
+function ordinary(programId, accounts, data) {
+  const keys = [meta(accounts.market,true),meta(accounts.maker,false,true),
+    meta(accounts.sponsor,true,true),meta(accounts.systemProgram)];
+  const [market,maker,sponsor,system] = keys.map(k => id(k.pubkey));
+  if (market === maker || market === sponsor || market === system ||
+      maker === system || sponsor === system) throw new Error("Aliased indexed ordinary accounts");
+  return {programId:key(programId),keys,data};
+}
+function seat(data, offset, args, generation = true) {
+  put(data,offset,2,integer(args.index,7n,"index"),"index");
+  if (generation) {
+    const g = integer(args.generation,U64,"generation");
+    if (!g) throw new RangeError("Zero generation");
+    put(data,offset+2,8,g,"generation");
+  }
+}
+export function indexedRegisterSeat(programId, accounts, args) {
+  const data = Buffer.alloc(11);
+  data[0] = 12;
+  seat(data,1,args,false);
+  put(data,3,8,args.growthCap,"growthCap");
+  return ordinary(programId,accounts,data);
+}
+export function indexedPlaceOrder(programId, accounts, args) {
+  if (!["ask","bid"].includes(args.side)) throw new RangeError("Invalid side");
+  const data = Buffer.alloc(59);
+  data[0] = args.side === "ask" ? 6 : 8;
+  seat(data,1,args);
+  put(data,11,8,args.baseQty,"baseQty");
+  put(data,19,16,args.priceX64,"priceX64");
+  put(data,35,16,args.sqrtPriceX64,"sqrtPriceX64");
+  put(data,51,8,args.growthCap,"growthCap");
+  return ordinary(programId,accounts,data);
+}
+export function indexedCancelOrder(programId, accounts, args) {
+  if (!["ask","bid"].includes(args.side)) throw new RangeError("Invalid side");
+  const data = Buffer.alloc(27);
+  data[0] = args.side === "ask" ? 7 : 9;
+  seat(data,1,args);
+  put(data,11,8,args.sequence,"sequence");
+  put(data,19,8,args.growthCap,"growthCap");
+  return ordinary(programId,accounts,data);
+}
+export function indexedTransferCollateral(programId, accounts, args) {
+  if (!["deposit","withdraw"].includes(args.direction)) throw new RangeError("Invalid direction");
+  const keys = [meta(accounts.market,true),meta(accounts.maker,false,true),
+    meta(accounts.baseMint),meta(accounts.quoteMint),meta(accounts.baseVault,true),
+    meta(accounts.quoteVault,true),meta(accounts.external,true),
+    meta(accounts.vaultAuthority),meta(accounts.tokenProgram)];
+  if (new Set(keys.map(k=>id(k.pubkey))).size !== keys.length) {
+    throw new Error("Aliased indexed collateral accounts");
+  }
+  const data = Buffer.alloc(20);
+  data[0] = args.direction === "deposit" ? 13 : 14;
+  data[1] = Number(integer(args.asset,1n,"asset"));
+  seat(data,2,args);
+  put(data,12,8,args.amount,"amount");
+  return {programId:key(programId),keys,data};
+}
