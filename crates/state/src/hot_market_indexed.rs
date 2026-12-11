@@ -58,7 +58,11 @@ fn slots(section: usize, count: usize) -> usize {
 }
 
 fn mask_limit(slots: usize) -> u32 {
-    u32::MAX >> (32 - slots)
+    if slots == 0 {
+        0
+    } else {
+        u32::MAX >> (32 - slots)
+    }
 }
 
 fn mask_at(section: usize) -> usize {
@@ -3809,6 +3813,13 @@ mod tests {
             assert_eq!(cursor.used, used);
             assert_eq!(cursor.masks, reloaded.masks);
             assert_eq!(cursor.starts, reloaded.starts);
+        }
+    }
+
+    #[test]
+    fn mask_limit_covers_empty_prefix_and_full_word() {
+        for slots in 0..=32 {
+            assert_eq!(mask_limit(slots), ((1u64 << slots) - 1) as u32);
         }
     }
 
