@@ -1,7 +1,7 @@
 // Disposable, signed eight-maker indexed settlement diagnostic; never a public RPC.
 import * as web3 from "@solana/web3.js";
 import bs58 from "bs58";
-import {indexedBatchClaim, indexedSerialClaim} from "../../sdk/src/indexed-instructions.mjs";
+import {indexedBatchClaim, indexedSerialClaim, indexedRegisterSeat, indexedPlaceOrder, indexedTransferCollateral, indexedInitializeMarket, indexedExecuteActive} from "../../sdk/src/indexed-instructions.mjs";
 import {readFile,mkdir,writeFile} from "node:fs/promises";
 import {createHash} from "node:crypto";
 import {execFileSync} from "node:child_process";
@@ -72,9 +72,10 @@ async function send(name,instructions,signers=[],expectedError=null,tables=[],fe
 }
 
 const cap=10000000;
-const ordinary=(maker,data)=>ix([meta(market.publicKey,true),meta(maker.publicKey,false,true),meta(sponsor.publicKey,true,true),meta(SYS)],data);
-const deposit=(a,i)=>ix([meta(market.publicKey,true),meta(a.owner.publicKey,false,true),meta(bm),meta(qm),meta(base.publicKey,true),meta(quote.publicKey,true),meta(a.base,true),meta(authority),meta(T)],Buffer.concat([Buffer.from([13,0]),u16(i),u64(1),u64(100)]));
-const settlement=()=>ix([meta(market.publicKey,true),meta(taker.publicKey,false,true),meta(bm),meta(qm),meta(base.publicKey,true),meta(quote.publicKey,true),meta(actors[8].base,true),meta(actors[8].quote,true),meta(authority),meta(T),meta(sponsor.publicKey,true,true),meta(SYS)],Buffer.concat([Buffer.from([50]),u64(800),u64(808),u64(cap)]));
+const makerAccounts=maker=>({market:market.publicKey,maker:maker.publicKey,sponsor:sponsor.publicKey,systemProgram:SYS});
+const custodyAccounts=()=>({market:market.publicKey,baseMint:bm,quoteMint:qm,baseVault:base.publicKey,quoteVault:quote.publicKey,vaultAuthority:authority,tokenProgram:T,sponsor:sponsor.publicKey,systemProgram:SYS});
+const deposit=(a,i)=>indexedTransferCollateral(P,{...custodyAccounts(),maker:a.owner.publicKey,external:a.base},{direction:"deposit",asset:0,index:i,generation:1,amount:100});
+const settlement=()=>indexedExecuteActive(P,{...custodyAccounts(),taker:taker.publicKey,takerBase:actors[8].base,takerQuote:actors[8].quote},{side:"buy",baseQty:800,quoteLimit:808,growthCap:cap});
 const batch=(indices,wrong=false)=>indexedBatchClaim(P,{
  market:market.publicKey,baseMint:bm,quoteMint:qm,baseVault:base.publicKey,
  quoteVault:quote.publicKey,vaultAuthority:authority,tokenProgram:T,
@@ -128,7 +129,7 @@ try{
  }
  if(claimantPays) await send("vault-init",vaultSetup);
  const rent=await rpc.getMinimumBalanceForRentExemption(404);
- await send("market-init",[SystemProgram.createAccount({fromPubkey:payer.publicKey,newAccountPubkey:market.publicKey,lamports:rent,space:404,programId:P}),ix([meta(market.publicKey,true,true),meta(bm),meta(qm),meta(base.publicKey),meta(quote.publicKey),meta(authority),meta(T),meta(sponsor.publicKey,true,true)],Buffer.concat([Buffer.from([47,layout,8]),q]))],[market,sponsor]);
+ await send("market-init",[SystemProgram.createAccount({fromPubkey:payer.publicKey,newAccountPubkey:market.publicKey,lamports:rent,space:404,programId:P}),indexedInitializeMarket(P,custodyAccounts(),{layout,capacity:8,sqrtPriceX64:1n<<64n})],[market,sponsor]);
  // Measure ALT provisioning separately. The current signed ABI cannot
  // assume a six-owner static-key packet fits. Use a real signed table,
  // not a fabricated in-memory lookup account.
@@ -149,9 +150,9 @@ try{
  const makerInstructions=i=>{
   const a=actors[i];
   return [
-   ordinary(a.owner,Buffer.concat([Buffer.from([12]),u16(i),u64(cap)])),
+   indexedRegisterSeat(P,makerAccounts(a.owner),{index:i,growthCap:cap}),
    deposit(a,i),
-   ordinary(a.owner,Buffer.concat([Buffer.from([6]),u16(i),u64(1),u64(100),q,q,u64(cap)])),
+   indexedPlaceOrder(P,makerAccounts(a.owner),{side:"ask",index:i,generation:1,baseQty:100,priceX64:1n<<64n,sqrtPriceX64:1n<<64n,growthCap:cap}),
   ];
  };
  // Use the finalized lookup table to group four independent makers.
