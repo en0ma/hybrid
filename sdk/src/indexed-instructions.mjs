@@ -141,3 +141,36 @@ export function indexedTransferCollateral(programId, accounts, args) {
   put(data,12,8,args.amount,"amount");
   return {programId:key(programId),keys,data};
 }
+
+export function indexedInitializeMarket(programId, accounts, args) {
+  if (![7,8].includes(args.layout)) throw new RangeError("Explicit indexed layout required");
+  const count = integer(args.capacity,8n,"capacity");
+  if (!count) throw new RangeError("Zero capacity");
+  const keys = [meta(accounts.market,true,true),meta(accounts.baseMint),
+    meta(accounts.quoteMint),meta(accounts.baseVault),meta(accounts.quoteVault),
+    meta(accounts.vaultAuthority),meta(accounts.tokenProgram),meta(accounts.sponsor,true,true)];
+  if (new Set(keys.map(k=>id(k.pubkey))).size !== keys.length) {
+    throw new Error("Aliased indexed initialization accounts");
+  }
+  const data = Buffer.alloc(19);
+  data[0]=47; data[1]=args.layout; data[2]=Number(count);
+  put(data,3,16,args.sqrtPriceX64,"sqrtPriceX64");
+  return {programId:key(programId),keys,data};
+}
+export function indexedExecuteActive(programId, accounts, args) {
+  if (!["buy","sell"].includes(args.side)) throw new RangeError("Invalid side");
+  const keys = [meta(accounts.market,true),meta(accounts.taker,false,true),
+    meta(accounts.baseMint),meta(accounts.quoteMint),meta(accounts.baseVault,true),
+    meta(accounts.quoteVault,true),meta(accounts.takerBase,true),meta(accounts.takerQuote,true),
+    meta(accounts.vaultAuthority),meta(accounts.tokenProgram),meta(accounts.sponsor,true,true),
+    meta(accounts.systemProgram)];
+  if (new Set(keys.map(k=>id(k.pubkey))).size !== keys.length) {
+    throw new Error("Aliased indexed execution accounts");
+  }
+  const data = Buffer.alloc(25);
+  data[0]=args.side==="buy"?50:51;
+  put(data,1,8,args.baseQty,"baseQty");
+  put(data,9,8,args.quoteLimit,"quoteLimit");
+  put(data,17,8,args.growthCap,"growthCap");
+  return {programId:key(programId),keys,data};
+}
