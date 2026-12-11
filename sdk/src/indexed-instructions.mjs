@@ -52,3 +52,27 @@ export function indexedBatchClaim(programId, accounts, claims) {
   }
   return {programId: key(programId), keys, data};
 }
+
+/** Native opcode 52. Both external token accounts must belong to the actor. */
+export function indexedSerialClaim(programId, accounts, claim) {
+  const keys = [
+    meta(accounts.market, true), meta(claim.owner, false, true),
+    meta(accounts.baseMint), meta(accounts.quoteMint),
+    meta(accounts.baseVault, true), meta(accounts.quoteVault, true),
+    meta(claim.baseDestination, true), meta(claim.quoteDestination, true),
+    meta(accounts.vaultAuthority), meta(accounts.tokenProgram),
+    meta(accounts.sponsor, true), meta(accounts.systemProgram),
+  ];
+  if (new Set(keys.map(k => id(k.pubkey))).size !== keys.length) {
+    throw new Error("Aliased indexed serial accounts");
+  }
+  const data = Buffer.alloc(19);
+  data[0] = 52;
+  data.writeUInt16LE(Number(integer(claim.index, 7n, "index")), 1);
+  const generation = integer(claim.generation, (1n << 64n) - 1n, "generation");
+  const epoch = integer(claim.epoch, (1n << 64n) - 1n, "epoch");
+  if (!generation || !epoch) throw new RangeError("Zero generation or epoch");
+  data.writeBigUInt64LE(generation, 3);
+  data.writeBigUInt64LE(epoch, 11);
+  return {programId: key(programId), keys, data};
+}
