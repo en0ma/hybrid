@@ -623,19 +623,39 @@ fn settle(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Progra
     }
     let mut active_rent = None;
     let (new_len, floors, cap, input, output, incoming, outgoing) = if opcode == 52 {
-        let (len, payout) = indexed::claim(
-            &mut next,
-            used,
-            &key,
-            HotBatchClaim {
-                index: u16::from_le_bytes(data[1..3].try_into().unwrap()),
-                generation: u64::from_le_bytes(data[3..11].try_into().unwrap()),
-                epoch: u64::from_le_bytes(data[11..19].try_into().unwrap()),
-                owner: *actor.address().as_array(),
-            },
-            before,
-        )
-        .map_err(state_error)?;
+        let request = HotBatchClaim {
+            index: u16::from_le_bytes(data[1..3].try_into().unwrap()),
+            generation: u64::from_le_bytes(data[3..11].try_into().unwrap()),
+            epoch: u64::from_le_bytes(data[11..19].try_into().unwrap()),
+            owner: *actor.address().as_array(),
+        };
+        let (len, payout) = if next[296] == indexed::DERIVED_PENDING_LAYOUT {
+            let rent = runtime_rent()?;
+            let mut payouts = [HotBatchPayout {
+                asset: 0,
+                amount: 0,
+                floors: [0, 0],
+            }];
+            let (len, plan) = indexed::claim_batch_with_rent(
+                &mut next,
+                used,
+                &key,
+                &[request],
+                before,
+                &mut payouts,
+                indexed::ClaimRentObservation {
+                    sponsor: *sponsor.address().as_array(),
+                    market_lamports: market.lamports(),
+                    sponsor_lamports: sponsor.lamports(),
+                },
+                |len| rent.minimum_balance(len),
+            )
+            .map_err(state_error)?;
+            active_rent = Some((rent, plan));
+            (len, payouts[0])
+        } else {
+            indexed::claim(&mut next, used, &key, request, before).map_err(state_error)?
+        };
         let out = usize::from(payout.asset);
         (len, payout.floors, 0, 1 - out, out, 0, payout.amount)
     } else if matches!(opcode, 55 | 56) {
