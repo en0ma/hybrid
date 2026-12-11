@@ -1,4 +1,4 @@
-name: M87 indexed paired full-fill diagnostic
+name: M87 indexed paired diagnostic
 on:
   push:
     branches: [feat/indexed-runtime-optimization]
@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        case: [1, 8, 2]
+        case: [1, 8, 2, 4, 5]
     env:
       SOLANA_VERSION: v4.3.0
       SURFPOOL_VERSION: "1.8.0"
@@ -84,7 +84,7 @@ jobs:
           done
           cat m87-indexed-surfpool.log
           exit 1
-      - name: Run original full-fill workload with indexed candidate
+      - name: Run original paired workload with indexed candidate
         working-directory: devnet-demo
         env:
           M87_INDEXED_PAIR: "1"
