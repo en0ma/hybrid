@@ -11,6 +11,9 @@ on:
       - 'program/src/lib.rs'
       - 'devnet-demo/src/m87-indexed-runtime.mjs'
       - 'devnet-demo/src/m87-indexed-eight.mjs'
+      - 'sdk/src/indexed-instructions.mjs'
+      - 'sdk/src/indexed-instructions.test.mjs'
+      - 'sdk/package.json'
       - '.github/workflows/post-m86-indexed-runtime.yml'
   workflow_dispatch:
 permissions:
@@ -27,6 +30,8 @@ jobs:
         include:
           - backend: native
             fixture: eight-derived
+          - backend: native
+            fixture: eight-serial
           - backend: native
             fixture: runtime-derived
     env:
@@ -86,6 +91,8 @@ jobs:
           done
           cat m87-indexed-surfpool.log
           exit 1
+      - name: Indexed SDK ABI tests
+        run: node --test sdk/src/indexed-instructions.test.mjs
       - name: Signed indexed maker lifecycle
         working-directory: devnet-demo
         env:
@@ -94,6 +101,8 @@ jobs:
           set -euo pipefail
           if [ "$FIXTURE" = runtime-derived ]; then
             M87_INDEXED_DERIVED_PENDING=1 node src/m87-indexed-runtime.mjs
+          elif [ "$FIXTURE" = eight-serial ]; then
+            M87_INDEXED_DERIVED_PENDING=1 M87_INDEXED_FEE_OPTIMIZED=1 M87_INDEXED_SERIAL_CLAIMS=1 node src/m87-indexed-eight.mjs
           elif [ "$FIXTURE" = eight-derived ]; then
             M87_INDEXED_DERIVED_PENDING=1 M87_INDEXED_FEE_OPTIMIZED=1 node src/m87-indexed-eight.mjs
           elif [ "$FIXTURE" = eight-fees ]; then
