@@ -34,7 +34,8 @@
     "./settlement-plan": "./src/settlement-plan.mjs",
     "./settlement-lifecycle": "./src/settlement-lifecycle.mjs",
     "./settlement-solana": "./src/settlement-solana.mjs",
-    "./indexed-instructions": "./src/indexed-instructions.mjs"
+    "./indexed-instructions": "./src/indexed-instructions.mjs",
+    "./indexed-state": "./src/indexed-state.mjs"
   },
   "scripts": {
     "test": "node --test test/*.test.mjs src/indexed-instructions.test.mjs"
