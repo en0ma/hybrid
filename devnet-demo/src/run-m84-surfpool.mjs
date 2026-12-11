@@ -34,7 +34,7 @@ const fail=(ok,msg)=>{if(!ok)throw Error(msg);};
 const json=x=>JSON.stringify(x,(_,v)=>typeof v==="bigint"?String(v):v,2)+"\n";
  const ix=(programId,keys,data)=>({programId,keys,data});
 const adapter=createSolanaSettlementAdapter(web3);
-import {indexedInitializeMarket,indexedRegisterSeat,indexedTransferCollateral,indexedPlaceOrder,indexedExecuteActive} from "../../sdk/src/indexed-instructions.mjs";
+import {indexedInitializeMarket,indexedRegisterSeat,indexedTransferCollateral,indexedPlaceOrder,indexedCancelOrder,indexedExecuteActive} from "../../sdk/src/indexed-instructions.mjs";
 import {decodeIndexedLiabilities} from "../../sdk/src/indexed-state.mjs";
 import {prepareIndexedClaims} from "../../sdk/src/indexed-settlement-rpc.mjs";
 const indexedPair=process.env.M87_INDEXED_PAIR==="1";
@@ -165,7 +165,7 @@ async function verifyPayout(result,f,accounts,vaults,fee,start){
 // individual payouts, receipt auditing and Manifest comparator. Seed empty
 // vaults as in the legacy primary; do not call this signed lifecycle evidence.
 async function indexedFullFill(f,accounts,result){
- fail(!f.partial&&!f.stress&&[1,8].includes(f.makers.length),"Indexed full-fill candidate only");
+ fail(f.partial?f.makers.length===2:[1,8].includes(f.makers.length),"Unsupported indexed fixture");
  const market=key(),mk=market.publicKey,payer=f.payer,price=f.price??1n;
  const [authority]=PublicKey.findProgramAddressSync([Buffer.from("vault-authority"),bytes(mk)],H);
  const baseVault=key().publicKey,quoteVault=key().publicKey;
@@ -186,7 +186,8 @@ async function indexedFullFill(f,accounts,result){
   await send(result,"deposit",mk,H,[indexedTransferCollateral(H,{...a,external:accounts[index].base},
    {...seat,direction:"deposit",asset:0,amount:ORDER})],maker);
   await send(result,"place",mk,H,[indexedPlaceOrder(H,a,{...seat,side:"ask",baseQty:ORDER,
-   priceX64:price*Q,sqrtPriceX64:canonicalSqrtPriceX64(price*Q)})],maker,[payer]);
+   priceX64:(f.partial?BigInt(index+(f.stress?2:1)):price)*Q,
+   sqrtPriceX64:canonicalSqrtPriceX64((f.partial?BigInt(index+(f.stress?2:1)):price)*Q)})],maker,[payer]);
  }
  const read=async()=>{
   const info=await rpc.getAccountInfo(mk,"finalized");
@@ -195,6 +196,64 @@ async function indexedFullFill(f,accounts,result){
  };
  const vaults=async()=>({base:await amount(baseVault,f.baseMint,authority),
   quote:await amount(quoteVault,f.quoteMint,authority)});
+ if(f.partial){
+  // Manifest credits the seat eagerly. Indexed claims are epoch liabilities,
+  // not withdrawable free balance. Project the comparable economic credit
+  // for the existing pair validator and retain both raw components.
+  const states=async()=>{
+   const state=await read(),v=await vaults();
+   const credits=Array(f.makers.length).fill(0n);
+   for(const epoch of state.epochs){
+    fail(epoch.side===0,"Unexpected indexed bid epoch");
+    for(const member of epoch.members)if(!member.paid)credits[member.index]+=member.payout;
+   }
+   let totalBase=0n,totalQuote=0n;
+   const makers=f.makers.map((maker,index)=>{
+    const seat=state.row(0,index);
+    fail(seat&&seat.subarray(0,32).equals(bytes(maker.publicKey))&&seat.readBigUInt64LE(32)===1n,
+     "Indexed partial seat identity");
+    const freeBase=seat.readBigUInt64LE(40),lockedBase=seat.readBigUInt64LE(48),
+     freeQuote=seat.readBigUInt64LE(56),lockedQuote=seat.readBigUInt64LE(64);
+    const orders=[state.row(1,index*2),state.row(1,index*2+1)].filter(Boolean).map(row=>{
+     const priceX64=row.readBigUInt64LE(0)+(row.readBigUInt64LE(8)<<64n);
+     fail(priceX64%Q===0n,"Nonintegral indexed partial price");
+     return {sequence:String(row.readBigUInt64LE(40)),base:String(row.readBigUInt64LE(32)),price:String(priceX64/Q)};
+    });
+    fail(orders.length<=1&&orders.reduce((n,o)=>n+BigInt(o.base),0n)===lockedBase&&lockedQuote===0n,
+     "Indexed partial order lock mismatch");
+    totalBase+=freeBase+lockedBase;totalQuote+=freeQuote+lockedQuote+credits[index];
+    return {owner:pk(maker.publicKey),freeBase:String(freeBase),lockedBase:String(lockedBase),
+     freeQuote:String(freeQuote+credits[index]),lockedQuote:String(lockedQuote),orders,
+     indexedWithdrawableQuote:String(freeQuote),indexedPendingQuote:String(credits[index])};
+   });
+   fail(state.masks[1]>>> (state.capacity*2)===0&&state.masks[8]===0&&v.base===totalBase&&v.quote===totalQuote,
+    "Indexed partial custody mismatch");
+   return {makers,vaultBase:String(v.base),vaultQuote:String(v.quote),
+    wallets:await walletState(accounts,f),footprint:await footprint([mk,baseVault,quoteVault])};
+  };
+  const maker=f.makers[0],a={...custody,maker:maker.publicKey},seat={index:0,generation:1n,growthCap:cap},
+   taker=accounts.at(-1);
+  const operations={
+   trade:()=>send(result,"execute",mk,H,[indexedExecuteActive(H,{...custody,taker:f.taker.publicKey,
+    takerBase:taker.base,takerQuote:taker.quote},{side:"buy",baseQty:50n,quoteLimit:50n,growthCap:cap})],f.taker,[payer]),
+   cancel:sequence=>send(result,"cancel",mk,H,[indexedCancelOrder(H,a,{...seat,side:"ask",sequence:BigInt(sequence)})],maker,[payer]),
+   replace:()=>send(result,"replace",mk,H,[indexedPlaceOrder(H,a,{...seat,side:"ask",
+    baseQty:f.stress?100n:50n,priceX64:(f.stress?1n:3n)*Q,
+    sqrtPriceX64:canonicalSqrtPriceX64((f.stress?1n:3n)*Q)})],maker,[payer],!f.stress),
+   rejectWithdrawal:()=>rejectLockedWithdrawal(result,mk,H,indexedTransferCollateral(H,
+    {...a,external:accounts[0].base},{...seat,direction:"withdraw",asset:0,amount:1n}),maker),
+   payout:async()=>{
+    const state=await read(),epochs=state.epochs.filter(e=>e.members.some(m=>m.index===0&&!m.paid));
+    fail(epochs.length===1&&epochs[0].members.find(m=>m.index===0).payout===50n,"Indexed partial claim mismatch");
+    const prepared=await prepareIndexedClaims(rpc,{adapter,programId:H,market:mk,
+     expectedGenesisHash:pk(genesis),mode:"serial",minContextSlot:result.receipts.at(-1).slot,
+     claims:[{index:0,generation:1n,epoch:epochs[0].id,owner:maker.publicKey,
+      baseDestination:accounts[0].base,quoteDestination:accounts[0].quote}]});
+    return send(result,"payout",mk,H,[prepared.instruction],maker);
+   }
+  };
+  return f.stress?{states,operations}:runPartial(f,result,states,operations);
+ }
  async function checkOpen(){
   const state=await read(),v=await vaults();
   fail(state.layout===8&&state.epochs.length===0&&
@@ -649,7 +708,7 @@ async function main(){
  const dir=resolve(process.env.M84_EVIDENCE_DIR||".m84-evidence");await mkdir(dir,{recursive:true,mode:0o700});
  const selected=process.env.M84_CASE_MAKERS===undefined?[1,8,2,4,5]:[Number(process.env.M84_CASE_MAKERS)];
  fail(selected.every(m=>[1,8,2,4,5].includes(m)),"Unknown benchmark case selection");
- if(indexedPair)fail(selected.every(m=>[1,8,2].includes(m))&&process.env.M87_INDEXED_SBF_PATH,"Explicit indexed ELF and supported full-fill selection required");
+ if(indexedPair)fail(selected.every(m=>[1,8,2,4,5].includes(m))&&process.env.M87_INDEXED_SBF_PATH,"Explicit indexed ELF and supported full-fill selection required");
  const trial=Number(process.env.M86_FIXTURE_TRIAL??"0");
  fail(Number.isSafeInteger(trial)&&trial>=0&&trial<20,"Invalid fixture trial");
  const report={schemaVersion:1,kind:indexedPair?"indexed-full-fill-paired-diagnostic":"preliminary-paired-full-fill",network:"offline-surfpool",selectedMakers:selected,
