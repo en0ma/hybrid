@@ -3813,6 +3813,65 @@ mod tests {
     }
 
     #[test]
+    fn bulk_order_compaction_matches_individual_edits() {
+        let mut fixed = fixture(8);
+        let mut data = vec![0; MAX_INDEXED_BYTES];
+        let mut used = import_fixed(&mut fixed, &MARKET, &SPONSOR, &mut data).unwrap();
+        let orders = [0usize, 2, 5, 9, 16, 23, 31];
+        for index in orders {
+            used = edit_row(
+                &mut data,
+                used,
+                &MARKET,
+                Record::Order,
+                index,
+                Some(&[index as u8 + 1; ORDER]),
+            )
+            .unwrap();
+        }
+        for (record, index, row) in [
+            (Record::Epoch, 2, vec![4; HOT_LAZY_EPOCH_HEADER]),
+            (Record::EpochRow(2), 7, vec![5; HOT_LAZY_ROW]),
+            (Record::Range, 7, vec![6; HOT_PASSIVE_ROW]),
+        ] {
+            used = edit_row(&mut data, used, &MARKET, record, index, Some(&row)).unwrap();
+        }
+        for subset in 0..(1u32 << orders.len()) {
+            let mut bulk = data.clone();
+            let mut reference = data.clone();
+            let mut cursor = EditCursor::new(&IndexedMarket::load(&bulk[..used], &MARKET).unwrap());
+            let mut expected_len = used;
+            let mut remove = 0;
+            for (i, index) in orders.iter().copied().enumerate() {
+                if subset & (1 << i) != 0 {
+                    remove |= 1u32 << index;
+                    expected_len = edit_row(
+                        &mut reference,
+                        expected_len,
+                        &MARKET,
+                        Record::Order,
+                        index,
+                        None,
+                    )
+                    .unwrap();
+                }
+            }
+            cursor.remove_orders(&mut bulk, remove).unwrap();
+            assert_eq!(bulk, reference);
+            assert_eq!(cursor.used, expected_len);
+            let view = IndexedMarket::load(&bulk[..expected_len], &MARKET).unwrap();
+            assert_eq!(cursor.starts, view.starts);
+            assert_eq!(cursor.masks, view.masks);
+            let before = bulk.clone();
+            assert_eq!(
+                cursor.remove_orders(&mut bulk, 1 << 1),
+                Err(StateError::Corrupt)
+            );
+            assert_eq!(bulk, before);
+        }
+    }
+
+    #[test]
     fn indexed_storage_rank_edits_and_errors_are_atomic() {
         let mut fixed = fixture(8);
         let mut data = vec![0; MAX_INDEXED_BYTES];
