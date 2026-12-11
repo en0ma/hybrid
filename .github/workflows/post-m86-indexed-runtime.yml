@@ -1,7 +1,7 @@
 name: M87 indexed signed runtime
 on:
   push:
-    branches: [main, feat/native-indexed-market-storage, feat/indexed-runtime-optimization, feat/indexed-verified-wins]
+    branches: [main, feat/native-indexed-market-storage, feat/indexed-runtime-optimization, feat/indexed-verified-wins, feat/indexed-sdk-integration]
     paths:
       - 'crates/state/src/hot_market_indexed.rs'
       - 'program/src/indexed_market_probe.rs'

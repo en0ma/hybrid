@@ -1,6 +1,8 @@
 // Disposable, signed eight-maker indexed settlement diagnostic; never a public RPC.
 import * as web3 from "@solana/web3.js";
 import bs58 from "bs58";
+import {indexedBatchClaim,indexedInitializeMarket,indexedExecuteActive} from "../../sdk/src/indexed-instructions.mjs";
+import {planIndexedMakerSetup,groupIndexedMakerSetups,compileIndexedTransaction} from "../../sdk/src/indexed-transaction-plan.mjs";
 import {readFile,mkdir,writeFile} from "node:fs/promises";
 import {createHash} from "node:crypto";
 import {execFileSync} from "node:child_process";
@@ -8,7 +10,7 @@ import {classicMintBytes,classicTokenBytes,surfpoolAccountPayload} from "./provi
 import {programChunks} from "./deploy-surfpool.js";
 import {waitForFinalized} from "./m84-metrics.mjs";
 import {TOKEN_PROGRAM_ID} from "./abi.js";
-const {Connection,PublicKey,Keypair,SystemProgram,ComputeBudgetProgram,TransactionMessage,VersionedTransaction}=web3;
+const {Connection,PublicKey,Keypair,SystemProgram,ComputeBudgetProgram}=web3;
 const fail=(condition,message)=>{if(!condition)throw Error(message);};
 const endpoint=new URL(process.env.SOLANA_RPC_URL||"http://127.0.0.1:8899");
 fail(endpoint.protocol==="http:"&&endpoint.hostname==="127.0.0.1"&&endpoint.port&&endpoint.pathname==="/"&&!endpoint.username&&!endpoint.password&&!endpoint.search&&!endpoint.hash&&process.env.M84_OFFLINE_FIXTURE==="1","Explicit offline fixture required");
@@ -19,9 +21,6 @@ const P=new PublicKey(Buffer.alloc(32,0x91)),T=new PublicKey(TOKEN_PROGRAM_ID),S
 const hash=b=>createHash("sha256").update(b).digest("hex");
 const meta=(pubkey,isWritable=false,isSigner=false)=>({pubkey,isWritable,isSigner});
 const ix=(keys,data,programId=P)=>({programId,keys,data});
-const u64=n=>{const b=Buffer.alloc(8);b.writeBigUInt64LE(BigInt(n));return b;};
-const u16=n=>{const b=Buffer.alloc(2);b.writeUInt16LE(n);return b;};
-const q=Buffer.concat([u64(0),u64(1)]);
 const actor=()=>Keypair.generate();
 const feeOptimized=process.env.M87_INDEXED_FEE_OPTIMIZED==="1";
 const derivedPending=process.env.M87_INDEXED_DERIVED_PENDING==="1";
@@ -53,10 +52,9 @@ async function seed(key,owner,data){
 }
 async function send(name,instructions,signers=[],expectedError=null,tables=[],feePayer=payer){
  const {blockhash}=await rpc.getLatestBlockhash("confirmed");
- const message=new TransactionMessage({payerKey:feePayer.publicKey,recentBlockhash:blockhash,instructions:[ComputeBudgetProgram.setComputeUnitLimit({units:400000+report.receipts.length}),...instructions]}).compileToV0Message(tables);
  const unique=[...new Map([feePayer,...signers].map(a=>[a.publicKey.toBase58(),a])).values()];
- fail(message.header.numRequiredSignatures===unique.length,"Unexpected signer count");
- const tx=new VersionedTransaction(message);tx.sign(unique);
+ const {transaction:tx}=compileIndexedTransaction(web3,{payer:feePayer.publicKey,recentBlockhash:blockhash,instructions:[ComputeBudgetProgram.setComputeUnitLimit({units:400000+report.receipts.length}),...instructions],requiredSigners:unique.map(a=>a.publicKey),lookupTables:tables});
+ tx.sign(unique);
  const wire=Buffer.from(tx.serialize()),signature=bs58.encode(tx.signatures[0]);
  fail(wire.length<=1232,name+" exceeds Solana packet bound: "+wire.length);
  const sim=await rpc.simulateTransaction(tx,{sigVerify:true,replaceRecentBlockhash:false,commitment:"confirmed"});
@@ -69,13 +67,9 @@ async function send(name,instructions,signers=[],expectedError=null,tables=[],fe
 }
 
 const cap=10000000;
-const ordinary=(maker,data)=>ix([meta(market.publicKey,true),meta(maker.publicKey,false,true),meta(sponsor.publicKey,true,true),meta(SYS)],data);
-const deposit=(a,i)=>ix([meta(market.publicKey,true),meta(a.owner.publicKey,false,true),meta(bm),meta(qm),meta(base.publicKey,true),meta(quote.publicKey,true),meta(a.base,true),meta(authority),meta(T)],Buffer.concat([Buffer.from([13,0]),u16(i),u64(1),u64(100)]));
-const settlement=()=>ix([meta(market.publicKey,true),meta(taker.publicKey,false,true),meta(bm),meta(qm),meta(base.publicKey,true),meta(quote.publicKey,true),meta(actors[8].base,true),meta(actors[8].quote,true),meta(authority),meta(T),meta(sponsor.publicKey,true,true),meta(SYS)],Buffer.concat([Buffer.from([50]),u64(800),u64(808),u64(cap)]));
-const batch=(indices,wrong=false)=>ix([
- meta(market.publicKey,true),meta(bm),meta(qm),meta(base.publicKey,true),meta(quote.publicKey,true),meta(authority),meta(T),meta(sponsor.publicKey,true),meta(SYS),
- ...indices.flatMap(i=>[meta(makers[i].publicKey,false,true),meta(actors[i].quote,true)]),
-],Buffer.concat([Buffer.from([59,indices.length]),...indices.map((i,j)=>Buffer.concat([Buffer.from([1]),u16(i),u64(1),u64(wrong&&j===indices.length-1?999:1)]))]));
+const shared={market:market.publicKey,baseMint:bm,quoteMint:qm,baseVault:base.publicKey,quoteVault:quote.publicKey,vaultAuthority:authority,tokenProgram:T,sponsor:sponsor.publicKey,systemProgram:SYS};
+const settlement=()=>indexedExecuteActive(P,{...shared,taker:taker.publicKey,takerBase:actors[8].base,takerQuote:actors[8].quote},{side:"buy",baseQty:800n,quoteLimit:808n,growthCap:BigInt(cap)});
+const batch=(indices,wrong=false)=>indexedBatchClaim(P,shared,indices.map((i,j)=>({owner:makers[i].publicKey,destination:actors[i].quote,asset:1,index:i,generation:1n,epoch:wrong&&j===indices.length-1?999n:1n})));
 // For the co-sponsor variant, distinguish the sponsor's market-rent
 // movements from its separate transaction fees and lookup-table rent.
 // Never substitute normalized balances for actual account observations.
@@ -123,7 +117,7 @@ try{
  }
  if(claimantPays) await send("vault-init",vaultSetup);
  const rent=await rpc.getMinimumBalanceForRentExemption(404);
- await send("market-init",[SystemProgram.createAccount({fromPubkey:payer.publicKey,newAccountPubkey:market.publicKey,lamports:rent,space:404,programId:P}),ix([meta(market.publicKey,true,true),meta(bm),meta(qm),meta(base.publicKey),meta(quote.publicKey),meta(authority),meta(T),meta(sponsor.publicKey,true,true)],Buffer.concat([Buffer.from([47,layout,8]),q]))],[market,sponsor]);
+ await send("market-init",[SystemProgram.createAccount({fromPubkey:payer.publicKey,newAccountPubkey:market.publicKey,lamports:rent,space:404,programId:P}),indexedInitializeMarket(P,shared,{layout,capacity:8,sqrtPriceX64:1n<<64n})],[market,sponsor]);
  // Measure ALT provisioning separately. The current signed ABI cannot
  // assume a six-owner static-key packet fits. Use a real signed table,
  // not a fabricated in-memory lookup account.
@@ -141,20 +135,15 @@ try{
  fail(altAccount,"Missing lookup account");
  report.lookupTable={address:tableKey.toBase58(),bytes:altAccount.data.length,lamports:altAccount.lamports,setupStages:claimantPays?["alt-create-extend"]:["alt-create","alt-extend"]};
  const sponsorStart=normalizedSponsor(await rpc.getBalance(sponsor.publicKey,"finalized"));
- const makerInstructions=i=>{
-  const a=actors[i];
-  return [
-   ordinary(a.owner,Buffer.concat([Buffer.from([12]),u16(i),u64(cap)])),
-   deposit(a,i),
-   ordinary(a.owner,Buffer.concat([Buffer.from([6]),u16(i),u64(1),u64(100),q,q,u64(cap)])),
-  ];
- };
+ const makerBundle=i=>planIndexedMakerSetup(P,{...shared,maker:makers[i].publicKey,external:actors[i].base},{index:i,generation:1n,growthCap:BigInt(cap),asset:0,amount:100n,side:"ask",baseQty:100n,priceX64:1n<<64n,sqrtPriceX64:1n<<64n});
  // Use the finalized lookup table to group four independent makers.
- // Every owner and the rent sponsor still sign.
  if(claimantPays){
-  for(let i=0;i<8;i+=4) await send("maker-setup-"+i,[i,i+1,i+2,i+3].flatMap(makerInstructions),[...makers.slice(i,i+4),sponsor],null,[lookup]);
+  for(let i=0;i<8;i+=4){
+   const grouped=groupIndexedMakerSetups([i,i+1,i+2,i+3].map(makerBundle));
+   await send("maker-setup-"+i,grouped.instructions,[...makers.slice(i,i+4),sponsor],null,[lookup]);
+  }
  }else{
-  for(let i=0;i<8;i++) await send("maker-setup-"+i,makerInstructions(i),[makers[i],sponsor]);
+  for(let i=0;i<8;i++) await send("maker-setup-"+i,makerBundle(i).instructions,[makers[i],sponsor]);
  }
  const resting=await snapshot("resting",1364,800,0,0);
  fail(sponsorStart-resting.sponsorMarketRentLedger===resting.marketRent-rent,"Maker setup rent delta mismatch");
