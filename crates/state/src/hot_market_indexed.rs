@@ -2847,6 +2847,82 @@ mod tests {
         let mut derived = derived_reference(&initial[..used]);
         let derived_len = derived.len();
         let before_derived = derived.clone();
+        // Compare specialized rent-aware serial claims with the general
+        // batch reference at every step, across both assets and a live LP.
+        let mut specialized = before_derived.clone();
+        let mut general = before_derived.clone();
+        let mut serial_vaults = vaults;
+        let derived_observation = ClaimRentObservation {
+            market_lamports: minimum(derived_len) + 37,
+            ..observed
+        };
+        for request in requests {
+            let mut actual = [sentinel];
+            let mut expected = [sentinel];
+            let before = specialized.clone();
+            let wrong_sponsor = ClaimRentObservation {
+                sponsor: [98; 32],
+                ..derived_observation
+            };
+            assert!(claim_batch_with_rent(
+                &mut specialized,
+                derived_len,
+                &MARKET,
+                &[request],
+                serial_vaults,
+                &mut actual,
+                wrong_sponsor,
+                minimum,
+            )
+            .is_err());
+            assert_eq!(specialized, before);
+            assert_eq!(actual, [sentinel]);
+            let (len, plan) = claim_batch_with_rent(
+                &mut specialized,
+                derived_len,
+                &MARKET,
+                &[request],
+                serial_vaults,
+                &mut actual,
+                derived_observation,
+                minimum,
+            )
+            .unwrap();
+            let expected_len = claim_batch(
+                &mut general,
+                derived_len,
+                &MARKET,
+                &[request],
+                serial_vaults,
+                &mut expected,
+            )
+            .unwrap();
+            assert_eq!(len, expected_len);
+            assert_eq!(specialized, general);
+            assert_eq!(actual, expected);
+            assert_eq!(plan.top_up, 0);
+            assert_eq!(plan.refund, 0);
+            assert_eq!(plan.market_after, derived_observation.market_lamports);
+            assert_eq!(plan.sponsor_after, derived_observation.sponsor_lamports);
+            serial_vaults[usize::from(actual[0].asset)] -= actual[0].amount;
+            let before = specialized.clone();
+            let mut replay = [sentinel];
+            assert_eq!(
+                claim_batch_with_rent(
+                    &mut specialized,
+                    derived_len,
+                    &MARKET,
+                    &[request],
+                    serial_vaults,
+                    &mut replay,
+                    derived_observation,
+                    minimum,
+                ),
+                Err(StateError::InvalidOwner)
+            );
+            assert_eq!(specialized, before);
+            assert_eq!(replay, [sentinel]);
+        }
         let mut derived_payouts = [sentinel; 3];
         assert_eq!(
             claim_batch(
