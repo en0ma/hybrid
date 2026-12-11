@@ -1017,12 +1017,18 @@ fn stage_active_inner<T>(
     let side = usize::from(request.bid);
     let asset = 1 - side;
     let per_side = view.count * MULTI_ORDER_SLOTS;
-    let mut orders = Vec::with_capacity(per_side);
-    let mut occupied_orders = view.masks[1] & (mask_limit(per_side) << (side * per_side));
-    while occupied_orders != 0 {
+    let order_mask = view.masks[1];
+    let mut occupied_orders = order_mask & (mask_limit(per_side) << (side * per_side));
+    let count = occupied_orders.count_ones() as usize;
+    let mut orders = Vec::with_capacity(count);
+    // The requested side is a contiguous packed subrange. Active
+    // validation above has already authenticated every occupied order.
+    // Skip the opposite-side prefix once, then decode exact row slices.
+    let preceding = (order_mask & mask_limit(side * per_side)).count_ones() as usize;
+    let offset = view.starts[1] + preceding * ORDER;
+    for row in view.data[offset..offset + count * ORDER].chunks_exact(ORDER) {
         let i = occupied_orders.trailing_zeros() as usize;
         occupied_orders &= occupied_orders - 1;
-        let row = view.row(Record::Order, i)?.ok_or(StateError::Corrupt)?;
         orders.push((AskEntry::decode_from(row), i));
     }
     if orders.is_empty() {
