@@ -56,3 +56,39 @@ test("indexed serial matches native opcode 52 ABI", () => {
     assert.throws(() => indexedSerialClaim("program", accounts, {...serial,...patch}));
   }
 });
+
+import {indexedRegisterSeat,indexedPlaceOrder,indexedCancelOrder,indexedTransferCollateral,
+  indexedInitializeMarket,indexedExecuteActive} from "./indexed-instructions.mjs";
+
+test("indexed maker and execution builders match native ABI", () => {
+  const a = {...accounts,maker:"maker",external:"external",taker:"taker",
+    takerBase:"takerBase",takerQuote:"takerQuote"};
+  const args = {index:2,generation:3n,growthCap:4n,baseQty:5n,
+    priceX64:6n,sqrtPriceX64:7n,sequence:8n,side:"ask"};
+  const register = indexedRegisterSeat("program",a,args);
+  assert.equal(register.data.toString("hex"),"0c02000400000000000000");
+  assert.deepEqual(register.keys.map(k=>k.isSigner),[false,true,true,false]);
+  const order = indexedPlaceOrder("program",a,args);
+  assert.equal(order.data.length,59);
+  assert.equal(order.data[0],6);
+  assert.equal(order.data.readBigUInt64LE(3),3n);
+  assert.equal(order.data.readBigUInt64LE(11),5n);
+  assert.equal(order.data.readBigUInt64LE(19),6n);
+  assert.equal(order.data.readBigUInt64LE(35),7n);
+  assert.equal(order.data.readBigUInt64LE(51),4n);
+  assert.equal(indexedPlaceOrder("program",a,{...args,side:"bid"}).data[0],8);
+  assert.equal(indexedCancelOrder("program",a,args).data.toString("hex"),
+    "070200030000000000000008000000000000000400000000000000");
+  const deposit = indexedTransferCollateral("program",a,{...args,direction:"deposit",asset:1,amount:9n});
+  assert.equal(deposit.data.toString("hex"),"0d01020003000000000000000900000000000000");
+  assert.equal(indexedTransferCollateral("program",a,{...args,direction:"withdraw",asset:0,amount:9n}).data[0],14);
+  const init = indexedInitializeMarket("program",a,{layout:8,capacity:8,sqrtPriceX64:1n<<64n});
+  assert.equal(init.data.toString("hex"),"2f080800000000000000000100000000000000");
+  assert.deepEqual(init.keys.map(k=>k.isSigner),[true,false,false,false,false,false,false,true]);
+  const execute = indexedExecuteActive("program",a,{side:"buy",baseQty:5n,quoteLimit:6n,growthCap:4n});
+  assert.equal(execute.data.toString("hex"),"32050000000000000006000000000000000400000000000000");
+  assert.equal(indexedExecuteActive("program",a,{side:"sell",baseQty:5n,quoteLimit:6n,growthCap:4n}).data[0],51);
+  assert.throws(()=>indexedInitializeMarket("program",a,{layout:6,capacity:8,sqrtPriceX64:1n}));
+  assert.throws(()=>indexedPlaceOrder("program",a,{...args,priceX64:1n<<128n}));
+  assert.throws(()=>indexedRegisterSeat("program",{...a,maker:a.market},args));
+});
