@@ -1,7 +1,7 @@
 name: M87 indexed signed resource diagnostic
 on:
   push:
-    branches: [feat/indexed-signed-resource-evidence]
+    branches: [feat/indexed-signed-resource-evidence, feat/indexed-compute-candidate]
     paths:
       - 'crates/state/src/hot_market_indexed.rs'
       - 'program/src/indexed_market_native.rs'
