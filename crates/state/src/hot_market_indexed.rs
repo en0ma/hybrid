@@ -394,7 +394,7 @@ impl<'a> IndexedMarket<'a> {
             // prove that neither the roster row nor its seat is all zero.
             let start = self.starts[4 + slot];
             let end = start + occupied.count_ones() as usize * HOT_LAZY_ROW;
-            for row in self.data[start..end].chunks_exact(HOT_LAZY_ROW) {
+            for row in self.data[start..end].as_chunks::<HOT_LAZY_ROW>().0 {
                 let i = occupied.trailing_zeros() as usize;
                 occupied &= occupied - 1;
                 let bit = 1u32 << i;
@@ -1030,7 +1030,7 @@ fn stage_active_inner<T>(
     // Skip the opposite-side prefix once, then decode exact row slices.
     let preceding = (order_mask & mask_limit(side * per_side)).count_ones() as usize;
     let offset = view.starts[1] + preceding * ORDER;
-    for row in view.data[offset..offset + count * ORDER].chunks_exact(ORDER) {
+    for row in view.data[offset..offset + count * ORDER].as_chunks::<ORDER>().0 {
         let i = occupied_orders.trailing_zeros() as usize;
         occupied_orders &= occupied_orders - 1;
         orders.push((AskEntry::decode_from(row), i));

@@ -38,7 +38,11 @@ import {indexedInitializeMarket,indexedRegisterSeat,indexedTransferCollateral,in
 import {decodeIndexedLiabilities} from "../../sdk/src/indexed-state.mjs";
 import {prepareIndexedClaims} from "../../sdk/src/indexed-settlement-rpc.mjs";
 import {planIndexedVaultProvisioning} from "../../sdk/src/indexed-vault-plan.mjs";
+import {planIndexedMakerSetup,groupIndexedMakerSetups,compileIndexedTransaction} from "../../sdk/src/indexed-transaction-plan.mjs";
+import {auditPlannedReceipt} from "./m87-planned-receipt.mjs";
 const indexedPair=process.env.M87_INDEXED_PAIR==="1";
+const batchedPair=process.env.M87_BATCHED_RESOURCE_PAIR==="1";
+fail(!batchedPair||indexedPair,"Explicit indexed batch diagnostic required");
 let rpc,url,genesis,checkpoint=async()=>{};
 async function cheat(method,params){
  const response=await fetch(url,{method:"POST",signal:AbortSignal.timeout(10000),redirect:"error",headers:{"content-type":"application/json"},
@@ -60,11 +64,13 @@ async function deploy(program,path){
  fail((await rpc.getAccountInfo(program,"confirmed"))?.executable,"Deployment not executable");
  return {programId:pk(program),elfSha256:hash(elf),elfBytes:elf.length};
 }
-async function send(result,stage,market,program,instructions,payer,others=[],simulateTimeout=false){
+async function send(result,stage,market,program,instructions,payer,others=[],simulateTimeout=false,planned=null){
  const {blockhash}=await rpc.getLatestBlockhash("confirmed");
- const message=new TransactionMessage({payerKey:payer.publicKey,recentBlockhash:blockhash,
-  instructions:[ComputeBudgetProgram.setComputeUnitLimit({units:400000}),...instructions]}).compileToV0Message();
- const tx=new VersionedTransaction(message);tx.sign([payer,...others]);
+ const allInstructions=[ComputeBudgetProgram.setComputeUnitLimit({units:400000}),...instructions];
+ const signers=[...new Map([payer,...others].map(k=>[pk(k.publicKey),k])).values()];
+ const tx=planned?compileIndexedTransaction(web3,{payer:payer.publicKey,recentBlockhash:blockhash,instructions:allInstructions,requiredSigners:signers.map(k=>k.publicKey),lookupTables:planned.tables??[]}).transaction:
+  new VersionedTransaction(new TransactionMessage({payerKey:payer.publicKey,recentBlockhash:blockhash,instructions:allInstructions}).compileToV0Message());
+ tx.sign(planned?signers:[payer,...others]);
  const wire=Buffer.from(tx.serialize()),signature=bs58.encode(tx.signatures[0]);
  result.pendingAttempt={stage,signature,slot:await rpc.getSlot("confirmed"),status:"prepared"};
  await checkpoint();
@@ -83,7 +89,7 @@ async function send(result,stage,market,program,instructions,payer,others=[],sim
    return waitForFinalized(rpc,sig);
   }
  });
- const proof=auditExecutedReceipt(receipt,{signature,wire,programId:program,market,bs58});
+ const proof=planned?auditPlannedReceipt(receipt,{signature,wire,programId:program,market,bs58,transaction:tx,tables:planned.tables??[],expectedSigners:signers.map(k=>k.publicKey),opcodes:planned.opcodes}):auditExecutedReceipt(receipt,{signature,wire,programId:program,market,bs58});
  result.receipts.push({stage,...proof,simulationComputeUnits:sim.value.unitsConsumed});
  if(process.env.M86_PROFILE_ONLY==="1"&&program.equals(H)&&[14,48].includes(proof.opcode)){
   const profile=parseCuProfile(receipt.meta.logMessages,{opcode:proof.opcode,totalCU:proof.computeUnits});
@@ -176,7 +182,13 @@ async function indexedFullFill(f,accounts,result){
  const cap=10000000n,fill=ORDER*BigInt(f.makers.length),gross=fill*price,fee=gross/100n;
  Object.assign(result,{programId:pk(H),market:pk(mk),priceAtoms:String(price),receipts:[],
   verified:false,initialization:"signed indexed market and seeded-address SPL vault creation",vaultSetupReceipts:[]});
- for(const vault of provision.vaults){
+ if(batchedPair){
+  for(const vault of provision.vaults)fail(!(await rpc.getAccountInfo(vault.address,"confirmed")),"Vault already exists");
+  const setup={receipts:[]};
+  await send(setup,"initialize",baseVault,T,provision.vaults.flatMap(v=>v.instructions),payer,[],false,{opcodes:[18,18]});
+  result.vaultSetupReceipts.push(...setup.receipts);
+  for(const vault of provision.vaults)fail(await amount(vault.address,vault.mint,authority)===0n,"Signed vault initialization mismatch");
+ }else for(const vault of provision.vaults){
   fail(!(await rpc.getAccountInfo(vault.address,"confirmed")),"Vault already exists");
   const setup={receipts:[]};
   await send(setup,"initialize",vault.address,T,vault.instructions,payer);
@@ -187,7 +199,25 @@ async function indexedFullFill(f,accounts,result){
  await send(result,"initialize",mk,H,[SystemProgram.createAccount({fromPubkey:payer.publicKey,
   newAccountPubkey:mk,space:404,lamports:rent,programId:H}),
   indexedInitializeMarket(H,custody,{layout:8,capacity:f.makers.length,sqrtPriceX64:Q})],payer,[market]);
- for(const [index,maker] of f.makers.entries()){
+ let lookup;
+ if(batchedPair){
+  const ALT=web3.AddressLookupTableProgram;
+  const [create,tableKey]=ALT.createLookupTable({authority:payer.publicKey,payer:payer.publicKey,recentSlot:await rpc.getSlot("finalized")});
+  const addresses=[mk,f.baseMint,f.quoteMint,baseVault,quoteVault,authority,T,payer.publicKey,SYS,...accounts.slice(0,8).map(a=>a.quote),...accounts.slice(0,8).map(a=>a.base)];
+  const extend=ALT.extendLookupTable({lookupTable:tableKey,authority:payer.publicKey,payer:payer.publicKey,addresses});
+  const setup={receipts:[]};
+  await send(setup,"initialize",tableKey,ALT.programId,[create,extend],payer,[],false,{opcodes:[0,2]});
+  lookup=(await rpc.getAddressLookupTable(tableKey,{commitment:"finalized"})).value;
+  fail(lookup&&lookup.state.authority?.equals(payer.publicKey)&&lookup.state.addresses.length===addresses.length&&addresses.every((a,i)=>a.equals(lookup.state.addresses[i])),"Finalized lookup readback mismatch");
+  const tableAccount=await rpc.getAccountInfo(tableKey,"finalized");
+  fail(tableAccount?.owner.equals(ALT.programId),"Missing ALT account");
+  result.lookupSetupReceipts=setup.receipts;
+  result.lookupFootprint={address:pk(tableKey),bytes:tableAccount.data.length,lamports:tableAccount.lamports};
+  for(let i=0;i<8;i+=4){
+   const bundle=groupIndexedMakerSetups([i,i+1,i+2,i+3].map(index=>planIndexedMakerSetup(H,{...custody,maker:f.makers[index].publicKey,external:accounts[index].base},{index,generation:1n,growthCap:cap,asset:0,amount:ORDER,side:"ask",baseQty:ORDER,priceX64:price*Q,sqrtPriceX64:canonicalSqrtPriceX64(price*Q)})));
+   await send(result,"maker-setup",mk,H,bundle.instructions,payer,f.makers.slice(i,i+4),false,{tables:[lookup],opcodes:[12,13,6,12,13,6,12,13,6,12,13,6]});
+  }
+ }else for(const [index,maker] of f.makers.entries()){
   const a={...custody,maker:maker.publicKey},seat={index,generation:1n,growthCap:cap};
   await send(result,"initialize",mk,H,[indexedRegisterSeat(H,a,seat)],maker,[payer]);
   await send(result,"deposit",mk,H,[indexedTransferCollateral(H,{...a,external:accounts[index].base},
@@ -288,7 +318,13 @@ async function indexedFullFill(f,accounts,result){
    pending.epochs[0].members.every(m=>!m.paid&&m.spent===ORDER&&m.payout===ORDER*price),
    "Indexed execution roster mismatch");
   const epoch=pending.epochs[0].id;
-  for(const [index,maker] of f.makers.entries()){
+  if(batchedPair){
+   for(const indices of [[0,1,2,3,4,5],[6,7]]){
+    const prepared=await prepareIndexedClaims(rpc,{adapter,programId:H,market:mk,expectedGenesisHash:pk(genesis),mode:"batch",minContextSlot:result.receipts.at(-1).slot,claims:indices.map(index=>({index,generation:1n,epoch,owner:f.makers[index].publicKey,destination:accounts[index].quote}))});
+    const owners=indices.map(i=>f.makers[i]);
+    await send(result,"payout",mk,H,[prepared.instruction],owners[0],owners.slice(1),false,{tables:[lookup],opcodes:[59]});
+   }
+  }else for(const [index,maker] of f.makers.entries()){
    const prepared=await prepareIndexedClaims(rpc,{adapter,programId:H,market:mk,
     expectedGenesisHash:pk(genesis),mode:"serial",minContextSlot:result.receipts.at(-1).slot,
     claims:[{index,generation:1n,epoch,owner:maker.publicKey,
@@ -557,10 +593,15 @@ async function manifest(f,accounts,result){
   meta(tokenAccount,true),meta(vault,true),meta(T),meta(mint)],Buffer.concat([Buffer.from([op]),u64(quantity),Buffer.from([0])]));
  for(const [i,maker] of f.makers.entries()){
   const prefix=[meta(maker.publicKey,true,true),meta(mk,true),meta(SYS)];
-  await send(result,"initialize",mk,M,[ix(M,prefix,Buffer.from([1]))],maker);
-  await send(result,"deposit",mk,M,[balances(2,maker,accounts[i].base,baseVault,f.baseMint)],maker);
+  const register=ix(M,prefix,Buffer.from([1])),deposit=balances(2,maker,accounts[i].base,baseVault,f.baseMint);
   const data=Buffer.concat([Buffer.from([6,0]),u32(0),u32(1),u64(ORDER),u32(f.partial?i+(f.stress?2:1):Number(price)),Buffer.from([0,0]),u32(0),Buffer.from([0])]);
-  await send(result,"place",mk,M,[ix(M,prefix,data)],maker);
+  const place=ix(M,prefix,data);
+  if(batchedPair)await send(result,"maker-setup",mk,M,[register,deposit,place],maker,[],false,{opcodes:[1,2,6]});
+  else{
+   await send(result,"initialize",mk,M,[register],maker);
+   await send(result,"deposit",mk,M,[deposit],maker);
+   await send(result,"place",mk,M,[place],maker);
+  }
  }
  const readBook=async()=>{const a=await rpc.getAccountInfo(mk,"finalized");fail(a?.owner.equals(M),"Manifest market owner mismatch");
   return manifestBook(a.data,f,baseVault,quoteVault);};
@@ -715,10 +756,11 @@ async function main(){
  const dir=resolve(process.env.M84_EVIDENCE_DIR||".m84-evidence");await mkdir(dir,{recursive:true,mode:0o700});
  const selected=process.env.M84_CASE_MAKERS===undefined?[1,8,2,4,5]:[Number(process.env.M84_CASE_MAKERS)];
  fail(selected.every(m=>[1,8,2,4,5].includes(m)),"Unknown benchmark case selection");
+ if(batchedPair)fail(selected.length===1&&selected[0]===8,"Batch diagnostic requires eight-maker full fill");
  if(indexedPair)fail(selected.every(m=>[1,8,2,4,5].includes(m))&&process.env.M87_INDEXED_SBF_PATH,"Explicit indexed ELF and supported full-fill selection required");
  const trial=Number(process.env.M86_FIXTURE_TRIAL??"0");
  fail(Number.isSafeInteger(trial)&&trial>=0&&trial<20,"Invalid fixture trial");
- const report={schemaVersion:1,kind:indexedPair?"indexed-full-fill-paired-diagnostic":"preliminary-paired-full-fill",network:"offline-surfpool",selectedMakers:selected,
+ const report={schemaVersion:1,kind:batchedPair?"indexed-batched-resource-diagnostic":indexedPair?"indexed-full-fill-paired-diagnostic":"preliminary-paired-full-fill",network:"offline-surfpool",selectedMakers:selected,
   fixtureScheme:FIXTURE_SCHEME,fixtureTrial:trial,
   hybridCommit,manifestCommit,genesis:pk(genesis),...(process.env.M86_PROFILE_ONLY==="1"?{instrumented:true}:{}),toolchain:{node:process.version,
    solana:execFileSync("solana",["--version"],{encoding:"utf8"}).trim(),
@@ -779,7 +821,7 @@ async function main(){
     validateStressPair(row);
    }else{
     await hybrid(f,h,row.hybrid);await manifest(f,m,row.manifest);
-    validateFullFillPair(row);
+    validateFullFillPair(row,{indexedBatch:batchedPair});
     if(indexedPair){await checkpoint();continue;}
     // Diagnostic only: keep the primary lazy/Manifest pair intact. New
     // mints and token accounts isolate funding; same actor identities and
