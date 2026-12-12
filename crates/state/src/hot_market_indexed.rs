@@ -1030,7 +1030,10 @@ fn stage_active_inner<T>(
     // Skip the opposite-side prefix once, then decode exact row slices.
     let preceding = (order_mask & mask_limit(side * per_side)).count_ones() as usize;
     let offset = view.starts[1] + preceding * ORDER;
-    for row in view.data[offset..offset + count * ORDER].as_chunks::<ORDER>().0 {
+    for row in view.data[offset..offset + count * ORDER]
+        .as_chunks::<ORDER>()
+        .0
+    {
         let i = occupied_orders.trailing_zeros() as usize;
         occupied_orders &= occupied_orders - 1;
         orders.push((AskEntry::decode_from(row), i));

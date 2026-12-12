@@ -22,3 +22,18 @@ Head de68b1e15db988e010e63b99efb2ec932becd543. Eight funded tests and five signe
 Resource footprint, fees and wire unchanged in all five. Candidate funded eight-derived settlement 66549 vs 72038 CU, lifecycle 347799 vs 345897 CU (+1902 regression), failed batch 10985 vs 11580 CU. Evidence: https://github.com/en0ma/hybrid/actions/runs/49004993607/job/150730362985 and https://github.com/en0ma/hybrid/actions/runs/49004993633/job/150734724388. All settlement cases still lose against Manifest. Do not merge the whole candidate on these data. Need isolate/recover lifecycle regression and preserve prior competitive wins.
 
 Next head integrates merged #96 (b515c0a760444d98b09c8328a2497bb65faee427), replaces two constant chunks_exact loops with as_chunks, enables the exact signed batch resource diagnostic on this branch as well as eight funded and five serial lanes. Recheck core and review; no gate weakened.
+
+## Second candidate results
+
+Head 812ae7f6a59a97ad9ac714e633edc42505b9ba1c: all eight funded lanes, five signed serial workloads and paired batch diagnostic passed. No Codex findings. Main Verification and deterministic core CI failed on one rustfmt line-wrap; the draft gate failed as designed. Exact formatting diff applied in next head; no semantic change. Core CI did not reach Clippy or unit tests in this run.
+
+| Workload | Indexed main settlement CU | Candidate settlement CU | Main lifecycle CU | Candidate lifecycle CU |
+|---|---:|---:|---:|---:|
+| Single |27073|23239|52238|48407|
+| Eight serial |188891|115270|442411|368849|
+| Two markets |56226|47702|111454|102936|
+| Partial |32518|27253|99843|94117|
+| Stress |63452|53718|206144|196448|
+| Eight batch |72038|66426|345897|340344|
+
+Funded failed batch CU 10962 vs 11580. The previous batch lifecycle regression is recovered (-5553 CU). All five serial footprint, fee, wire results and the batch matched resource results unchanged. Batch signed evidence https://github.com/en0ma/hybrid/actions/runs/49008606356/job/150744511246; serial https://github.com/en0ma/hybrid/actions/runs/49008606265/job/150746227742; funded https://github.com/en0ma/hybrid/actions/runs/49008606354/job/150742052459. Indexed settlement/lifecycle CU still lose to Manifest; improvements are relative to indexed main. Require fresh exact-head core, review, signed evidence and no default runtime regression before merging. No release acceptance.
