@@ -11,18 +11,26 @@ function footprint(f){
  return f;
 }
 export function summarizeIndexedResources(report){
- fail(report?.kind==="indexed-full-fill-paired-diagnostic"&&report.complete===true&&report.manifestCommit===MANIFEST_PIN&&report.fixtureTrial===0&&report.cases?.length===1,"Invalid pinned diagnostic");
- const row=report.cases[0];fail(Object.hasOwn(cases,row.name),"Unknown workload");cases[row.name](row);
+ const batched=report?.kind==="indexed-batched-resource-diagnostic";
+ fail((batched||report?.kind==="indexed-full-fill-paired-diagnostic")&&report.complete===true&&report.manifestCommit===MANIFEST_PIN&&report.fixtureTrial===0&&report.cases?.length===1,"Invalid pinned diagnostic");
+ const row=report.cases[0];fail(Object.hasOwn(cases,row.name),"Unknown workload");if(batched){fail(row.makers===8&&row.name==="eight-maker-fanout-full-fill","Unexpected batch workload");validateFullFillPair(row,{indexedBatch:true});}else cases[row.name](row);
  const signatures=new Set();
  function side(v,indexed){
-  const totals={restingBytes:0,restingRent:0,finalBytes:0,finalRent:0,settlementCU:0,settlementFees:0,settlementWire:0,settlementMaxPacket:0,lifecycleCU:0,lifecycleFees:0,lifecycleWire:0,lifecycleMaxPacket:0,lifecycleTransactions:0,failedCU:0,failedFees:0,failedWire:0};
+  const totals={restingBytes:0,restingRent:0,finalBytes:0,finalRent:0,settlementCU:0,settlementFees:0,settlementWire:0,settlementMaxPacket:0,lifecycleCU:0,lifecycleFees:0,lifecycleWire:0,lifecycleMaxPacket:0,lifecycleTransactions:0,failedCU:0,failedFees:0,failedWire:0,lookupBytes:0,lookupRent:0,allAllocatedFinalBytes:0,allAllocatedFinalRent:0};
   for(const m of v.markets??[v]){
    const before=footprint(m.preTradeFootprint??m.states?.before?.footprint),after=footprint(m.footprint??m.states?.final?.footprint);
    const setup=m.vaultSetupReceipts??[];
-   fail(indexed?setup.length===2&&setup.every(r=>r.stage==="initialize"&&r.opcode===18):setup.length===0,"Signed vault evidence missing or unexpected");
+   fail(indexed?setup.length===(batched?1:2)&&setup.every(r=>r.stage==="initialize"&&r.opcode===18):setup.length===0,"Signed vault evidence missing or unexpected");
+   const lookup=m.lookupSetupReceipts??[];
+   if(batched&&indexed){
+    fail(lookup.length===1&&JSON.stringify(lookup[0].opcodes)===JSON.stringify([0,2])&&JSON.stringify(setup[0].opcodes)===JSON.stringify([18,18])&&valid(m.lookupFootprint?.bytes)&&m.lookupFootprint.bytes>0&&valid(m.lookupFootprint.lamports)&&m.lookupFootprint.lamports>0,"Missing signed ALT evidence");
+    const grouped=m.receipts.filter(r=>r.stage==="maker-setup");
+    fail(grouped.length===2&&grouped.every((r,i)=>r.opcodes?.length===12&&r.signerKeys?.length===5&&row.makerOwners.slice(i*4,i*4+4).every(o=>r.signerKeys.includes(o))),"Missing grouped maker signatures");
+    totals.lookupBytes+=m.lookupFootprint.bytes;totals.lookupRent+=m.lookupFootprint.lamports;
+   }else fail(lookup.length===0&&!m.lookupFootprint,"Unexpected ALT evidence");
    const metrics=summarizeReceipts(m.receipts);
    fail(JSON.stringify(metrics)===JSON.stringify(m.metrics),"Receipt aggregate mismatch");
-   const all=[...setup,...m.receipts];
+   const all=[...setup,...lookup,...m.receipts];
    for(const r of [...all,...(m.rejectedWithdrawal?[m.rejectedWithdrawal]:[])]){
     fail(typeof r.signature==="string"&&!signatures.has(r.signature)&&valid(r.slot)&&r.slot>0&&valid(r.computeUnits)&&r.computeUnits>0&&valid(r.feeLamports)&&valid(r.packetBytes)&&r.packetBytes>0&&r.packetBytes<=1232,"Invalid or duplicate receipt");
     signatures.add(r.signature);
@@ -32,9 +40,10 @@ export function summarizeIndexedResources(report){
    for(const r of all){totals.lifecycleCU+=r.computeUnits;totals.lifecycleFees+=r.feeLamports;totals.lifecycleWire+=r.packetBytes;totals.lifecycleMaxPacket=Math.max(totals.lifecycleMaxPacket,r.packetBytes);totals.lifecycleTransactions++;}
    if(m.rejectedWithdrawal){totals.failedCU+=m.rejectedWithdrawal.computeUnits;totals.failedFees+=m.rejectedWithdrawal.feeLamports;totals.failedWire+=m.rejectedWithdrawal.packetBytes;}
   }
+  totals.allAllocatedFinalBytes=totals.finalBytes+totals.lookupBytes;totals.allAllocatedFinalRent=totals.finalRent+totals.lookupRent;
   return totals;
  }
  const h=side(row.hybrid,true),m=side(row.manifest,false);
- return {scope:"trial zero; signed protocol setup and individual payout; seeded mints and user token accounts; no ALT; not release acceptance",workload:row.name,hybridCommit:report.hybridCommit,manifestCommit:report.manifestCommit,hybridBuild:report.hybridBuild,manifestBuild:report.manifestBuild,metrics:Object.fromEntries(Object.keys(h).map(k=>[k,{hybrid:h[k],manifest:m[k],outcome:h[k]<m[k]?"win":h[k]===m[k]?"tie":"loss"}])),acceptance:false};
+ return {scope:batched?"trial zero; signed setup; Hybrid group4 and batch6+2 using finalized ALT; Manifest bundled per-maker setup and individual payouts; ALT cost included; seeded mints and user token accounts; not release acceptance":"trial zero; signed protocol setup and individual payout; seeded mints and user token accounts; no ALT; not release acceptance",workload:row.name,hybridCommit:report.hybridCommit,manifestCommit:report.manifestCommit,hybridBuild:report.hybridBuild,manifestBuild:report.manifestBuild,metrics:Object.fromEntries(Object.keys(h).map(k=>[k,{hybrid:h[k],manifest:m[k],outcome:h[k]<m[k]?"win":h[k]===m[k]?"tie":"loss"}])),acceptance:false};
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)console.log(JSON.stringify(summarizeIndexedResources(JSON.parse(await readFile(process.argv[2],"utf8"))),null,2));

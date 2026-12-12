@@ -58,7 +58,7 @@ export function summarizeReceipts(receipts){
   settlementAccountKeysMax:max(measured,"accountKeys"),settlementInstructionMetasMax:max(measured,"instructionMetas"),
   settlementFeeLamports:sum(measured,"feeLamports")};
 }
-export function validateFullFillPair(pair){
+export function validateFullFillPair(pair,{indexedBatch=false}={}){
  const {makers,hybrid,manifest,orderBaseAtoms,initialMakerBaseAtoms}=pair;
  const price=pair.priceAtoms??"1";
  if(!["1","2"].includes(price))throw Error("Unexpected paired price");
@@ -73,7 +73,10 @@ export function validateFullFillPair(pair){
     !validInt(v.footprint?.bytes)||v.footprint.bytes===0||
     !validInt(v.footprint?.lamports)||v.footprint.lamports===0)
    throw Error("Unmatched gross fill, payout, inventory or footprint evidence");
-  if(v.receipts.filter(x=>x.stage==="payout").length!==makers)throw Error("Missing maker payout receipt");
+  const payouts=v.receipts.filter(x=>x.stage==="payout");
+  if(indexedBatch&&v===hybrid){
+   if(makers!==8||payouts.length!==2||payouts.some((p,i)=>p.opcode!==59||!errorEquals(p.claimIndices,i===0?[0,1,2,3,4,5]:[6,7])||!errorEquals(p.claimOwners,pair.makerOwners.slice(i===0?0:6,i===0?6:8))||!p.claimOwners.every(o=>p.signerKeys.includes(o))))throw Error("Invalid indexed batch payout roster");
+  }else if(payouts.length!==makers)throw Error("Missing maker payout receipt");
   const summary=summarizeReceipts(v.receipts);
   if(JSON.stringify(summary)!==JSON.stringify(v.metrics))throw Error("Receipt metric aggregate mismatch");
  }
