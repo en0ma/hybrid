@@ -1,0 +1,24 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import * as web3 from "@solana/web3.js";
+import bs58 from "bs58";
+import {auditPlannedReceipt} from "./m87-planned-receipt.mjs";
+import {indexedBatchClaim} from "../../sdk/src/indexed-instructions.mjs";
+const k=()=>web3.Keypair.generate().publicKey;
+test("planned receipt authenticates signed wire, resolved ALT keys and claimant identities",()=>{
+ const owner=web3.Keypair.generate(),programId=k(),market=k(),destination=k();
+ const accounts={market,baseMint:k(),quoteMint:k(),baseVault:k(),quoteVault:k(),vaultAuthority:k(),tokenProgram:k(),sponsor:k(),systemProgram:web3.SystemProgram.programId};
+ const ix=indexedBatchClaim(programId,accounts,[{owner:owner.publicKey,destination,index:0,generation:1n,epoch:1n,asset:1}]);
+ const table=new web3.AddressLookupTableAccount({key:k(),state:{deactivationSlot:0xffffffffffffffffn,lastExtendedSlot:0,lastExtendedSlotStartIndex:0,authority:k(),addresses:[...Object.values(accounts),destination]}});
+ const message=new web3.TransactionMessage({payerKey:owner.publicKey,recentBlockhash:k().toBase58(),instructions:[ix]}).compileToV0Message([table]);
+ const tx=new web3.VersionedTransaction(message);tx.sign([owner]);
+ const wire=Buffer.from(tx.serialize()),signature=bs58.encode(tx.signatures[0]);
+ const loadedAddresses=message.resolveAddressTableLookups([table]);
+ const receipt={version:0,slot:42,meta:{err:null,computeUnitsConsumed:123,fee:5000,loadedAddresses},transaction:{message,signatures:[signature]}};
+ const opts={signature,wire,programId,market,bs58,transaction:tx,tables:[table],expectedSigners:[owner.publicKey],opcodes:[59]};
+ const proof=auditPlannedReceipt(receipt,opts);
+ assert.deepEqual(proof.claimIndices,[0]);assert.deepEqual(proof.claimOwners,[owner.publicKey.toBase58()]);
+ assert.throws(()=>auditPlannedReceipt(receipt,{...opts,expectedSigners:[k()]}),/signer identity/);
+ assert.throws(()=>auditPlannedReceipt(receipt,{...opts,wire:Buffer.alloc(wire.length)}),/wire mismatch/);
+ assert.throws(()=>auditPlannedReceipt({...receipt,meta:{...receipt.meta,loadedAddresses:{writable:[],readonly:[]}}},opts),/lookup mismatch/);
+});

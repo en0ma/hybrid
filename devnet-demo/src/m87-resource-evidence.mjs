@@ -25,9 +25,12 @@ export function summarizeIndexedResources(report){
    if(batched&&indexed){
     fail(lookup.length===1&&JSON.stringify(lookup[0].opcodes)===JSON.stringify([0,2])&&JSON.stringify(setup[0].opcodes)===JSON.stringify([18,18])&&valid(m.lookupFootprint?.bytes)&&m.lookupFootprint.bytes>0&&valid(m.lookupFootprint.lamports)&&m.lookupFootprint.lamports>0,"Missing signed ALT evidence");
     const grouped=m.receipts.filter(r=>r.stage==="maker-setup");
-    fail(grouped.length===2&&grouped.every((r,i)=>r.opcodes?.length===12&&r.signerKeys?.length===5&&row.makerOwners.slice(i*4,i*4+4).every(o=>r.signerKeys.includes(o))),"Missing grouped maker signatures");
+    fail(grouped.length===2&&grouped.every((r,i)=>JSON.stringify(r.opcodes)===JSON.stringify([12,13,6,12,13,6,12,13,6,12,13,6])&&r.signerKeys?.length===5&&row.makerOwners.slice(i*4,i*4+4).every(o=>r.signerKeys.includes(o))),"Missing grouped maker signatures");
     totals.lookupBytes+=m.lookupFootprint.bytes;totals.lookupRent+=m.lookupFootprint.lamports;
-   }else fail(lookup.length===0&&!m.lookupFootprint,"Unexpected ALT evidence");
+   }else{
+    fail(lookup.length===0&&!m.lookupFootprint,"Unexpected ALT evidence");
+    if(batched){const grouped=m.receipts.filter(r=>r.stage==="maker-setup");fail(grouped.length===8&&grouped.every((r,i)=>JSON.stringify(r.opcodes)===JSON.stringify([1,2,6])&&r.signerKeys?.length===1&&r.signerKeys[0]===row.makerOwners[i]),"Missing Manifest grouped maker proof");}
+   }
    const metrics=summarizeReceipts(m.receipts);
    fail(JSON.stringify(metrics)===JSON.stringify(m.metrics),"Receipt aggregate mismatch");
    const all=[...setup,...lookup,...m.receipts];

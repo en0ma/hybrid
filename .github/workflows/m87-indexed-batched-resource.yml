@@ -11,6 +11,7 @@ on:
       - 'devnet-demo/src/run-m84-surfpool.mjs'
       - 'devnet-demo/src/m87-resource-evidence.mjs'
       - 'devnet-demo/src/m87-planned-receipt.mjs'
+      - 'devnet-demo/src/m87-planned-receipt.test.mjs'
       - 'devnet-demo/src/m84-metrics.mjs'
       - '.github/workflows/m87-indexed-batched-resource.yml'
   workflow_dispatch:
@@ -76,6 +77,9 @@ jobs:
       - name: Install fixture runtime
         working-directory: devnet-demo
         run: npm install --omit=dev --no-save --no-audit --no-fund
+      - name: Test exact planned receipt auditing
+        working-directory: devnet-demo
+        run: node --test src/m87-planned-receipt.test.mjs
       - name: Start disposable offline Surfpool
         working-directory: devnet-demo
         run: |
