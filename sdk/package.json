@@ -37,7 +37,8 @@
     "./indexed-instructions": "./src/indexed-instructions.mjs",
     "./indexed-state": "./src/indexed-state.mjs",
     "./indexed-settlement-rpc": "./src/indexed-settlement-rpc.mjs",
-    "./indexed-transaction-plan": "./src/indexed-transaction-plan.mjs"
+    "./indexed-transaction-plan": "./src/indexed-transaction-plan.mjs",
+    "./indexed-vault-plan": "./src/indexed-vault-plan.mjs"
   },
   "scripts": {
     "test": "node --test test/*.test.mjs src/indexed-instructions.test.mjs"
